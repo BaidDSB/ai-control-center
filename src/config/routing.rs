@@ -179,18 +179,28 @@ impl StackConfig {
             used_names.insert(key.clone());
             pid_to_key.insert(prof.id.clone(), key.clone());
 
-            let resolved_rpc = self.effective_rpc_for_profile(&prof.single, rpc_reachable);
-            let (cmd, env_vars) = prof.build_swap_cmd_and_env_with_engines_and_rpc(
+            let (eff_prof, resolved_rpc, _used_twin) =
+                self.resolve_slot_profile(prof, rpc_reachable);
+            let (cmd, env_vars) = eff_prof.build_swap_cmd_and_env_with_engines_and_rpc(
                 &self.models_dir,
                 &self.llama_dir,
                 &self.saved_engines,
                 resolved_rpc.as_deref(),
             );
             models_block.push_str(&format!("  \"{}\":\n", key));
-            if prof.ttl_seconds > 0 {
-                models_block.push_str(&format!("    ttl: {}\n", prof.ttl_seconds));
+            let ttl = if eff_prof.ttl_seconds > 0 {
+                eff_prof.ttl_seconds
+            } else {
+                prof.ttl_seconds
+            };
+            if ttl > 0 {
+                models_block.push_str(&format!("    ttl: {}\n", ttl));
             }
-            let check_ep = prof.check_endpoint.trim();
+            let check_ep = if !eff_prof.check_endpoint.trim().is_empty() {
+                eff_prof.check_endpoint.trim()
+            } else {
+                prof.check_endpoint.trim()
+            };
             if !check_ep.is_empty() {
                 let safe_ep = check_ep.replace('"', "\\\"");
                 models_block.push_str(&format!("    checkEndpoint: \"{safe_ep}\"\n"));
@@ -331,13 +341,20 @@ impl StackConfig {
             }
         }
         for pid in ordered_pids {
-            if let Some(prof) = self.find_profile(pid)
-                && prof.effective_engine_kind() != "custom" {
-                    let resolved_rpc = self.effective_rpc_for_profile(&prof.single, rpc_reachable);
-                    if (prof.use_manual_flags && !prof.manual_flags.trim().is_empty()) || prof.use_advanced_flags {
-                        let sec_name = prof.swap_model_id();
+            if let Some(prof) = self.find_profile(pid) {
+                let (eff_prof, resolved_rpc, used_twin) =
+                    self.resolve_slot_profile(prof, rpc_reachable);
+                if eff_prof.effective_engine_kind() != "custom" {
+                    let sec_name = prof.swap_model_id();
+                    if (eff_prof.use_manual_flags && !eff_prof.manual_flags.trim().is_empty())
+                        || eff_prof.use_advanced_flags
+                    {
                         out.push_str(&format!("[{sec_name}]\n"));
-                        let toks = prof.build_args_with_port_and_rpc(&self.models_dir, "8080", resolved_rpc.as_deref());
+                        let toks = eff_prof.build_args_with_port_and_rpc(
+                            &self.models_dir,
+                            "8080",
+                            resolved_rpc.as_deref(),
+                        );
                         let mut i = 0;
                         while i < toks.len() {
                             let flag = toks[i].as_str();
@@ -363,10 +380,19 @@ impl StackConfig {
                         }
                         out.push('\n');
                     } else {
-                        out.push_str(&prof.single.build_ini_section_with_rpc(&self.models_dir, &prof.id, resolved_rpc.as_deref()));
+                        let mut sec = eff_prof.single.build_ini_section_with_rpc(
+                            &self.models_dir,
+                            &eff_prof.id,
+                            resolved_rpc.as_deref(),
+                        );
+                        if used_twin && let Some((_, rest)) = sec.split_once('\n') {
+                            sec = format!("[{sec_name}]\n{rest}");
+                        }
+                        out.push_str(&sec);
                         out.push_str("\n\n");
                     }
                 }
+            }
         }
         out
     }

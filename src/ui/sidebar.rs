@@ -66,6 +66,7 @@ pub(crate) fn render_left_workspace(
     scanned_models: &mut Vec<String>,
     gguf_cache: &mut HashMap<String, GgufInfo>,
     session_initial_pid: &mut HashMap<String, String>,
+    rpc_online: Option<bool>,
     status_msg: &mut String,
 ) -> SidebarOutcome {
     let mut outcome = SidebarOutcome::default();
@@ -554,7 +555,9 @@ pub(crate) fn render_left_workspace(
                                     for (li, pid) in active_set.profile_ids.iter().enumerate() {
                                         let is_default = li == 0;
                                         let is_init = *pid == effective_init_pid;
-                                        let (short_label, hover_tip, eng_lbl) =
+                                        let rpc_is_up = rpc_online.unwrap_or(true)
+                                            && cfg.secondary_node.rpc_endpoint().is_some();
+                                        let (short_label, hover_tip, eng_lbl, chip_use_rpc, chip_strict, chip_pair_name) =
                                             match cfg.find_profile_with_group(pid) {
                                                 Some((g, p)) => {
                                                     let role_hint = if is_default && is_init {
@@ -566,21 +569,52 @@ pub(crate) fn render_left_workspace(
                                                     } else {
                                                         "Click to inspect & set as 1st model to load for this session (saved default unchanged)."
                                                     };
+                                                    let pol = cfg.effective_rpc_policy(&p.single);
+                                                    let twin_name = cfg
+                                                        .resolve_paired_fallback(p)
+                                                        .map(|fb| fb.name.clone());
+                                                    let rpc_hint = if p.single.use_rpc {
+                                                        if let Some(tn) = &twin_name {
+                                                            let st = if rpc_is_up {
+                                                                "Online -> using RPC profile"
+                                                            } else {
+                                                                "Offline -> auto-switching to Local twin"
+                                                            };
+                                                            format!(
+                                                                "\nConnected Pair: {} \u{21C4} {} ({st})",
+                                                                p.name, tn
+                                                            )
+                                                        } else {
+                                                            let st = if rpc_is_up { "Online" } else { "Offline" };
+                                                            format!(
+                                                                "\nRPC Policy: {} (Secondary {st})",
+                                                                pol.label()
+                                                            )
+                                                        }
+                                                    } else {
+                                                        String::new()
+                                                    };
                                                     (
                                                         p.swap_model_id(),
                                                         format!(
-                                                            "{} -> {} [{}]\n{role_hint}",
+                                                            "{} -> {} [{}]{rpc_hint}\n{role_hint}",
                                                             g.model_title,
                                                             p.name,
                                                             p.engine_badge_name()
                                                         ),
                                                         p.engine_badge_name().to_string(),
+                                                        p.single.use_rpc,
+                                                        pol == crate::config::ProfileRpcPolicy::Strict,
+                                                        twin_name,
                                                     )
                                                 }
                                                 None => (
                                                     pid.clone(),
                                                     "Missing profile reference".to_string(),
                                                     "missing".to_string(),
+                                                    false,
+                                                    false,
+                                                    None,
                                                 ),
                                             };
                                         let ecol =
@@ -618,6 +652,58 @@ pub(crate) fn render_left_workspace(
                                                 ..Default::default()
                                             },
                                         );
+                                        if chip_use_rpc {
+                                            let rpc_green = if is_light {
+                                                egui::Color32::from_rgb(14, 124, 78)
+                                            } else {
+                                                egui::Color32::from_rgb(52, 211, 153)
+                                            };
+                                            let local_hl = if is_light {
+                                                egui::Color32::from_rgb(8, 120, 145)
+                                            } else {
+                                                egui::Color32::from_rgb(34, 211, 238)
+                                            };
+                                            if chip_pair_name.is_some() {
+                                                job.append(
+                                                    "  RPC",
+                                                    0.0,
+                                                    egui::TextFormat {
+                                                        font_id: egui::FontId::proportional(10.0),
+                                                        color: if rpc_is_up { rpc_green } else { pal.muted },
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                                job.append(
+                                                    " \u{21C4} ",
+                                                    0.0,
+                                                    egui::TextFormat {
+                                                        font_id: egui::FontId::proportional(10.0),
+                                                        color: pal.muted,
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                                job.append(
+                                                    "Local",
+                                                    0.0,
+                                                    egui::TextFormat {
+                                                        font_id: egui::FontId::proportional(10.0),
+                                                        color: if rpc_is_up { pal.muted } else { local_hl },
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                            } else {
+                                                let tag = if chip_strict { "  RPC*" } else { "  RPC" };
+                                                job.append(
+                                                    tag,
+                                                    0.0,
+                                                    egui::TextFormat {
+                                                        font_id: egui::FontId::proportional(10.0),
+                                                        color: if rpc_is_up { rpc_green } else { pal.muted },
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                            }
+                                        }
 
                                         let chip_fill =
                                             if is_cur { pal.item_sel_bg } else { pal.code_bg };
@@ -1106,6 +1192,24 @@ pub(crate) fn render_left_workspace(
                             let mut dup_prof: Option<usize> = None;
                             let mut del_prof: Option<usize> = None;
                             let mut toggle_link_pid: Option<String> = None;
+                            let mut select_prof_idx: Option<usize> = None;
+                            let pair_labels: HashMap<String, String> = cfg
+                                .groups
+                                .get(g_idx)
+                                .map(|g| {
+                                    g.profiles
+                                        .iter()
+                                        .filter_map(|p| {
+                                            cfg.resolve_paired_fallback(p)
+                                                .map(|twin| (p.id.clone(), twin.name.clone()))
+                                                .or_else(|| {
+                                                    cfg.find_rpc_partner_for_local(&p.id)
+                                                        .map(|partner| (p.id.clone(), partner.name.clone()))
+                                                })
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
 
                             egui::ScrollArea::vertical()
                                 .id_salt("cc_subprofiles_scroll")
@@ -1175,11 +1279,22 @@ pub(crate) fn render_left_workspace(
                                                                 )
                                                                 .selectable(false),
                                                             );
+                                                            if p.single.use_rpc {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new("RPC")
+                                                                            .size(10.0)
+                                                                            .strong()
+                                                                            .color(linked_col),
+                                                                    )
+                                                                    .selectable(false),
+                                                                );
+                                                            }
                                                             if is_linked {
                                                                 ui.add(
                                                                     egui::Label::new(
                                                                         egui::RichText::new(
-                                                                            "• In Active Set",
+                                                                            "\u{2022} In Active Set",
                                                                         )
                                                                         .size(10.5)
                                                                         .color(linked_col),
@@ -1188,6 +1303,24 @@ pub(crate) fn render_left_workspace(
                                                                 );
                                                             }
                                                         });
+                                                        let pair_badge_col = if is_light {
+                                                            egui::Color32::from_rgb(8, 120, 145)
+                                                        } else {
+                                                            egui::Color32::from_rgb(34, 211, 238)
+                                                        };
+                                                        if let Some(pair_name) = pair_labels.get(&pid) {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    egui::RichText::new(format!(
+                                                                        "\u{21C4} Paired: {pair_name}"
+                                                                    ))
+                                                                    .size(10.5)
+                                                                    .strong()
+                                                                    .color(pair_badge_col),
+                                                                )
+                                                                .selectable(false),
+                                                            );
+                                                        }
                                                         if !prole.is_empty() {
                                                             ui.add(
                                                                 egui::Label::new(
@@ -1208,7 +1341,7 @@ pub(crate) fn render_left_workspace(
                                                         )
                                                         .clicked()
                                                     {
-                                                        cfg.selected_profile_idx = pidx;
+                                                        select_prof_idx = Some(pidx);
                                                     }
 
                                                     if edit_mode {
@@ -1291,6 +1424,9 @@ pub(crate) fn render_left_workspace(
                                     }
                                 });
 
+                            if let Some(pidx) = select_prof_idx {
+                                cfg.selected_profile_idx = pidx;
+                            }
                             if let Some(pid) = toggle_link_pid
                                 && let Some(set) = cfg.routing_sets.get_mut(cfg.selected_set_idx) {
                                     if let Some(pos) = set.profile_ids.iter().position(|x| x == &pid)

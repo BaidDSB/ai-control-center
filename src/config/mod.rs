@@ -631,4 +631,137 @@ mod tests {
         assert!(pos_second < pos_first, "session override section should be emitted first");
         assert_eq!(set.profile_ids[0], first_id);
     }
+
+    #[test]
+    fn paired_rpc_fallback_switches_slot_under_same_alias_leaving_third_profile_independent() {
+        let mut cfg = StackConfig::default();
+        cfg.secondary_node.enabled = true;
+        cfg.secondary_node.host = "10.0.0.20".to_string();
+        cfg.secondary_node.rpc_port = 50052;
+
+        // Profile 0: RPC profile paired with Profile 1 (Local twin)
+        {
+            let p_rpc = &mut cfg.groups[0].profiles[0];
+            p_rpc.id = "qwen-27b-rpc".to_string();
+            p_rpc.name = "27B RPC".to_string();
+            p_rpc.single.alias = "qwen-27b".to_string();
+            p_rpc.single.ctx_size = 65536;
+            p_rpc.single.use_rpc = true;
+            p_rpc.single.rpc_policy = Some(ProfileRpcPolicy::PairedFallback);
+            p_rpc.single.rpc_fallback_profile_id = "qwen-27b-local".to_string();
+        }
+
+        // Profile 1: Local twin (non-RPC, 16k ctx)
+        let mut p_local = ModelProfile::default();
+        p_local.id = "qwen-27b-local".to_string();
+        p_local.name = "27B 8GB Local".to_string();
+        p_local.single.alias = "qwen-27b-8gb".to_string();
+        p_local.single.ctx_size = 16384;
+        p_local.single.use_rpc = false;
+        cfg.groups[0].profiles.push(p_local);
+
+        // Profile 2: Independent 3rd profile in the same family
+        let mut p_third = ModelProfile::default();
+        p_third.id = "qwen-27b-fast".to_string();
+        p_third.name = "27B Fast 8K".to_string();
+        p_third.single.alias = "qwen-27b-fast".to_string();
+        p_third.single.ctx_size = 8192;
+        p_third.single.use_rpc = false;
+        cfg.groups[0].profiles.push(p_third);
+
+        assert_eq!(
+            cfg.find_rpc_partner_for_local("qwen-27b-local").map(|p| p.id.as_str()),
+            Some("qwen-27b-rpc")
+        );
+        assert_eq!(cfg.find_rpc_partner_for_local("qwen-27b-fast"), None);
+
+        let set = RoutingSet {
+            id: "paired-set".to_string(),
+            name: "Paired Set".to_string(),
+            description: String::new(),
+            mode: "llama_swap".to_string(),
+            no_models_autoload: false,
+            profile_ids: vec!["qwen-27b-rpc".to_string(), "qwen-27b-fast".to_string()],
+            peers: Vec::new(),
+            concurrent_groups: Vec::new(),
+        };
+
+        // Online: emits RPC command under unified "qwen-27b" alias; 3rd profile untouched
+        let yaml_up = cfg.build_routing_set_yaml_with_rpc_status(&set, Some(true));
+        assert!(yaml_up.contains("  \"qwen-27b\":"));
+        assert!(yaml_up.contains("--rpc 10.0.0.20:50052"));
+        assert!(yaml_up.contains("-c 65536"));
+        assert!(yaml_up.contains("  \"qwen-27b-fast\":"));
+        assert!(yaml_up.contains("-c 8192"));
+
+        // Offline: swaps in Local twin's 16384 ctx (no --rpc) under EXACT SAME "qwen-27b" alias
+        let yaml_down = cfg.build_routing_set_yaml_with_rpc_status(&set, Some(false));
+        assert!(yaml_down.contains("  \"qwen-27b\":"));
+        assert!(!yaml_down.contains("--rpc"));
+        assert!(yaml_down.contains("-c 16384"));
+        assert!(!yaml_down.contains("-c 65536"));
+        assert!(yaml_down.contains("  \"qwen-27b-fast\":"));
+        assert!(yaml_down.contains("-c 8192"));
+    }
+
+    #[test]
+    fn per_profile_rpc_policy_overrides_global_default() {
+        let mut cfg = StackConfig::default();
+        cfg.secondary_node.enabled = true;
+        cfg.secondary_node.host = "10.0.0.20".to_string();
+        cfg.secondary_node.rpc_port = 50052;
+        cfg.secondary_node.rpc_fallback = RpcFallbackPolicy::Strict;
+
+        let mut p_inherit = ModelProfile::default();
+        p_inherit.single.use_rpc = true;
+        p_inherit.single.rpc_policy = None;
+        assert_eq!(cfg.effective_rpc_policy(&p_inherit.single), ProfileRpcPolicy::Strict);
+        assert!(cfg.effective_rpc_for_profile(&p_inherit.single, Some(false)).is_some());
+
+        let mut p_auto = ModelProfile::default();
+        p_auto.single.use_rpc = true;
+        p_auto.single.rpc_policy = Some(ProfileRpcPolicy::Auto);
+        assert_eq!(cfg.effective_rpc_policy(&p_auto.single), ProfileRpcPolicy::Auto);
+        assert_eq!(cfg.effective_rpc_for_profile(&p_auto.single, Some(false)), None);
+    }
+
+    #[test]
+    fn paired_rpc_fallback_in_ini_mode_preserves_slot_section_name() {
+        let mut cfg = StackConfig::default();
+        cfg.secondary_node.enabled = true;
+        cfg.secondary_node.host = "10.0.0.20".to_string();
+        cfg.secondary_node.rpc_port = 50052;
+
+        {
+            let p_rpc = &mut cfg.groups[0].profiles[0];
+            p_rpc.id = "slot-rpc".to_string();
+            p_rpc.single.alias = "unified-27b".to_string();
+            p_rpc.single.ctx_size = 65536;
+            p_rpc.single.use_rpc = true;
+            p_rpc.single.rpc_policy = Some(ProfileRpcPolicy::PairedFallback);
+            p_rpc.single.rpc_fallback_profile_id = "slot-local".to_string();
+        }
+        let mut p_local = ModelProfile::default();
+        p_local.id = "slot-local".to_string();
+        p_local.single.alias = "local-27b".to_string();
+        p_local.single.ctx_size = 12288;
+        p_local.single.use_rpc = false;
+        cfg.groups[0].profiles.push(p_local);
+
+        let set = RoutingSet {
+            id: "ini-pair".to_string(),
+            name: "INI Pair".to_string(),
+            description: String::new(),
+            mode: "llama_ini".to_string(),
+            no_models_autoload: false,
+            profile_ids: vec!["slot-rpc".to_string()],
+            peers: Vec::new(),
+            concurrent_groups: Vec::new(),
+        };
+
+        let ini_down = cfg.build_routing_set_ini_with_rpc_status(&set, Some(false));
+        assert!(ini_down.contains("[unified-27b]"));
+        assert!(ini_down.contains("12288"));
+        assert!(!ini_down.contains("rpc ="));
+    }
 }

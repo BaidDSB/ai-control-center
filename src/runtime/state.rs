@@ -28,6 +28,10 @@ pub struct TrackedProc {
     pub routing_set_id: String,
     #[serde(default)]
     pub routing_mode: String,
+    #[serde(default)]
+    pub profile_id: String,
+    #[serde(default)]
+    pub rpc_endpoint: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,6 +56,8 @@ pub(crate) struct TrackedMeta {
     pub(crate) label: String,
     pub(crate) routing_set_id: String,
     pub(crate) routing_mode: String,
+    pub(crate) profile_id: String,
+    pub(crate) rpc_endpoint: String,
 }
 
 impl RunningState {

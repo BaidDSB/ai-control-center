@@ -25,7 +25,9 @@ mod tests {
                 label: "Routing Set: Daily [llama_swap]".to_string(),
                 routing_set_id: "daily-1".to_string(),
                 routing_mode: "llama_swap".to_string(),
-            }),
+            profile_id: String::new(),
+            rpc_endpoint: String::new(),
+        }),
             frontend: Some(TrackedProc {
                 pid: 8810,
                 exe_name: "open-webui.exe".to_string(),
@@ -33,7 +35,9 @@ mod tests {
                 label: "Open WebUI".to_string(),
                 routing_set_id: String::new(),
                 routing_mode: String::new(),
-            }),
+            profile_id: String::new(),
+            rpc_endpoint: String::new(),
+        }),
             mcpo: None,
         };
 

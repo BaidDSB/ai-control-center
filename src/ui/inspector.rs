@@ -1,7 +1,7 @@
 use super::theme::{file_dialog_in, pasteable_singleline, pill_switch, plain_help_row, UiPalette};
 use crate::config::{
     estimate_profile_vram, probe_gguf_header, scan_gguf_models, GgufInfo, ModelProfile, ModelSpec,
-    RpcFallbackPolicy,
+    ProfileRpcPolicy, RpcFallbackPolicy,
 };
 use crate::runtime;
 use eframe::egui;
@@ -40,6 +40,8 @@ pub(crate) fn render_spec_inspector(
     port_val: &mut u16,
     secondary_rpc_ep: Option<&str>,
     rpc_fallback: RpcFallbackPolicy,
+    local_twin_candidates: &[(String, String)],
+    paired_rpc_partner_name: Option<&str>,
     local_vram_mib: Option<u64>,
     id_salt: &str,
     trigger_save_msg: &mut Option<String>,
@@ -272,17 +274,13 @@ pub(crate) fn render_spec_inspector(
                     "Pools remote GPU VRAM from the centralized Secondary Node configured in Setup. Auto policy falls back locally in 120ms if the node is off.",
                 );
                 if spec.use_rpc {
-                    let pol_tag = match rpc_fallback {
-                        RpcFallbackPolicy::Auto => "Auto",
-                        RpcFallbackPolicy::Strict => "Strict",
-                    };
                     if let Some(ep) = secondary_rpc_ep {
                         ui.label(
-                            egui::RichText::new(format!("-> {ep} ({pol_tag})"))
+                            egui::RichText::new(format!("-> {ep}"))
                                 .size(11.5)
                                 .color(c_vram),
                         )
-                        .on_hover_text("Managed centrally in Edit Mode -> Setup -> Secondary Node (LAN / RPC).");
+                        .on_hover_text("Endpoint managed in Edit Mode -> Setup -> Secondary Node (LAN / RPC).");
                     } else {
                         ui.label(
                             egui::RichText::new("No Secondary Node enabled (set in Setup)")
@@ -291,8 +289,102 @@ pub(crate) fn render_spec_inspector(
                         )
                         .on_hover_text("Enable Edit Mode -> Setup -> Secondary Node (LAN / RPC) to set Host/IP and RPC Port.");
                     }
+                } else if let Some(partner) = paired_rpc_partner_name {
+                    let pair_col = if is_light {
+                        egui::Color32::from_rgb(8, 120, 145)
+                    } else {
+                        egui::Color32::from_rgb(34, 211, 238)
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("\u{21C4} Paired Local Twin for: {partner}"))
+                            .size(11.0)
+                            .strong()
+                            .color(pair_col),
+                    )
+                    .on_hover_text("When the Secondary RPC node is offline, launching the paired RPC profile automatically falls back to this local profile.");
                 }
             });
+            if spec.use_rpc {
+                let mut cur_pol = spec.rpc_policy.unwrap_or(match rpc_fallback {
+                    RpcFallbackPolicy::Auto => ProfileRpcPolicy::Auto,
+                    RpcFallbackPolicy::Strict => ProfileRpcPolicy::Strict,
+                });
+                let prev_pol = cur_pol;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("RPC Policy:");
+                    egui::ComboBox::from_id_salt((id_salt, "rpc_policy_combo"))
+                        .width(190.0)
+                        .selected_text(cur_pol.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut cur_pol,
+                                ProfileRpcPolicy::Auto,
+                                ProfileRpcPolicy::Auto.label(),
+                            );
+                            ui.selectable_value(
+                                &mut cur_pol,
+                                ProfileRpcPolicy::Strict,
+                                ProfileRpcPolicy::Strict.label(),
+                            );
+                            ui.selectable_value(
+                                &mut cur_pol,
+                                ProfileRpcPolicy::PairedFallback,
+                                ProfileRpcPolicy::PairedFallback.label(),
+                            );
+                        });
+                    if cur_pol != prev_pol {
+                        spec.rpc_policy = Some(cur_pol);
+                    }
+
+                    if cur_pol == ProfileRpcPolicy::PairedFallback {
+                        ui.label("Local Twin:");
+                        let sel_label = local_twin_candidates
+                            .iter()
+                            .find(|(id, _)| id == &spec.rpc_fallback_profile_id)
+                            .map(|(_, lbl)| lbl.as_str())
+                            .unwrap_or("(Select local non-RPC profile...)");
+                        egui::ComboBox::from_id_salt((id_salt, "rpc_twin_combo"))
+                            .width(225.0)
+                            .selected_text(sel_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut spec.rpc_fallback_profile_id,
+                                    String::new(),
+                                    "(None — strip --rpc)",
+                                );
+                                for (cid, clbl) in local_twin_candidates {
+                                    ui.selectable_value(
+                                        &mut spec.rpc_fallback_profile_id,
+                                        cid.clone(),
+                                        clbl,
+                                    );
+                                }
+                            });
+                        if let Some((_, twin_lbl)) = local_twin_candidates
+                            .iter()
+                            .find(|(id, _)| id == &spec.rpc_fallback_profile_id)
+                        {
+                            let pair_col = if is_light {
+                                egui::Color32::from_rgb(14, 124, 78)
+                            } else {
+                                egui::Color32::from_rgb(52, 211, 153)
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("\u{21C4} {twin_lbl}"))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(pair_col),
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new("Pick a non-RPC twin to pair")
+                                    .size(11.0)
+                                    .color(c_qual),
+                            );
+                        }
+                    }
+                });
+            }
             plain_help_row(
                 ui,
                 show_hints,

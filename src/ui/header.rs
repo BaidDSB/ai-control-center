@@ -5,7 +5,7 @@ use super::{effective_app_title, ControlCenterApp};
 use crate::config::ThemeMode;
 use crate::platform;
 use crate::runtime::{
-    launch_mcpo, launch_open_webui, launch_routing_set_with_initial, run_bat_file, start_companion_service,
+    launch_mcpo, launch_open_webui, launch_routing_set_detailed, run_bat_file, start_companion_service,
     stop_companion_service, stop_tracked_backend, stop_tracked_frontend, stop_tracked_mcpo,
     ProcStatus,
 };
@@ -284,6 +284,7 @@ impl ControlCenterApp {
                             if procs.llama {
                                 stop_tracked_backend();
                                 self.loaded_label = None;
+                                self.clear_active_rpc_session();
                                 procs.llama = false;
                                 self.set_procs(procs);
                                 self.status_msg =
@@ -294,25 +295,34 @@ impl ControlCenterApp {
                                 self.sync_backend_exes();
                                 let init_pid =
                                     self.active_session_initial_pid(&set.id).map(str::to_string);
-                                match launch_routing_set_with_initial(
+                                match launch_routing_set_detailed(
                                     &self.cfg,
                                     &set,
                                     init_pid.as_deref(),
+                                    None,
                                     Arc::clone(&self.llama_console),
                                     Arc::clone(&self.error_logs),
                                     console_notifier(ui.ctx().clone(), llama_vp_id()),
                                 ) {
-                                    Ok(()) => {
+                                    Ok(out) => {
                                         self.loaded_label = Some(format!(
                                             "Routing Set: {} [{}]",
                                             set.name, set.mode
                                         ));
+                                        self.record_set_rpc_session(&set, out.rpc_endpoint.as_deref());
                                         procs.llama = true;
                                         self.set_procs(procs);
-                                        self.status_msg = format!(
-                                            "Started Routing Set '{}' on :{}.",
-                                            set.name, self.cfg.server_port
-                                        );
+                                        self.status_msg = if out.used_paired_fallback {
+                                            format!(
+                                                "Started '{}' on :{} (RPC offline — paired local twins active).",
+                                                set.name, self.cfg.server_port
+                                            )
+                                        } else {
+                                            format!(
+                                                "Started Routing Set '{}' on :{}.",
+                                                set.name, self.cfg.server_port
+                                            )
+                                        };
                                     }
                                     Err(e) => self.push_error(e),
                                 }

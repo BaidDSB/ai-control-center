@@ -108,6 +108,7 @@ pub(crate) fn render_right_drawer(
     live_code_select_mode: &mut bool,
     copied_code_at: &mut f64,
     session_initial_pid: Option<&str>,
+    rpc_online: Option<bool>,
 ) -> DrawerOutcome {
     let mut outcome = DrawerOutcome::default();
     let Some(active_tab) = *right_drawer else {
@@ -356,13 +357,13 @@ pub(crate) fn render_right_drawer(
                                     let code = if is_ini {
                                         cfg.build_routing_set_ini_with_options(
                                             &set,
-                                            None,
+                                            rpc_online,
                                             session_initial_pid,
                                         )
                                     } else {
                                         cfg.build_routing_set_yaml_with_options(
                                             &set,
-                                            None,
+                                            rpc_online,
                                             session_initial_pid,
                                         )
                                     };

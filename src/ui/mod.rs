@@ -18,8 +18,8 @@ use eframe::egui;
 use inspector::{render_advanced_inspector, render_spec_inspector};
 
 use runtime::{
-    active_backend_info, init_running_state, launch_routing_set_with_initial,
-    launch_single_profile, poll_tracked_processes, stop_tracked_backend,
+    active_backend_info, init_running_state, launch_routing_set_detailed,
+    launch_single_profile_detailed, poll_tracked_processes, stop_tracked_backend,
     sync_live_llama_swap_yaml_with_overrides, ConsoleBuffer, ProcStatus, SharedConsole, SharedErrors,
 };
 use sidebar::{render_left_workspace, SidebarDrafts};
@@ -48,6 +48,27 @@ fn load_window_icon(icon_path: &str, embedded: Option<&[u8]>) -> Option<egui::Ic
     })
 }
 
+#[derive(Clone, Debug)]
+enum ActiveRpcKind {
+    Single {
+        profile_id: String,
+        profile_name: String,
+        policy: crate::config::ProfileRpcPolicy,
+    },
+    RoutingSet {
+        set_id: String,
+        set_name: String,
+        has_strict: bool,
+        has_paired: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct ActiveRpcSession {
+    endpoint: String,
+    kind: ActiveRpcKind,
+}
+
 struct ControlCenterApp {
     patch: AppPatch,
     cfg: StackConfig,
@@ -66,6 +87,9 @@ struct ControlCenterApp {
     shared_rpc_target: Arc<Mutex<Option<String>>>,
     rpc_checking: Arc<AtomicBool>,
     shared_probe_note: Arc<Mutex<Option<String>>>,
+    active_rpc_session: Option<ActiveRpcSession>,
+    rpc_disconnect_strikes: u8,
+    last_rpc_poll_seq: u64,
     llama_console: SharedConsole,
     owu_console: SharedConsole,
     show_llama_console: Arc<AtomicBool>,
@@ -154,28 +178,33 @@ impl ControlCenterApp {
          ctx.clone(),
      );
 
-     thread::spawn(move || loop {
-         thread::sleep(Duration::from_millis(2500));
-         let ports = bg_ports.lock().map(|g| g.clone()).unwrap_or_default();
-         let latest = poll_tracked_processes(&ports);
-         if let Ok(mut guard) = bg_status.lock() {
-             *guard = latest;
+     thread::spawn(move || {
+         let mut seq: u64 = 0;
+         loop {
+             thread::sleep(Duration::from_millis(2500));
+             seq = seq.wrapping_add(1);
+             let ports = bg_ports.lock().map(|g| g.clone()).unwrap_or_default();
+             let latest = poll_tracked_processes(&ports);
+             if let Ok(mut guard) = bg_status.lock() {
+                 *guard = latest;
+             }
+             let (api_host, api_port) = bg_api
+                 .lock()
+                 .map(|g| g.clone())
+                 .unwrap_or_else(|_| ("127.0.0.1".to_string(), 8080));
+             let rpc_ep = bg_rpc.lock().map(|g| g.clone()).unwrap_or(None);
+             let mut snap = crate::runtime::poll_telemetry_with_rpc(
+                 &api_host,
+                 api_port,
+                 latest.llama,
+                 rpc_ep.as_deref(),
+             );
+             snap.poll_seq = seq;
+             if let Ok(mut guard) = bg_tele.lock() {
+                 *guard = snap;
+             }
+             bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
          }
-         let (api_host, api_port) = bg_api
-             .lock()
-             .map(|g| g.clone())
-             .unwrap_or_else(|_| ("127.0.0.1".to_string(), 8080));
-         let rpc_ep = bg_rpc.lock().map(|g| g.clone()).unwrap_or(None);
-         let snap = crate::runtime::poll_telemetry_with_rpc(
-             &api_host,
-             api_port,
-             latest.llama,
-             rpc_ep.as_deref(),
-         );
-         if let Ok(mut guard) = bg_tele.lock() {
-             *guard = snap;
-         }
-         bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
      });
 
      let sig = (cfg.theme_mode, cfg.accent_rgb, false);
@@ -206,6 +235,9 @@ impl ControlCenterApp {
          shared_rpc_target,
          rpc_checking,
          shared_probe_note,
+         active_rpc_session: None,
+         rpc_disconnect_strikes: 0,
+         last_rpc_poll_seq: 0,
          llama_console: Arc::new(Mutex::new(ConsoleBuffer::default())),
          owu_console: Arc::new(Mutex::new(ConsoleBuffer::default())),
          show_llama_console: Arc::new(AtomicBool::new(false)),
@@ -338,6 +370,7 @@ impl ControlCenterApp {
             ctx.request_repaint_of(owu_vp_id());
         }
         self.loaded_label = None;
+        self.clear_active_rpc_session();
         if let Ok(mut g) = self.shared_telemetry.lock() {
             g.running_models.clear();
             g.swap_reachable = false;
@@ -345,6 +378,248 @@ impl ControlCenterApp {
         *procs = ProcStatus::default();
         self.set_procs(*procs);
         self.status_msg = msg.to_string();
+    }
+
+    pub(super) fn clear_active_rpc_session(&mut self) {
+        self.active_rpc_session = None;
+        self.rpc_disconnect_strikes = 0;
+    }
+
+    pub(super) fn record_single_rpc_session(
+        &mut self,
+        profile: &crate::config::ModelProfile,
+        rpc_endpoint: Option<&str>,
+    ) {
+        self.rpc_disconnect_strikes = 0;
+        if let Some(ep) = rpc_endpoint {
+            self.active_rpc_session = Some(ActiveRpcSession {
+                endpoint: ep.to_string(),
+                kind: ActiveRpcKind::Single {
+                    profile_id: profile.id.clone(),
+                    profile_name: profile.name.clone(),
+                    policy: self.cfg.effective_rpc_policy(&profile.single),
+                },
+            });
+        } else {
+            self.active_rpc_session = None;
+        }
+    }
+
+    pub(super) fn record_set_rpc_session(
+        &mut self,
+        set: &crate::config::RoutingSet,
+        rpc_endpoint: Option<&str>,
+    ) {
+        self.rpc_disconnect_strikes = 0;
+        if let Some(ep) = rpc_endpoint {
+            let mut has_strict = false;
+            let mut has_paired = false;
+            for pid in &set.profile_ids {
+                if let Some(p) = self.cfg.find_profile(pid)
+                    && p.single.use_rpc
+                {
+                    match self.cfg.effective_rpc_policy(&p.single) {
+                        crate::config::ProfileRpcPolicy::Strict => has_strict = true,
+                        crate::config::ProfileRpcPolicy::PairedFallback => has_paired = true,
+                        crate::config::ProfileRpcPolicy::Auto => {}
+                    }
+                }
+            }
+            self.active_rpc_session = Some(ActiveRpcSession {
+                endpoint: ep.to_string(),
+                kind: ActiveRpcKind::RoutingSet {
+                    set_id: set.id.clone(),
+                    set_name: set.name.clone(),
+                    has_strict,
+                    has_paired,
+                },
+            });
+        } else {
+            self.active_rpc_session = None;
+        }
+    }
+
+    fn handle_mid_session_rpc_monitor(
+        &mut self,
+        ctx: &egui::Context,
+        procs: &mut ProcStatus,
+    ) {
+        if !procs.llama {
+            self.clear_active_rpc_session();
+            return;
+        }
+
+        // Rehydrate active RPC session if the app restarted while an RPC engine was already running
+        if self.active_rpc_session.is_none()
+            && let Some(info) = active_backend_info()
+            && !info.rpc_endpoint.trim().is_empty()
+        {
+            if !info.routing_set_id.is_empty() {
+                if let Some(set) = self
+                    .cfg
+                    .routing_sets
+                    .iter()
+                    .find(|s| s.id == info.routing_set_id)
+                    .cloned()
+                {
+                    self.record_set_rpc_session(&set, Some(&info.rpc_endpoint));
+                }
+            } else if !info.profile_id.is_empty()
+                && let Some(prof) = self.cfg.find_profile(&info.profile_id).cloned()
+            {
+                self.record_single_rpc_session(&prof, Some(&info.rpc_endpoint));
+            }
+        }
+
+        let tele = self.current_telemetry();
+        if tele.poll_seq == self.last_rpc_poll_seq {
+            return;
+        }
+        self.last_rpc_poll_seq = tele.poll_seq;
+
+        let Some(session) = self.active_rpc_session.clone() else {
+            self.rpc_disconnect_strikes = 0;
+            return;
+        };
+
+        if tele.rpc_online == Some(false) {
+            self.rpc_disconnect_strikes = self.rpc_disconnect_strikes.saturating_add(1);
+            if self.rpc_disconnect_strikes < 2 {
+                return;
+            }
+            self.clear_active_rpc_session();
+            let ep = session.endpoint;
+
+            match session.kind {
+                ActiveRpcKind::Single {
+                    profile_id,
+                    profile_name,
+                    policy,
+                } => match policy {
+                    crate::config::ProfileRpcPolicy::Strict => {
+                        stop_tracked_backend();
+                        self.loaded_label = None;
+                        procs.llama = false;
+                        self.set_procs(*procs);
+                        let msg = format!(
+                            "Unloaded '{profile_name}': RPC node {ep} disconnected (Strict policy)."
+                        );
+                        self.push_error(msg.clone());
+                        self.status_msg = msg;
+                    }
+                    crate::config::ProfileRpcPolicy::PairedFallback
+                    | crate::config::ProfileRpcPolicy::Auto => {
+                        if let Some(prof) = self.cfg.find_profile(&profile_id).cloned() {
+                            match launch_single_profile_detailed(
+                                &self.cfg,
+                                &prof,
+                                Some(false),
+                                Arc::clone(&self.llama_console),
+                                Arc::clone(&self.error_logs),
+                                console_notifier(ctx.clone(), llama_vp_id()),
+                            ) {
+                                Ok(out) => {
+                                    self.loaded_label = Some(format!(
+                                        "{} [Local Failover]",
+                                        out.launched_profile_name
+                                    ));
+                                    procs.llama = true;
+                                    self.set_procs(*procs);
+                                    self.status_msg = if out.used_paired_fallback {
+                                        format!(
+                                            "RPC node {ep} disconnected — failed over '{profile_name}' to paired local twin '{}'.",
+                                            out.launched_profile_name
+                                        )
+                                    } else {
+                                        format!(
+                                            "RPC node {ep} disconnected — reloaded '{profile_name}' locally (--rpc stripped)."
+                                        )
+                                    };
+                                }
+                                Err(e) => {
+                                    stop_tracked_backend();
+                                    self.loaded_label = None;
+                                    procs.llama = false;
+                                    self.set_procs(*procs);
+                                    self.push_error(format!(
+                                        "RPC node {ep} disconnected and local failover failed: {e}"
+                                    ));
+                                }
+                            }
+                        } else {
+                            stop_tracked_backend();
+                            self.loaded_label = None;
+                            procs.llama = false;
+                            self.set_procs(*procs);
+                            self.status_msg =
+                                format!("Unloaded '{profile_name}': RPC node {ep} disconnected.");
+                        }
+                    }
+                },
+                ActiveRpcKind::RoutingSet {
+                    set_id,
+                    set_name,
+                    has_strict,
+                    has_paired,
+                } => {
+                    if has_strict {
+                        stop_tracked_backend();
+                        self.loaded_label = None;
+                        procs.llama = false;
+                        self.set_procs(*procs);
+                        let msg = format!(
+                            "Unloaded Routing Set '{set_name}': RPC node {ep} disconnected (Strict RPC profile in set)."
+                        );
+                        self.push_error(msg.clone());
+                        self.status_msg = msg;
+                    } else if let Some(set) =
+                        self.cfg.routing_sets.iter().find(|s| s.id == set_id).cloned()
+                    {
+                        let init_pid = self
+                            .active_session_initial_pid(&set.id)
+                            .map(str::to_string);
+                        match launch_routing_set_detailed(
+                            &self.cfg,
+                            &set,
+                            init_pid.as_deref(),
+                            Some(false),
+                            Arc::clone(&self.llama_console),
+                            Arc::clone(&self.error_logs),
+                            console_notifier(ctx.clone(), llama_vp_id()),
+                        ) {
+                            Ok(_) => {
+                                self.loaded_label = Some(format!(
+                                    "Routing Set: {} [{} \u{2022} Local Failover]",
+                                    set.name, set.mode
+                                ));
+                                procs.llama = true;
+                                self.set_procs(*procs);
+                                self.status_msg = if has_paired {
+                                    format!(
+                                        "RPC node {ep} disconnected — reloaded '{set_name}' with paired local twins."
+                                    )
+                                } else {
+                                    format!(
+                                        "RPC node {ep} disconnected — reloaded '{set_name}' locally (--rpc stripped)."
+                                    )
+                                };
+                            }
+                            Err(e) => {
+                                stop_tracked_backend();
+                                self.loaded_label = None;
+                                procs.llama = false;
+                                self.set_procs(*procs);
+                                self.push_error(format!(
+                                    "RPC node {ep} disconnected and set failover failed: {e}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        } else if tele.rpc_online == Some(true) {
+            self.rpc_disconnect_strikes = 0;
+        }
     }
 
     pub(super) fn trigger_soft_unload(&mut self, source_tag: &str) {
@@ -456,6 +731,7 @@ impl eframe::App for ControlCenterApp {
         if !procs.llama {
             self.loaded_label = None;
         }
+        self.handle_mid_session_rpc_monitor(ui.ctx(), &mut procs);
 
         // SYSTEM TRAY ACTIONS & CLOSE-TO-TRAY INTERCEPT
         for action in self.tray.poll_actions() {
@@ -502,6 +778,7 @@ impl eframe::App for ControlCenterApp {
             .routing_sets
             .get(self.cfg.selected_set_idx)
             .and_then(|s| self.session_initial_pid.get(&s.id).map(|id| id.as_str()));
+        let live_rpc_online = self.current_telemetry().rpc_online;
         let drawer_out = render_right_drawer(
             ui,
             pal,
@@ -513,6 +790,7 @@ impl eframe::App for ControlCenterApp {
             &mut self.live_code_select_mode,
             &mut self.copied_code_at,
             drawer_init_pid,
+            live_rpc_online,
         );
         if drawer_out.reload_help {
             self.reload_help();
@@ -605,6 +883,7 @@ impl eframe::App for ControlCenterApp {
                     &mut self.scanned_models,
                     &mut self.gguf_cache,
                     &mut self.session_initial_pid,
+                    live_rpc_online,
                     &mut self.status_msg,
                 );
                 if side_out.reload_help {
@@ -706,10 +985,11 @@ impl eframe::App for ControlCenterApp {
                                                 let init_pid = self
                                                     .active_session_initial_pid(&set.id)
                                                     .map(str::to_string);
-                                                match launch_routing_set_with_initial(
+                                                match launch_routing_set_detailed(
                                                     &self.cfg,
                                                     &set,
                                                     init_pid.as_deref(),
+                                                    None,
                                                     Arc::clone(&self.llama_console),
                                                     Arc::clone(&self.error_logs),
                                                     console_notifier(
@@ -717,18 +997,30 @@ impl eframe::App for ControlCenterApp {
                                                         llama_vp_id(),
                                                     ),
                                                 ) {
-                                                    Ok(()) => {
+                                                    Ok(out) => {
                                                         self.loaded_label = Some(format!(
                                                             "Routing Set: {} [{}]",
                                                             set.name, set.mode
                                                         ));
+                                                        self.record_set_rpc_session(
+                                                            &set,
+                                                            out.rpc_endpoint.as_deref(),
+                                                        );
                                                         procs.llama = true;
                                                         self.set_procs(procs);
-                                                        self.status_msg = format!(
-                                                            "Launched Routing Set '{}' ({} linked models).",
-                                                            set.name,
-                                                            set.profile_ids.len()
-                                                        );
+                                                        self.status_msg = if out.used_paired_fallback {
+                                                            format!(
+                                                                "Launched '{}' ({} models) — RPC offline, paired local twins active.",
+                                                                set.name,
+                                                                set.profile_ids.len()
+                                                            )
+                                                        } else {
+                                                            format!(
+                                                                "Launched Routing Set '{}' ({} linked models).",
+                                                                set.name,
+                                                                set.profile_ids.len()
+                                                            )
+                                                        };
                                                     }
                                                     Err(e) => self.push_error(e),
                                                 }
@@ -753,9 +1045,10 @@ impl eframe::App for ControlCenterApp {
                                                         .map(|p| (g.model_title.clone(), p.clone()))
                                                 });
                                             if let Some((gtitle, prof)) = target {
-                                                match launch_single_profile(
+                                                match launch_single_profile_detailed(
                                                     &self.cfg,
                                                     &prof,
+                                                    None,
                                                     Arc::clone(&self.llama_console),
                                                     Arc::clone(&self.error_logs),
                                                     console_notifier(
@@ -763,19 +1056,30 @@ impl eframe::App for ControlCenterApp {
                                                         llama_vp_id(),
                                                     ),
                                                 ) {
-                                                    Ok(()) => {
+                                                    Ok(out) => {
                                                         self.loaded_label = Some(format!(
                                                             "{gtitle} -> {} [{}]",
-                                                            prof.name,
+                                                            out.launched_profile_name,
                                                             prof.engine_badge_name()
                                                         ));
+                                                        self.record_single_rpc_session(
+                                                            &prof,
+                                                            out.rpc_endpoint.as_deref(),
+                                                        );
                                                         procs.llama = true;
                                                         self.set_procs(procs);
-                                                        self.status_msg = format!(
-                                                            "Loaded '{gtitle}' ({}) via {}.",
-                                                            prof.name,
-                                                            prof.effective_engine_exe()
-                                                        );
+                                                        self.status_msg = if out.used_paired_fallback {
+                                                            format!(
+                                                                "RPC offline — switched '{}' to paired local twin '{}'.",
+                                                                prof.name, out.launched_profile_name
+                                                            )
+                                                        } else {
+                                                            format!(
+                                                                "Loaded '{gtitle}' ({}) via {}.",
+                                                                prof.name,
+                                                                prof.effective_engine_exe()
+                                                            )
+                                                        };
                                                     }
                                                     Err(e) => self.push_error(e),
                                                 }
@@ -791,6 +1095,7 @@ impl eframe::App for ControlCenterApp {
                                         if ui.add_sized([100.0, 32.0], unload_btn).clicked() {
                                             stop_tracked_backend();
                                             self.loaded_label = None;
+                                            self.clear_active_rpc_session();
                                             procs.llama = false;
                                             self.set_procs(procs);
                                             self.status_msg =
@@ -868,6 +1173,38 @@ impl eframe::App for ControlCenterApp {
                                     ui.add_space(6.0);
                                     ui.separator();
 
+                                    let (local_twin_candidates, paired_rpc_partner_name) = {
+                                        let cur_pid = self
+                                            .cfg
+                                            .groups
+                                            .get(g_idx)
+                                            .and_then(|g| g.profiles.get(p_idx))
+                                            .map(|p| p.id.clone())
+                                            .unwrap_or_default();
+                                        let mut same_fam: Vec<(String, String)> = Vec::new();
+                                        let mut other_fam: Vec<(String, String)> = Vec::new();
+                                        for (gi, g) in self.cfg.groups.iter().enumerate() {
+                                            for p in &g.profiles {
+                                                if p.id == cur_pid || p.single.use_rpc {
+                                                    continue;
+                                                }
+                                                if gi == g_idx {
+                                                    same_fam.push((p.id.clone(), p.name.clone()));
+                                                } else {
+                                                    other_fam.push((
+                                                        p.id.clone(),
+                                                        format!("{} -> {}", g.model_title, p.name),
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        same_fam.extend(other_fam);
+                                        let partner = self
+                                            .cfg
+                                            .find_rpc_partner_for_local(&cur_pid)
+                                            .map(|p| p.name.clone());
+                                        (same_fam, partner)
+                                    };
                                     if let Some(grp) = self.cfg.groups.get_mut(g_idx) {
                                         if edit_mode {
                                             egui::Frame::new()
@@ -1195,6 +1532,8 @@ impl eframe::App for ControlCenterApp {
                                                     &mut port_copy,
                                                     sec_rpc_ep.as_deref(),
                                                     rpc_fallback,
+                                                    &local_twin_candidates,
+                                                    paired_rpc_partner_name.as_deref(),
                                                     local_vram_mib,
                                                     "cc_single_slot",
                                                     &mut trigger_save_msg,

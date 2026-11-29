@@ -62,6 +62,7 @@ pub struct TelemetrySnapshot {
     pub gpu_vram: Option<GpuVramInfo>,
     pub rpc_endpoint: Option<String>,
     pub rpc_online: Option<bool>,
+    pub poll_seq: u64,
 }
 
 fn decode_chunked_body(raw: &str) -> String {
@@ -722,6 +723,7 @@ pub fn poll_telemetry(host: &str, port: u16, backend_running: bool) -> Telemetry
         gpu_vram,
         rpc_endpoint: None,
         rpc_online: None,
+        poll_seq: 0,
     }
 }
 

@@ -177,6 +177,10 @@ pub struct ModelSpec {
     pub dry_allowed_length: u32,
     pub use_rpc: bool,
     pub rpc_endpoint: String,
+    #[serde(default)]
+    pub rpc_policy: Option<ProfileRpcPolicy>,
+    #[serde(default)]
+    pub rpc_fallback_profile_id: String,
     pub extra_args: String,
 }
 
@@ -238,6 +242,8 @@ impl Default for ModelSpec {
             dry_allowed_length: 2,
             use_rpc: false,
             rpc_endpoint: "127.0.0.1:50052".to_string(),
+            rpc_policy: None,
+            rpc_fallback_profile_id: String::new(),
             extra_args: String::new(),
         }
     }
@@ -485,6 +491,32 @@ impl RpcFallbackPolicy {
         match self {
             Self::Auto => "Auto (120ms fallback)",
             Self::Strict => "Strict (require node)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ProfileRpcPolicy {
+    #[default]
+    Auto,
+    Strict,
+    PairedFallback,
+}
+
+impl ProfileRpcPolicy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Strip --rpc)",
+            Self::Strict => "Strict (Require RPC)",
+            Self::PairedFallback => "Paired Fallback (Local Twin)",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Strict => "Strict",
+            Self::PairedFallback => "Paired",
         }
     }
 }
@@ -779,6 +811,83 @@ impl StackConfig {
             }
     }
 
+    pub fn effective_rpc_policy(&self, spec: &ModelSpec) -> ProfileRpcPolicy {
+        if let Some(pol) = spec.rpc_policy {
+            return pol;
+        }
+        match self.secondary_node.rpc_fallback {
+            RpcFallbackPolicy::Auto => ProfileRpcPolicy::Auto,
+            RpcFallbackPolicy::Strict => ProfileRpcPolicy::Strict,
+        }
+    }
+
+    pub fn resolve_paired_fallback<'a>(
+        &'a self,
+        prof: &'a ModelProfile,
+    ) -> Option<&'a ModelProfile> {
+        if !prof.single.use_rpc
+            || self.effective_rpc_policy(&prof.single) != ProfileRpcPolicy::PairedFallback
+        {
+            return None;
+        }
+        let fb_id = prof.single.rpc_fallback_profile_id.trim();
+        if fb_id.is_empty() || fb_id == prof.id {
+            return None;
+        }
+        let fb = self.find_profile(fb_id)?;
+        if fb.single.use_rpc {
+            return None;
+        }
+        Some(fb)
+    }
+
+    pub fn find_rpc_partner_for_local<'a>(
+        &'a self,
+        local_pid: &str,
+    ) -> Option<&'a ModelProfile> {
+        if local_pid.trim().is_empty() {
+            return None;
+        }
+        for g in &self.groups {
+            for p in &g.profiles {
+                if p.id != local_pid
+                    && p.single.use_rpc
+                    && self.effective_rpc_policy(&p.single) == ProfileRpcPolicy::PairedFallback
+                    && p.single.rpc_fallback_profile_id.trim() == local_pid
+                {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn resolve_slot_profile<'a>(
+        &'a self,
+        prof: &'a ModelProfile,
+        rpc_reachable: Option<bool>,
+    ) -> (&'a ModelProfile, Option<String>, bool) {
+        if !prof.single.use_rpc {
+            return (prof, None, false);
+        }
+        let configured_ep = self.effective_rpc_for_profile(&prof.single, None);
+        let policy = self.effective_rpc_policy(&prof.single);
+        let rpc_down = rpc_reachable == Some(false) || configured_ep.is_none();
+        if rpc_down {
+            match policy {
+                ProfileRpcPolicy::PairedFallback => {
+                    if let Some(twin) = self.resolve_paired_fallback(prof) {
+                        return (twin, None, true);
+                    }
+                    return (prof, None, false);
+                }
+                ProfileRpcPolicy::Auto => return (prof, None, false),
+                ProfileRpcPolicy::Strict => return (prof, configured_ep, false),
+            }
+        }
+        (prof, configured_ep, false)
+    }
+
     pub fn effective_rpc_for_profile(
         &self,
         spec: &ModelSpec,
@@ -799,7 +908,7 @@ impl StackConfig {
             }
         })?;
         if node_reachable == Some(false)
-            && self.secondary_node.rpc_fallback == RpcFallbackPolicy::Auto
+            && self.effective_rpc_policy(spec) != ProfileRpcPolicy::Strict
         {
             return None;
         }
