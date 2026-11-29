@@ -65,6 +65,7 @@ pub(crate) fn render_left_workspace(
     drafts: &mut SidebarDrafts,
     scanned_models: &mut Vec<String>,
     gguf_cache: &mut HashMap<String, GgufInfo>,
+    session_initial_pid: &mut HashMap<String, String>,
     status_msg: &mut String,
 ) -> SidebarOutcome {
     let mut outcome = SidebarOutcome::default();
@@ -460,6 +461,52 @@ pub(crate) fn render_left_workspace(
                     .unwrap_or_default();
 
                 if let Some(active_set) = cfg.routing_sets.get(cfg.selected_set_idx).cloned() {
+                    let default_pid = active_set
+                        .profile_ids
+                        .first()
+                        .map(|s| s.as_str())
+                        .unwrap_or("");
+                    let effective_init_pid = active_set
+                        .effective_initial_pid(
+                            session_initial_pid.get(&active_set.id).map(|s| s.as_str()),
+                        )
+                        .unwrap_or("")
+                        .to_string();
+                    let session_overridden =
+                        !effective_init_pid.is_empty() && effective_init_pid != default_pid;
+
+                    if session_overridden {
+                        let init_alias = cfg
+                            .find_profile(&effective_init_pid)
+                            .map(|p| p.swap_model_id())
+                            .unwrap_or_else(|| effective_init_pid.clone());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "Session 1st Load: {init_alias} (reverts to * Default on restart)"
+                                    ))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(pal.accent),
+                                )
+                                .selectable(false),
+                            );
+                            if ui
+                                .small_button("Reset 1st")
+                                .on_hover_text("Restore saved * Default chip as 1st model to load.")
+                                .clicked()
+                            {
+                                session_initial_pid.remove(&active_set.id);
+                                *status_msg = format!(
+                                    "Reset session 1st load for '{}' back to saved default.",
+                                    active_set.name
+                                );
+                            }
+                        });
+                        ui.add_space(3.0);
+                    }
+
                     let collisions = cfg.detect_rpc_peer_collisions(&active_set);
                     if !collisions.is_empty() {
                         let warn_col = if is_light {
@@ -505,18 +552,31 @@ pub(crate) fn render_left_workspace(
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                                     for (li, pid) in active_set.profile_ids.iter().enumerate() {
+                                        let is_default = li == 0;
+                                        let is_init = *pid == effective_init_pid;
                                         let (short_label, hover_tip, eng_lbl) =
                                             match cfg.find_profile_with_group(pid) {
-                                                Some((g, p)) => (
-                                                    p.swap_model_id(),
-                                                    format!(
-                                                        "{} -> {} [{}]\nClick to select & inspect",
-                                                        g.model_title,
-                                                        p.name,
-                                                        p.engine_badge_name()
-                                                    ),
-                                                    p.engine_badge_name().to_string(),
-                                                ),
+                                                Some((g, p)) => {
+                                                    let role_hint = if is_default && is_init {
+                                                        "Default startup model (loads 1st this session). Click to inspect."
+                                                    } else if is_init {
+                                                        "Session startup override (loads 1st on Launch Set; resets to * Default on restart)."
+                                                    } else if is_default {
+                                                        "Saved * Default startup model. Click to inspect & restore as 1st load for this session."
+                                                    } else {
+                                                        "Click to inspect & set as 1st model to load for this session (saved default unchanged)."
+                                                    };
+                                                    (
+                                                        p.swap_model_id(),
+                                                        format!(
+                                                            "{} -> {} [{}]\n{role_hint}",
+                                                            g.model_title,
+                                                            p.name,
+                                                            p.engine_badge_name()
+                                                        ),
+                                                        p.engine_badge_name().to_string(),
+                                                    )
+                                                }
                                                 None => (
                                                     pid.clone(),
                                                     "Missing profile reference".to_string(),
@@ -526,11 +586,11 @@ pub(crate) fn render_left_workspace(
                                         let ecol =
                                             engine_badge_color_for(&eng_lbl, &cfg.saved_engines);
                                         let is_cur = cur_selected_pid == *pid;
-                                        let star = if li == 0 { "* " } else { "" };
+                                        let star = if is_default { "* " } else { "" };
 
                                         let mut job = egui::text::LayoutJob::default();
                                         job.append(
-                                            &format!("{star}{short_label}\n"),
+                                            &format!("{star}{short_label}"),
                                             0.0,
                                             egui::TextFormat {
                                                 font_id: egui::FontId::proportional(11.5),
@@ -538,8 +598,19 @@ pub(crate) fn render_left_workspace(
                                                 ..Default::default()
                                             },
                                         );
+                                        if is_init {
+                                            job.append(
+                                                "  1st",
+                                                0.0,
+                                                egui::TextFormat {
+                                                    font_id: egui::FontId::proportional(10.0),
+                                                    color: if edit_mode { pal.edit_hl } else { pal.accent },
+                                                    ..Default::default()
+                                                },
+                                            );
+                                        }
                                         job.append(
-                                            &format!("[{eng_lbl}]"),
+                                            &format!("\n[{eng_lbl}]"),
                                             0.0,
                                             egui::TextFormat {
                                                 font_id: egui::FontId::proportional(10.0),
@@ -550,10 +621,16 @@ pub(crate) fn render_left_workspace(
 
                                         let chip_fill =
                                             if is_cur { pal.item_sel_bg } else { pal.code_bg };
-                                        let chip_stroke = egui::Stroke::new(
-                                            if is_cur { 1.5 } else { 1.0 },
-                                            if is_cur { pal.item_sel_border } else { ecol },
-                                        );
+                                        let chip_stroke = if is_init {
+                                            egui::Stroke::new(
+                                                2.0,
+                                                if edit_mode { pal.edit_hl } else { pal.accent },
+                                            )
+                                        } else if is_cur {
+                                            egui::Stroke::new(1.5, pal.item_sel_border)
+                                        } else {
+                                            egui::Stroke::new(1.0, ecol)
+                                        };
 
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = 2.0;
@@ -592,24 +669,55 @@ pub(crate) fn render_left_workspace(
                 }
 
                 if let Some(pid) = jump_to_pid
-                    && let Some((gi, pi)) = cfg.find_profile_pos(&pid) {
-                        cfg.selected_group_idx = gi;
-                        cfg.selected_profile_idx = pi;
-                        if let Some(p) = cfg.groups.get(gi).and_then(|g| g.profiles.get(pi)) {
-                            *status_msg = format!("Selected '{}' from Routing Set.", p.name);
+                    && let Some((gi, pi)) = cfg.find_profile_pos(&pid)
+                {
+                    cfg.selected_group_idx = gi;
+                    cfg.selected_profile_idx = pi;
+                    let mut is_default_pick = true;
+                    let mut set_name = String::new();
+                    if let Some(set) = cfg.routing_sets.get(cfg.selected_set_idx) {
+                        set_name = set.name.clone();
+                        if set.profile_ids.first().map(|s| s.as_str()) == Some(pid.as_str()) {
+                            session_initial_pid.remove(&set.id);
+                            is_default_pick = true;
+                        } else {
+                            session_initial_pid.insert(set.id.clone(), pid.clone());
+                            is_default_pick = false;
                         }
                     }
+                    if let Some(p) = cfg.groups.get(gi).and_then(|g| g.profiles.get(pi)) {
+                        *status_msg = if is_default_pick {
+                            format!(
+                                "Selected '{}' — default 1st load for '{}'.",
+                                p.name, set_name
+                            )
+                        } else {
+                            format!(
+                                "Session 1st load -> '{}' for '{}' (saved default unchanged; resets on restart).",
+                                p.name, set_name
+                            )
+                        };
+                    }
+                }
                 if let Some(li) = unlink_req
-                    && let Some(set) = cfg.routing_sets.get_mut(cfg.selected_set_idx) {
-                        set.profile_ids.remove(li);
-                        outcome.save_note = Some("Unlinked profile from Routing Set.".to_string());
+                    && let Some(set) = cfg.routing_sets.get_mut(cfg.selected_set_idx)
+                {
+                    let removed = set.profile_ids.remove(li);
+                    if session_initial_pid.get(&set.id) == Some(&removed) {
+                        session_initial_pid.remove(&set.id);
                     }
+                    outcome.save_note = Some("Unlinked profile from Routing Set.".to_string());
+                }
                 if let Some((a, b)) = move_link_req
-                    && let Some(set) = cfg.routing_sets.get_mut(cfg.selected_set_idx) {
-                        set.profile_ids.swap(a, b);
-                        outcome.save_note =
-                            Some("Reordered linked profiles in Routing Set.".to_string());
+                    && let Some(set) = cfg.routing_sets.get_mut(cfg.selected_set_idx)
+                {
+                    set.profile_ids.swap(a, b);
+                    if a == 0 || b == 0 {
+                        session_initial_pid.remove(&set.id);
                     }
+                    outcome.save_note =
+                        Some("Reordered linked profiles in Routing Set.".to_string());
+                }
             });
 
             ui.add_space(8.0);

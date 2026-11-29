@@ -5,7 +5,7 @@ use super::{effective_app_title, ControlCenterApp};
 use crate::config::ThemeMode;
 use crate::platform;
 use crate::runtime::{
-    launch_mcpo, launch_open_webui, launch_routing_set, run_bat_file, start_companion_service,
+    launch_mcpo, launch_open_webui, launch_routing_set_with_initial, run_bat_file, start_companion_service,
     stop_companion_service, stop_tracked_backend, stop_tracked_frontend, stop_tracked_mcpo,
     ProcStatus,
 };
@@ -292,9 +292,12 @@ impl ControlCenterApp {
                                 self.cfg.routing_sets.get(self.cfg.selected_set_idx).cloned()
                             {
                                 self.sync_backend_exes();
-                                match launch_routing_set(
+                                let init_pid =
+                                    self.active_session_initial_pid(&set.id).map(str::to_string);
+                                match launch_routing_set_with_initial(
                                     &self.cfg,
                                     &set,
+                                    init_pid.as_deref(),
                                     Arc::clone(&self.llama_console),
                                     Arc::clone(&self.error_logs),
                                     console_notifier(ui.ctx().clone(), llama_vp_id()),

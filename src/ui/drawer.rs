@@ -107,6 +107,7 @@ pub(crate) fn render_right_drawer(
     code_scope: &mut CodePreviewScope,
     live_code_select_mode: &mut bool,
     copied_code_at: &mut f64,
+    session_initial_pid: Option<&str>,
 ) -> DrawerOutcome {
     let mut outcome = DrawerOutcome::default();
     let Some(active_tab) = *right_drawer else {
@@ -146,29 +147,25 @@ pub(crate) fn render_right_drawer(
                 let code_sel = active_tab == RightDrawerTab::CodeYaml;
                 if cfg!(feature = "plus") {
                     let help_sel = active_tab == RightDrawerTab::Help;
+                    let h_fill = if help_sel { pal.accent } else { pal.btn_idle };
                     let h_btn = egui::Button::new(
-                        egui::RichText::new("Help").strong().color(if help_sel {
-                            pal.accent_text
-                        } else {
-                            pal.btn_idle_text
-                        }),
+                        egui::RichText::new("Help")
+                            .strong()
+                            .color(super::theme::contrast_on(h_fill)),
                     )
-                    .fill(if help_sel { pal.accent } else { pal.btn_idle });
+                    .fill(h_fill);
                     if ui.add(h_btn).clicked() {
                         *right_drawer = Some(RightDrawerTab::Help);
                     }
                 }
 
+                let c_fill = if code_sel { pal.accent } else { pal.btn_idle };
                 let c_btn = egui::Button::new(
                     egui::RichText::new("Code / YAML")
                         .strong()
-                        .color(if code_sel {
-                            pal.accent_text
-                        } else {
-                            pal.btn_idle_text
-                        }),
+                        .color(super::theme::contrast_on(c_fill)),
                 )
-                .fill(if code_sel { pal.accent } else { pal.btn_idle });
+                .fill(c_fill);
                 if ui.add(c_btn).clicked() {
                     *right_drawer = Some(RightDrawerTab::CodeYaml);
                 }
@@ -357,9 +354,17 @@ pub(crate) fn render_right_drawer(
                                 if let Some(set) = sel_set {
                                     let is_ini = set.mode == "llama_ini";
                                     let code = if is_ini {
-                                        cfg.build_routing_set_ini(&set)
+                                        cfg.build_routing_set_ini_with_options(
+                                            &set,
+                                            None,
+                                            session_initial_pid,
+                                        )
                                     } else {
-                                        cfg.build_routing_set_yaml(&set)
+                                        cfg.build_routing_set_yaml_with_options(
+                                            &set,
+                                            None,
+                                            session_initial_pid,
+                                        )
                                     };
                                     let hdr = if is_ini {
                                         format!("models.ini — {}", set.name)

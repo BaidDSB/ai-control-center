@@ -18,9 +18,9 @@ use eframe::egui;
 use inspector::{render_advanced_inspector, render_spec_inspector};
 
 use runtime::{
-    active_backend_info, init_running_state, launch_routing_set,
+    active_backend_info, init_running_state, launch_routing_set_with_initial,
     launch_single_profile, poll_tracked_processes, stop_tracked_backend,
-    sync_live_llama_swap_yaml, ConsoleBuffer, ProcStatus, SharedConsole, SharedErrors,
+    sync_live_llama_swap_yaml_with_overrides, ConsoleBuffer, ProcStatus, SharedConsole, SharedErrors,
 };
 use sidebar::{render_left_workspace, SidebarDrafts};
 use std::collections::HashMap;
@@ -56,6 +56,7 @@ struct ControlCenterApp {
     gguf_cache: HashMap<String, GgufInfo>,
     help_map: HelpMap,
     sidebar_drafts: SidebarDrafts,
+    session_initial_pid: HashMap<String, String>,
 
     loaded_label: Option<String>,
     shared_status: Arc<Mutex<ProcStatus>>,
@@ -196,6 +197,7 @@ impl ControlCenterApp {
          gguf_cache: HashMap::new(),
          help_map,
          sidebar_drafts: SidebarDrafts::new(),
+         session_initial_pid: HashMap::new(),
          loaded_label,
          shared_status,
          shared_comp_ports,
@@ -265,7 +267,7 @@ impl ControlCenterApp {
      match self.cfg.save() {
          Ok(()) => {
              self.saved_cfg = self.cfg.clone();
-             match sync_live_llama_swap_yaml(&self.cfg) {
+             match sync_live_llama_swap_yaml_with_overrides(&self.cfg, &self.session_initial_pid) {
                  Ok(true) => {
                      self.status_msg = format!("{note} (Synced live llama-swap.yaml)");
                  }
@@ -296,6 +298,10 @@ impl ControlCenterApp {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    pub(super) fn active_session_initial_pid(&self, set_id: &str) -> Option<&str> {
+        self.session_initial_pid.get(set_id).map(|s| s.as_str())
     }
 
     pub(super) fn stop_all_services(
@@ -491,6 +497,11 @@ impl eframe::App for ControlCenterApp {
         let edit_mode = self.edit_mode;
 
         // RIGHT-SIDE TABBED DRAWER (HELP | CODE / YAML)
+        let drawer_init_pid = self
+            .cfg
+            .routing_sets
+            .get(self.cfg.selected_set_idx)
+            .and_then(|s| self.session_initial_pid.get(&s.id).map(|id| id.as_str()));
         let drawer_out = render_right_drawer(
             ui,
             pal,
@@ -501,6 +512,7 @@ impl eframe::App for ControlCenterApp {
             &mut self.code_scope,
             &mut self.live_code_select_mode,
             &mut self.copied_code_at,
+            drawer_init_pid,
         );
         if drawer_out.reload_help {
             self.reload_help();
@@ -592,6 +604,7 @@ impl eframe::App for ControlCenterApp {
                     &mut self.sidebar_drafts,
                     &mut self.scanned_models,
                     &mut self.gguf_cache,
+                    &mut self.session_initial_pid,
                     &mut self.status_msg,
                 );
                 if side_out.reload_help {
@@ -690,9 +703,13 @@ impl eframe::App for ControlCenterApp {
                                                 .get(self.cfg.selected_set_idx)
                                                 .cloned()
                                             {
-                                                match launch_routing_set(
+                                                let init_pid = self
+                                                    .active_session_initial_pid(&set.id)
+                                                    .map(str::to_string);
+                                                match launch_routing_set_with_initial(
                                                     &self.cfg,
                                                     &set,
+                                                    init_pid.as_deref(),
                                                     Arc::clone(&self.llama_console),
                                                     Arc::clone(&self.error_logs),
                                                     console_notifier(

@@ -571,4 +571,64 @@ mod tests {
         assert_eq!(prof.single.extra_args, prof.manual_flags);
         assert_eq!(prof.generate_manual_template(), prof.manual_flags);
     }
+
+    #[test]
+    fn routing_set_yaml_emits_session_preload_without_mutating_order() {
+        let mut cfg = StackConfig::default();
+        let mut p2 = ModelProfile::default();
+        p2.id = "fast-small".to_string();
+        p2.name = "Fast Small".to_string();
+        p2.single.alias = "small-9b".to_string();
+        cfg.groups[0].profiles.push(p2);
+
+        let mut set = cfg.routing_sets[0].clone();
+        set.profile_ids.push("fast-small".to_string());
+        let saved_order = set.profile_ids.clone();
+
+        let yaml_default = cfg.build_routing_set_yaml_with_options(&set, None, None);
+        assert!(yaml_default.contains("hooks:\n  on_startup:\n    preload:\n      - \"local-model\""));
+
+        let yaml_override = cfg.build_routing_set_yaml_with_options(&set, None, Some("fast-small"));
+        assert!(yaml_override.contains("hooks:\n  on_startup:\n    preload:\n      - \"small-9b\""));
+        let pos_first = yaml_override.find("  \"local-model\":").expect("first model present");
+        let pos_second = yaml_override.find("  \"small-9b\":").expect("second model present");
+        assert!(pos_first < pos_second, "models: order should remain unchanged");
+        assert_eq!(set.profile_ids, saved_order);
+
+        let yaml_stale = cfg.build_routing_set_yaml_with_options(&set, None, Some("deleted-id"));
+        assert!(yaml_stale.contains("hooks:\n  on_startup:\n    preload:\n      - \"local-model\""));
+    }
+
+    #[test]
+    fn routing_set_ini_moves_session_initial_first_without_mutating_set() {
+        let mut cfg = StackConfig::default();
+        let mut p2 = ModelProfile::default();
+        p2.id = "second-model".to_string();
+        p2.name = "Second".to_string();
+        p2.single.alias = "second-model".to_string();
+        cfg.groups[0].profiles.push(p2);
+
+        let first_id = cfg.groups[0].profiles[0].id.clone();
+        let set = RoutingSet {
+            id: "ini-order".to_string(),
+            name: "INI Order".to_string(),
+            description: String::new(),
+            mode: "llama_ini".to_string(),
+            no_models_autoload: false,
+            profile_ids: vec![first_id.clone(), "second-model".to_string()],
+            peers: Vec::new(),
+            concurrent_groups: Vec::new(),
+        };
+
+        let ini = cfg.build_routing_set_ini_with_options(&set, None, Some("second-model"));
+        let pos_second = ini.find("[second-model]").expect("second section present");
+        let first_hdr = if ini.contains("[local-model]") {
+            "[local-model]"
+        } else {
+            "[starter-model]"
+        };
+        let pos_first = ini.find(first_hdr).expect("first section present");
+        assert!(pos_second < pos_first, "session override section should be emitted first");
+        assert_eq!(set.profile_ids[0], first_id);
+    }
 }

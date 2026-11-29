@@ -104,6 +104,14 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 pub fn sync_live_llama_swap_yaml(cfg: &StackConfig) -> Result<bool, String> {
+    let empty = std::collections::HashMap::new();
+    sync_live_llama_swap_yaml_with_overrides(cfg, &empty)
+}
+
+pub fn sync_live_llama_swap_yaml_with_overrides(
+    cfg: &StackConfig,
+    session_overrides: &std::collections::HashMap<String, String>,
+) -> Result<bool, String> {
     let Some(info) = active_backend_info() else {
         return Ok(false);
     };
@@ -139,7 +147,8 @@ pub fn sync_live_llama_swap_yaml(cfg: &StackConfig) -> Result<bool, String> {
             return Err(format!("profile '{}' is missing {{port}}/{{addr}}", p.name));
         }
     }
-    let yaml = cfg.build_routing_set_yaml_with_rpc_status(set, rpc_reachable);
+    let init_pid = session_overrides.get(&set.id).map(|s| s.as_str());
+    let yaml = cfg.build_routing_set_yaml_with_options(set, rpc_reachable, init_pid);
     fs::write(cfg.resolved_llama_swap_yaml_path(), yaml)
         .map_err(|e| format!("failed writing llama-swap.yaml: {e}"))?;
     Ok(true)
@@ -380,6 +389,17 @@ pub fn launch_routing_set(
     errors: SharedErrors,
     notify: UiNotifier,
 ) -> Result<(), String> {
+    launch_routing_set_with_initial(cfg, set, None, console, errors, notify)
+}
+
+pub fn launch_routing_set_with_initial(
+    cfg: &StackConfig,
+    set: &RoutingSet,
+    initial_profile_id: Option<&str>,
+    console: SharedConsole,
+    errors: SharedErrors,
+    notify: UiNotifier,
+) -> Result<(), String> {
     if set.profile_ids.is_empty() {
         return Err(format!(
             "Routing Set '{}' has no linked model profiles.",
@@ -421,13 +441,17 @@ pub fn launch_routing_set(
         routing_mode: set.mode.clone(),
     };
 
+    let eff_init_pid = set.effective_initial_pid(initial_profile_id);
+    let eff_init_prof = eff_init_pid
+        .and_then(|pid| linked.iter().copied().find(|p| p.id == pid))
+        .unwrap_or(linked[0]);
+
     if set.mode == "llama_ini" {
         if linked.iter().any(|p| p.effective_engine_kind() == "custom") {
             return Err("Native models.ini mode only supports llama.cpp profiles. Switch set mode to 'llama_swap' for custom / mixed engines.".to_string());
         }
-        let first = linked[0];
-        let engine_dir = first.effective_engine_dir(&cfg.llama_dir);
-        let engine_exe = first.effective_engine_exe();
+        let engine_dir = eff_init_prof.effective_engine_dir(&cfg.llama_dir);
+        let engine_exe = eff_init_prof.effective_engine_exe();
         let exe = Path::new(engine_dir).join(engine_exe);
         if !exe.exists() {
             return Err(format!(
@@ -436,7 +460,7 @@ pub fn launch_routing_set(
             ));
         }
         let (rpc_reachable, rpc_note) = resolve_set_rpc_for_launch(cfg, &linked)?;
-        let ini = cfg.build_routing_set_ini_with_rpc_status(set, rpc_reachable);
+        let ini = cfg.build_routing_set_ini_with_options(set, rpc_reachable, initial_profile_id);
         fs::write(cfg.resolved_router_ini_path(), ini)
             .map_err(|e| format!("Failed writing models.ini: {e}"))?;
 
@@ -461,9 +485,10 @@ pub fn launch_routing_set(
             envs.push(("GGML_CUDA_NO_PINNED", "1"));
         }
         let mut headers = vec![format!(
-            "[ROUTING SET (models.ini)] {} ({} models)",
+            "[ROUTING SET (models.ini)] {} ({} models | 1st: {})",
             set.name,
-            linked.len()
+            linked.len(),
+            eff_init_prof.swap_model_id()
         )];
         if let Some(note) = rpc_note {
             headers.push(note);
@@ -511,7 +536,7 @@ pub fn launch_routing_set(
             ));
         }
     }
-    let yaml = cfg.build_routing_set_yaml_with_rpc_status(set, rpc_reachable);
+    let yaml = cfg.build_routing_set_yaml_with_options(set, rpc_reachable, initial_profile_id);
     fs::write(cfg.resolved_llama_swap_yaml_path(), yaml)
         .map_err(|e| format!("Failed writing llama-swap.yaml: {e}"))?;
 
@@ -525,10 +550,11 @@ pub fn launch_routing_set(
     ];
     let work_dir = swap_exe.parent().unwrap_or_else(|| Path::new("."));
     let mut headers = vec![format!(
-        "[ROUTING SET (llama-swap)] {} ({} models on http://{}/v1)",
+        "[ROUTING SET (llama-swap)] {} ({} models on http://{}/v1 | preload: {})",
         set.name,
         linked.len(),
-        listen
+        listen,
+        eff_init_prof.swap_model_id()
     )];
     if let Some(note) = rpc_note {
         headers.push(note);
