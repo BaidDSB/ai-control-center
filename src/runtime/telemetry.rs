@@ -1,4 +1,4 @@
-use super::state::normalize_probe_host;
+use super::state::{normalize_probe_host, probe_tcp_endpoint, RPC_PROBE_TIMEOUT_MS};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
@@ -60,6 +60,8 @@ pub struct TelemetrySnapshot {
     pub swap_reachable: bool,
     pub running_models: Vec<RunningModelInfo>,
     pub gpu_vram: Option<GpuVramInfo>,
+    pub rpc_endpoint: Option<String>,
+    pub rpc_online: Option<bool>,
 }
 
 fn decode_chunked_body(raw: &str) -> String {
@@ -718,5 +720,47 @@ pub fn poll_telemetry(host: &str, port: u16, backend_running: bool) -> Telemetry
         swap_reachable,
         running_models,
         gpu_vram,
+        rpc_endpoint: None,
+        rpc_online: None,
+    }
+}
+
+pub fn poll_telemetry_with_rpc(
+    host: &str,
+    port: u16,
+    backend_running: bool,
+    rpc_endpoint: Option<&str>,
+) -> TelemetrySnapshot {
+    let mut snap = poll_telemetry(host, port, backend_running);
+    if let Some(ep) = rpc_endpoint.map(str::trim).filter(|s| !s.is_empty()) {
+        let online = probe_tcp_endpoint(ep, RPC_PROBE_TIMEOUT_MS);
+        snap.rpc_endpoint = Some(ep.to_string());
+        snap.rpc_online = Some(online);
+    }
+    snap
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn poll_telemetry_with_rpc_detects_live_and_closed_endpoints() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let live_ep = listener.local_addr().expect("local addr").to_string();
+
+        let snap_live = poll_telemetry_with_rpc("127.0.0.1", 0, false, Some(&live_ep));
+        assert_eq!(snap_live.rpc_endpoint.as_deref(), Some(live_ep.as_str()));
+        assert_eq!(snap_live.rpc_online, Some(true));
+
+        drop(listener);
+
+        let snap_dead = poll_telemetry_with_rpc("127.0.0.1", 0, false, Some(&live_ep));
+        assert_eq!(snap_dead.rpc_online, Some(false));
+
+        let snap_none = poll_telemetry_with_rpc("127.0.0.1", 0, false, None);
+        assert_eq!(snap_none.rpc_endpoint, None);
+        assert_eq!(snap_none.rpc_online, None);
     }
 }

@@ -252,28 +252,43 @@ pub(crate) fn apply_app_theme(
     visuals.faint_bg_color = pal.card_bg;
     visuals.extreme_bg_color = pal.code_bg;
     visuals.code_bg_color = pal.code_bg;
-    visuals.override_text_color = Some(pal.text);
+    visuals.override_text_color = None;
     visuals.hyperlink_color = active_accent;
 
     visuals.widgets.noninteractive.bg_fill = pal.card_bg;
+    visuals.widgets.noninteractive.weak_bg_fill = pal.card_bg;
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, pal.card_border);
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, pal.text);
     visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(10);
 
+    let idle_txt = contrast_on(pal.btn_idle);
     visuals.widgets.inactive.bg_fill = pal.btn_idle;
+    visuals.widgets.inactive.weak_bg_fill = pal.btn_idle;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, pal.item_border);
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, pal.btn_idle_text);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, idle_txt);
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(8);
 
-    visuals.widgets.hovered.bg_fill = blend_color(pal.btn_idle, active_accent, 0.22);
+    let hovered_bg = blend_color(pal.btn_idle, active_accent, 0.22);
+    let hovered_txt = contrast_on(hovered_bg);
+    visuals.widgets.hovered.bg_fill = hovered_bg;
+    visuals.widgets.hovered.weak_bg_fill = hovered_bg;
     visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, active_accent);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5, pal.text);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5, hovered_txt);
     visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(8);
 
     visuals.widgets.active.bg_fill = active_accent;
+    visuals.widgets.active.weak_bg_fill = active_accent;
     visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, active_accent);
     visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5, active_text);
     visuals.widgets.active.corner_radius = egui::CornerRadius::same(8);
+
+    let open_bg = blend_color(pal.btn_idle, active_accent, 0.18);
+    let open_txt = contrast_on(open_bg);
+    visuals.widgets.open.bg_fill = open_bg;
+    visuals.widgets.open.weak_bg_fill = open_bg;
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, active_accent);
+    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, open_txt);
+    visuals.widgets.open.corner_radius = egui::CornerRadius::same(8);
 
     visuals.selection.bg_fill = active_accent;
     visuals.selection.stroke = egui::Stroke::new(1.0, active_text);
@@ -316,11 +331,7 @@ pub(crate) fn pill_switch(
     } else {
         pal.btn_idle
     };
-    let text_color = if *value {
-        contrast_on(fill)
-    } else {
-        pal.btn_idle_text
-    };
+    let text_color = contrast_on(fill);
     let btn = egui::Button::new(egui::RichText::new(label).strong().color(text_color))
         .fill(fill)
         .corner_radius(egui::CornerRadius::same(14));

@@ -62,6 +62,9 @@ struct ControlCenterApp {
     shared_comp_ports: Arc<Mutex<Vec<u16>>>,
     shared_telemetry: Arc<Mutex<crate::runtime::TelemetrySnapshot>>,
     shared_api_target: Arc<Mutex<(String, u16)>>,
+    shared_rpc_target: Arc<Mutex<Option<String>>>,
+    rpc_checking: Arc<AtomicBool>,
+    shared_probe_note: Arc<Mutex<Option<String>>>,
     llama_console: SharedConsole,
     owu_console: SharedConsole,
     show_llama_console: Arc<AtomicBool>,
@@ -71,6 +74,7 @@ struct ControlCenterApp {
     show_error_log: bool,
     show_plain_hints: bool,
     show_theme_bar: bool,
+    show_tools_menu: bool,
     right_drawer: Option<RightDrawerTab>,
     code_scope: CodePreviewScope,
     live_code_select_mode: bool,
@@ -126,16 +130,26 @@ impl ControlCenterApp {
          None
      };
 
-     let init_telemetry = crate::runtime::poll_telemetry(&cfg.server_host, cfg.server_port, initial.llama);
+     let init_rpc_ep = cfg.secondary_node.rpc_endpoint();
+     let init_telemetry = crate::runtime::poll_telemetry_with_rpc(
+         &cfg.server_host,
+         cfg.server_port,
+         initial.llama,
+         init_rpc_ep.as_deref(),
+     );
      let shared_status = Arc::new(Mutex::new(initial));
      let shared_comp_ports = Arc::new(Mutex::new(init_comp_ports));
      let shared_telemetry = Arc::new(Mutex::new(init_telemetry));
      let shared_api_target = Arc::new(Mutex::new((cfg.server_host.clone(), cfg.server_port)));
-     let (bg_status, bg_ports, bg_tele, bg_api, bg_ctx) = (
+     let shared_rpc_target = Arc::new(Mutex::new(init_rpc_ep));
+     let rpc_checking = Arc::new(AtomicBool::new(false));
+     let shared_probe_note: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+     let (bg_status, bg_ports, bg_tele, bg_api, bg_rpc, bg_ctx) = (
          Arc::clone(&shared_status),
          Arc::clone(&shared_comp_ports),
          Arc::clone(&shared_telemetry),
          Arc::clone(&shared_api_target),
+         Arc::clone(&shared_rpc_target),
          ctx.clone(),
      );
 
@@ -150,7 +164,13 @@ impl ControlCenterApp {
              .lock()
              .map(|g| g.clone())
              .unwrap_or_else(|_| ("127.0.0.1".to_string(), 8080));
-         let snap = crate::runtime::poll_telemetry(&api_host, api_port, latest.llama);
+         let rpc_ep = bg_rpc.lock().map(|g| g.clone()).unwrap_or(None);
+         let snap = crate::runtime::poll_telemetry_with_rpc(
+             &api_host,
+             api_port,
+             latest.llama,
+             rpc_ep.as_deref(),
+         );
          if let Ok(mut guard) = bg_tele.lock() {
              *guard = snap;
          }
@@ -181,6 +201,9 @@ impl ControlCenterApp {
          shared_comp_ports,
          shared_telemetry,
          shared_api_target,
+         shared_rpc_target,
+         rpc_checking,
+         shared_probe_note,
          llama_console: Arc::new(Mutex::new(ConsoleBuffer::default())),
          owu_console: Arc::new(Mutex::new(ConsoleBuffer::default())),
          show_llama_console: Arc::new(AtomicBool::new(false)),
@@ -189,6 +212,7 @@ impl ControlCenterApp {
          show_error_log: false,
          show_plain_hints: true,
          show_theme_bar: false,
+         show_tools_menu: false,
          right_drawer: None,
          code_scope: CodePreviewScope::RoutingSet,
          live_code_select_mode: false,
@@ -212,6 +236,9 @@ impl ControlCenterApp {
      }
      if let Ok(mut g) = self.shared_api_target.lock() {
          *g = (self.cfg.server_host.clone(), self.cfg.server_port);
+     }
+     if let Ok(mut g) = self.shared_rpc_target.lock() {
+         *g = self.cfg.secondary_node.rpc_endpoint();
      }
  }
 
@@ -270,6 +297,109 @@ impl ControlCenterApp {
             .map(|g| g.clone())
             .unwrap_or_default()
     }
+
+    pub(super) fn stop_all_services(
+        &mut self,
+        ctx: &egui::Context,
+        procs: &mut ProcStatus,
+        msg: &str,
+    ) {
+        stop_tracked_backend();
+        runtime::stop_tracked_frontend();
+        runtime::stop_tracked_mcpo();
+        if cfg!(feature = "plus") {
+            for (ci, svc) in self.cfg.companion_services.iter().enumerate() {
+                if svc.enabled
+                    && ci < procs.companion_running.len()
+                    && procs.companion_running[ci]
+                {
+                    let _ = runtime::stop_companion_service(svc);
+                }
+            }
+        }
+        if self
+            .show_llama_console
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            ctx.send_viewport_cmd_to(llama_vp_id(), egui::ViewportCommand::Close);
+            ctx.request_repaint_of(llama_vp_id());
+        }
+        if self
+            .show_owu_console
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            ctx.send_viewport_cmd_to(owu_vp_id(), egui::ViewportCommand::Close);
+            ctx.request_repaint_of(owu_vp_id());
+        }
+        self.loaded_label = None;
+        if let Ok(mut g) = self.shared_telemetry.lock() {
+            g.running_models.clear();
+            g.swap_reachable = false;
+        }
+        *procs = ProcStatus::default();
+        self.set_procs(*procs);
+        self.status_msg = msg.to_string();
+    }
+
+    pub(super) fn trigger_soft_unload(&mut self, source_tag: &str) {
+        match runtime::soft_unload_llama_swap(&self.cfg.server_host, self.cfg.server_port) {
+            Ok(()) => {
+                if let Ok(mut g) = self.shared_telemetry.lock() {
+                    g.running_models.clear();
+                }
+                self.status_msg = format!("Sent Soft Unload{source_tag} — VRAM freeing.");
+            }
+            Err(e) => self.push_error(format!("Soft Unload{source_tag} failed: {e}")),
+        }
+    }
+
+    pub(super) fn trigger_rpc_probe(&mut self, ctx: &egui::Context) {
+        let Some(ep) = self.cfg.secondary_node.rpc_endpoint() else {
+            self.status_msg =
+                "Secondary RPC is not configured — enable and set Host/Port in Edit Mode -> SETUP."
+                    .to_string();
+            return;
+        };
+        if self
+            .rpc_checking
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        if let Ok(mut g) = self.shared_rpc_target.lock() {
+            *g = Some(ep.clone());
+        }
+        let label = self.cfg.secondary_node.label.trim().to_string();
+        let display_name = if label.is_empty() {
+            "Secondary Node".to_string()
+        } else {
+            label
+        };
+        self.status_msg = format!("Probing RPC on {display_name} ({ep})...");
+
+        let tele = Arc::clone(&self.shared_telemetry);
+        let checking = Arc::clone(&self.rpc_checking);
+        let note_slot = Arc::clone(&self.shared_probe_note);
+        let repaint_ctx = ctx.clone();
+
+        thread::spawn(move || {
+            let ok = runtime::probe_tcp_endpoint(&ep, 350);
+            if let Ok(mut g) = tele.lock() {
+                g.rpc_endpoint = Some(ep.clone());
+                g.rpc_online = Some(ok);
+            }
+            let msg = if ok {
+                format!("RPC Online — {display_name} ({ep}) is reachable.")
+            } else {
+                format!("RPC Offline — {display_name} ({ep}) unreachable (350ms probe).")
+            };
+            if let Ok(mut n) = note_slot.lock() {
+                *n = Some(msg);
+            }
+            checking.store(false, std::sync::atomic::Ordering::Relaxed);
+            repaint_ctx.request_repaint_of(egui::ViewportId::ROOT);
+        });
+    }
 }
 
 impl eframe::App for ControlCenterApp {
@@ -310,6 +440,12 @@ impl eframe::App for ControlCenterApp {
             false,
         );
 
+        if let Ok(mut note) = self.shared_probe_note.lock()
+            && let Some(msg) = note.take()
+        {
+            self.status_msg = msg;
+        }
+
         let mut procs = self.current_procs();
         if !procs.llama {
             self.loaded_label = None;
@@ -327,34 +463,14 @@ impl eframe::App for ControlCenterApp {
                     platform::open_url(&self.cfg.effective_frontend_url());
                 }
                 TrayAction::SoftUnload => {
-                    match runtime::soft_unload_llama_swap(&self.cfg.server_host, self.cfg.server_port) {
-                        Ok(()) => {
-                            if let Ok(mut g) = self.shared_telemetry.lock() {
-                                g.running_models.clear();
-                            }
-                            self.status_msg = "Sent Soft Unload via tray — VRAM freeing.".to_string();
-                        }
-                        Err(e) => self.push_error(format!("Tray Soft Unload failed: {e}")),
-                    }
+                    self.trigger_soft_unload(" via tray");
                 }
                 TrayAction::StopAll => {
-                    stop_tracked_backend();
-                    runtime::stop_tracked_frontend();
-                    runtime::stop_tracked_mcpo();
-                    if cfg!(feature = "plus") {
-                        for (ci, svc) in self.cfg.companion_services.iter().enumerate() {
-                            if svc.enabled
-                                && ci < procs.companion_running.len()
-                                && procs.companion_running[ci]
-                            {
-                                let _ = runtime::stop_companion_service(svc);
-                            }
-                        }
-                    }
-                    self.loaded_label = None;
-                    procs = ProcStatus::default();
-                    self.set_procs(procs);
-                    self.status_msg = "Stopped all services via tray.".to_string();
+                    self.stop_all_services(
+                        ui.ctx(),
+                        &mut procs,
+                        "Stopped all services & closed consoles via tray.",
+                    );
                 }
                 TrayAction::Quit => {
                     self.allow_close = true;
@@ -398,19 +514,70 @@ impl eframe::App for ControlCenterApp {
             // TOP HEADER CARD
             procs = self.render_top_header(ui, pal, procs, err_count, edit_mode);
 
+            // DEDICATED FULL-WIDTH THIN STATUS BAR
+            ui.add_space(6.0);
+            let status_w = (ui.available_width() - 2.0).max(320.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(status_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(status_w);
+                    ui.set_max_width(status_w);
+                    egui::Frame::new()
+                        .fill(pal.card_bg)
+                        .stroke(egui::Stroke::new(1.0, pal.card_border))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(12, 5))
+                        .show(ui, |ui| {
+                            let inner_w = (status_w - 26.0).max(200.0);
+                            ui.set_min_width(inner_w);
+                            ui.set_max_width(inner_w);
+                            ui.horizontal_wrapped(|ui| {
+                                let st_col = if edit_mode {
+                                    pal.edit_hl
+                                } else if is_light
+                                    && theme::contrast_on(pal.accent) != egui::Color32::WHITE
+                                {
+                                    pal.text
+                                } else {
+                                    pal.accent
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new("STATUS")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(pal.muted),
+                                    )
+                                    .selectable(false),
+                                );
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&self.status_msg)
+                                            .size(12.0)
+                                            .color(st_col),
+                                    )
+                                    .selectable(false),
+                                );
+                            });
+                        });
+                },
+            );
+
             ui.add_space(8.0);
             let log_reserve = if self.show_error_log { 155.0 } else { 0.0 };
             let avail_height = (ui.available_height() - log_reserve).max(280.0);
 
             // MAIN SPLIT: LEFT SELECTION WORKSPACE | RIGHT FULL-HEIGHT INSPECTOR
-            let total_w = ui.available_width();
+            let total_w = (ui.available_width() - 2.0).max(680.0);
             let col_gap = 8.0;
             let left_workspace_w = ((total_w - col_gap) * 0.5).floor().max(340.0);
-            let right_width = (total_w - col_gap - left_workspace_w).max(340.0);
             let col1_w = ((left_workspace_w - col_gap) * 0.48).floor().max(160.0);
             let col2_w = (left_workspace_w - col_gap - col1_w).max(160.0);
 
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = col_gap;
                 let side_out = render_left_workspace(
                     ui,
                     left_workspace_w,
@@ -440,9 +607,8 @@ impl eframe::App for ControlCenterApp {
                     self.save_now(&note);
                 }
 
-                ui.add_space(col_gap);
-
                 // RIGHT WORKSPACE: FULL-HEIGHT PROFILE INSPECTOR
+                let right_width = (ui.available_width() - 2.0).max(300.0);
                 let saved_engines_snap = self.cfg.saved_engines.clone();
                 let global_llama_dir = self.cfg.llama_dir.clone();
                 let saved_engines_for_colors = self.cfg.saved_engines.clone();
@@ -465,7 +631,7 @@ impl eframe::App for ControlCenterApp {
                         ui.set_min_width(right_width);
                         ui.set_max_width(right_width);
                         themed_card(pal).show(ui, |ui| {
-                            let r_in = (right_width - 26.0).max(240.0);
+                            let r_in = (right_width - 28.0).max(240.0);
                             ui.set_min_width(r_in);
                             ui.set_max_width(r_in);
                             let g_idx = self.cfg.selected_group_idx;
@@ -1057,8 +1223,18 @@ impl eframe::App for ControlCenterApp {
                     egui::Color32::from_rgb(248, 113, 113)
                 };
                 ui.add_space(8.0);
-                themed_card(pal).show(ui, |ui| {
-                    let full_log = self
+                let err_w = (ui.available_width() - 2.0).max(320.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(err_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_width(err_w);
+                        ui.set_max_width(err_w);
+                        themed_card(pal).show(ui, |ui| {
+                            let e_in = (err_w - 28.0).max(240.0);
+                            ui.set_min_width(e_in);
+                            ui.set_max_width(e_in);
+                            let full_log = self
                         .error_logs
                         .lock()
                         .map(|l| {
@@ -1115,7 +1291,9 @@ impl eframe::App for ControlCenterApp {
                                     .desired_width(f32::INFINITY),
                             );
                         });
-                });
+                        });
+                    },
+                );
             }
         });
     }
