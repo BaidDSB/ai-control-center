@@ -866,11 +866,13 @@ mod tests {
             mtp: r"C:\AI\MTP",
         };
 
+        let expected_mmproj = std::path::Path::new(dirs.mmproj).join("mmproj-Qwen3.6-35B-BF16.gguf");
+        let expected_mtp = std::path::Path::new(dirs.mtp).join("Qwen3.6-35B-MTP.gguf");
         let generated = prof.generate_manual_template_with_dirs(dirs, None);
         assert!(generated.contains("--mmproj"));
-        assert!(generated.contains(r"C:\AI\MMProj\mmproj-Qwen3.6-35B-BF16.gguf"));
+        assert!(generated.contains(expected_mmproj.to_string_lossy().as_ref()));
         assert!(generated.contains("--mtp-model"));
-        assert!(generated.contains(r"C:\AI\MTP\Qwen3.6-35B-MTP.gguf"));
+        assert!(generated.contains(expected_mtp.to_string_lossy().as_ref()));
         assert!(generated.contains("--parallel 2"));
 
         // Reverse sync: Advanced -> Simple
