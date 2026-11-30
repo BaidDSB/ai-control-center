@@ -1,10 +1,14 @@
 pub mod console;
 pub mod launcher;
+#[cfg(feature = "plus")]
+pub mod node_sync;
 pub mod state;
 pub mod telemetry;
 
 pub use console::*;
 pub use launcher::*;
+#[cfg(feature = "plus")]
+pub use node_sync::*;
 pub use state::*;
 pub use telemetry::*;
 
@@ -176,5 +180,142 @@ mod tests {
         assert!(soft_unload_llama_swap("127.0.0.1", port).is_ok());
         assert!(soft_unload_llama_swap("127.0.0.1", port).is_ok());
         let _ = srv.join();
+    }
+
+
+    #[cfg(feature = "plus")]
+    #[test]
+    fn node_status_payload_json_roundtrip_and_escaping() {
+        let payload = NodeStatusPayload {
+            mode: crate::config::SecondaryMode::Peer,
+            vram_used_mib: 2150,
+            vram_total_mib: 4096,
+            shared_used_mib: Some(128),
+            shared_total_mib: None,
+            gpu_name: "GPU \"Mobile\" \\ Test".to_string(),
+            loaded_model_alias: "qwen-4b".to_string(),
+            available_aliases: vec!["qwen-4b".to_string(), "model \"v2\"".to_string()],
+            rpc_locked: true,
+            peer_port: 8080,
+            rpc_port: 50052,
+        };
+        let encoded = payload.to_json();
+        let decoded = NodeStatusPayload::from_json(&encoded).expect("valid status json");
+        assert_eq!(decoded, payload);
+    }
+
+    #[cfg(feature = "plus")]
+    #[test]
+    fn node_sync_auth_ip_allowlist_and_423_lock_enforcement() {
+        let st = std::sync::Mutex::new(SecondaryControlState {
+            status: NodeStatusPayload::default(),
+            lock: NodeLockState::default(),
+            auth_token: "secret-token-123".to_string(),
+            allowed_primary_ip: "10.0.0.5".to_string(),
+            pending_actions: std::collections::VecDeque::new(),
+        });
+
+        let (code, _, _) = handle_control_request("10.0.0.99", "GET", "/status", Some("Bearer secret-token-123"), "", &st);
+        assert_eq!(code, 403);
+
+        let (code, _, _) = handle_control_request("10.0.0.5", "GET", "/status", Some("Bearer wrong"), "", &st);
+        assert_eq!(code, 401);
+
+        let (code, _, _) = handle_control_request(
+            "::ffff:10.0.0.5",
+            "POST",
+            "/rpc/lock",
+            Some("Bearer secret-token-123"),
+            r#"{"locked":true,"lease_secs":10}"#,
+            &st,
+        );
+        assert_eq!(code, 200);
+
+        let (code, _, _) = handle_control_request("10.0.0.5", "POST", "/mode/standby", Some("Bearer secret-token-123"), "", &st);
+        assert_eq!(code, 423);
+
+        let (code, _, _) = handle_control_request("10.0.0.5", "POST", "/mode/peer", Some("Bearer secret-token-123"), r#"{"model":"qwen-4b"}"#, &st);
+        assert_eq!(code, 423);
+
+        let (code, _, _) = handle_control_request(
+            "10.0.0.5",
+            "POST",
+            "/rpc/lock",
+            Some("Bearer secret-token-123"),
+            r#"{"locked":false}"#,
+            &st,
+        );
+        assert_eq!(code, 200);
+
+        let (code, _, _) = handle_control_request("10.0.0.5", "POST", "/mode/peer", Some("Bearer secret-token-123"), r#"{"model":"qwen-4b"}"#, &st);
+        assert_eq!(code, 200);
+        assert_eq!(
+            st.lock().unwrap().pending_actions.pop_front(),
+            Some(NodeControlAction::SetPeer { model: Some("qwen-4b".to_string()) })
+        );
+    }
+
+    #[cfg(feature = "plus")]
+    #[test]
+    fn node_sync_lock_lease_expiration_and_force_unlock() {
+        let mut lock = NodeLockState::default();
+        let t0 = std::time::Instant::now();
+        lock.set_lock(true, 5, t0);
+        assert!(lock.is_locked_now(t0 + std::time::Duration::from_secs(2)));
+        assert!(!lock.is_locked_now(t0 + std::time::Duration::from_secs(6)));
+
+        lock.set_lock(true, 30, t0);
+        assert!(lock.is_locked_now(t0 + std::time::Duration::from_secs(1)));
+        lock.force_unlock();
+        assert!(!lock.is_locked_now(t0 + std::time::Duration::from_secs(1)));
+    }
+
+    #[cfg(feature = "plus")]
+    #[test]
+    fn node_sync_loopback_server_and_primary_client_roundtrip() {
+        let token = generate_node_auth_token();
+        assert_eq!(token.len(), 32);
+
+        let state = std::sync::Arc::new(std::sync::Mutex::new(SecondaryControlState {
+            status: NodeStatusPayload {
+                mode: crate::config::SecondaryMode::Standby,
+                vram_used_mib: 512,
+                vram_total_mib: 4096,
+                gpu_name: "Loopback GPU".to_string(),
+                available_aliases: vec!["fast-4b".to_string()],
+                ..Default::default()
+            },
+            lock: NodeLockState::default(),
+            auth_token: token.clone(),
+            allowed_primary_ip: String::new(),
+            pending_actions: std::collections::VecDeque::new(),
+        }));
+
+        let mut server = SecondaryControlServer::start("127.0.0.1", 0, state.clone())
+            .expect("bind loopback secondary control server");
+        let port = server.bound_port();
+
+        let status = fetch_secondary_status("127.0.0.1", port, &token, 1000).expect("GET /status");
+        assert_eq!(status.mode, crate::config::SecondaryMode::Standby);
+        assert_eq!(status.vram_total_mib, 4096);
+        assert!(!status.rpc_locked);
+
+        let locked = post_secondary_rpc_lock("127.0.0.1", port, &token, true, 10, 1000).expect("lock");
+        assert!(locked);
+
+        let (code, _) = post_secondary_mode("127.0.0.1", port, &token, "/mode/standby", None, 1000).expect("standby blocked");
+        assert_eq!(code, 423);
+
+        let unlocked = post_secondary_rpc_lock("127.0.0.1", port, &token, false, 10, 1000).expect("unlock");
+        assert!(!unlocked);
+
+        let (code, _) = post_secondary_mode("127.0.0.1", port, &token, "/mode/rpc", None, 1000).expect("rpc mode");
+        assert_eq!(code, 200);
+        assert_eq!(
+            state.lock().unwrap().pending_actions.pop_front(),
+            Some(NodeControlAction::SetRpc)
+        );
+
+        server.stop();
     }
 }
