@@ -2,6 +2,19 @@
 
 All notable changes to **AI Control Center** are documented here.
 
+## [v1.3.0] - 2026-11-30
+
+### Added
+- **Per-Profile RPC Policies & Linked `RPC <-> Local` Pairs:** Choose `Auto (Strip --rpc)`, `Strict (Require RPC)`, or `Paired Fallback (Local Twin)` per profile. When a paired RPC node is offline, direct launches, `llama-swap.yaml`, and `models.ini` switch cleanly to the linked local twin (including its alias and startup preload), with live `RPC` / `RPC <-> Local` routing badges.
+- **Non-Intrusive RPC Monitoring & Event-Driven Failover:** Removed periodic background TCP polling on the RPC port so `ggml-rpc-server` is never spammed or interrupted mid-load; shows `RPC: Active` during live sessions and triggers failover only on actual RPC socket errors or unexpected backend exits.
+- **Session-Scoped `1st` Startup Model Override:** Click any Routing Set chip to inspect and temporarily promote it as the first loaded model (`llama-swap` preload / `models.ini` ordering) for the current session without altering your saved default, with a one-click **Reset 1st** control.
+- **Dedicated `mmproj` & `MTP / Draft` Folders, Checkboxes & Auto-Match:** Configure separate optional `mmproj` and `MTP / Draft` folders in **Edit Mode -> SETUP**, toggle `Use mmproj (--mmproj)` and `Use External MTP / Draft (--model-draft)` with folder dropdowns, **Auto** token matching, Rescan/Pick dialogs, and pre-launch file validation.
+- **Custom-Engine Aux Flag Sync & Parallel (`-np`) Control:** Exposed `Parallel (-np)` with tooltips in Simple Mode and added full two-way Simple <-> Advanced CLI sync for `--mmproj`, `--mtp-model` / `--model-draft`, and `-np` / `--parallel` across both `llama.cpp` and custom engines (such as RustingStrata).
+- **5-Zone Operational Header & Thin Status Bar:** Reorganized the top bar into Services, Consoles + Stop All (which also closes open console windows), Stacked VRAM/Shared telemetry, Live RPC status pill, and Tools popover, paired with a compact bottom status bar and improved theme contrast.
+
+### Changed
+- Expanded the unit test suite to 50 tests across Core and Plus covering paired RPC fallback, per-profile policies, session preload overrides, separate `mmproj`/`MTP` directories, auto-matching, and custom-engine two-way CLI sync.
+
 ## [v1.2.0] - 2026-11-28
 
 ### Added
