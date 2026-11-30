@@ -43,6 +43,7 @@ mod tests {
             rpc_endpoint: String::new(),
         }),
             mcpo: None,
+            rpc_server: None,
         };
 
         let serialized = state.to_toml().expect("RunningState should serialize");
@@ -317,5 +318,21 @@ mod tests {
         );
 
         server.stop();
+    }
+
+
+    #[cfg(feature = "plus")]
+    #[test]
+    fn secondary_rpc_server_args_respect_bind_port_and_cache() {
+        let mut cfg = crate::config::StackConfig::default();
+        cfg.secondary_node.bind_ip = "0.0.0.0".to_string();
+        cfg.secondary_node.rpc_port = 50055;
+        cfg.secondary_node.rpc_enable_cache = true;
+        let args = build_rpc_server_args(&cfg);
+        assert_eq!(args, vec!["-H", "0.0.0.0", "-p", "50055", "--device", "CUDA0", "-c"]);
+
+        cfg.secondary_node.rpc_enable_cache = false;
+        let args_no_cache = build_rpc_server_args(&cfg);
+        assert_eq!(args_no_cache, vec!["-H", "0.0.0.0", "-p", "50055", "--device", "CUDA0"]);
     }
 }

@@ -13,6 +13,7 @@ pub struct ProcStatus {
     pub llama: bool,
     pub owu: bool,
     pub mcpo: bool,
+    pub rpc_server: bool,
     pub companion_running: [bool; 8],
 }
 
@@ -42,6 +43,8 @@ pub struct RunningState {
     pub frontend: Option<TrackedProc>,
     #[serde(default)]
     pub mcpo: Option<TrackedProc>,
+    #[serde(default)]
+    pub rpc_server: Option<TrackedProc>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +52,7 @@ pub(crate) enum TrackedSlot {
     Backend,
     Frontend,
     Mcpo,
+    RpcServer,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -82,7 +86,11 @@ impl RunningState {
 
     fn save_to_disk(&self) {
         let path = Self::state_path();
-        if self.backend.is_none() && self.frontend.is_none() && self.mcpo.is_none() {
+        if self.backend.is_none()
+            && self.frontend.is_none()
+            && self.mcpo.is_none()
+            && self.rpc_server.is_none()
+        {
             let _ = fs::remove_file(path);
             return;
         }
@@ -96,6 +104,7 @@ impl RunningState {
             TrackedSlot::Backend => &mut self.backend,
             TrackedSlot::Frontend => &mut self.frontend,
             TrackedSlot::Mcpo => &mut self.mcpo,
+            TrackedSlot::RpcServer => &mut self.rpc_server,
         }
     }
 }
@@ -110,7 +119,12 @@ pub fn init_running_state() -> RunningState {
     let mut loaded = RunningState::load_from_disk();
     let mut changed = false;
 
-    for slot in [&mut loaded.backend, &mut loaded.frontend, &mut loaded.mcpo] {
+    for slot in [
+        &mut loaded.backend,
+        &mut loaded.frontend,
+        &mut loaded.mcpo,
+        &mut loaded.rpc_server,
+    ] {
         if let Some(tp) = slot.as_ref()
             && !platform::verify_process_identity(tp.pid, &tp.exe_name, &tp.start_id) {
                 *slot = None;
@@ -179,6 +193,10 @@ pub fn stop_tracked_mcpo() -> bool {
     stop_tracked_slot(TrackedSlot::Mcpo)
 }
 
+pub fn stop_tracked_rpc_server() -> bool {
+    stop_tracked_slot(TrackedSlot::RpcServer)
+}
+
 pub fn poll_tracked_processes(companion_ports: &[u16]) -> ProcStatus {
     let snapshot = state_lock()
         .lock()
@@ -194,27 +212,38 @@ pub fn poll_tracked_processes(companion_ports: &[u16]) -> ProcStatus {
     let backend_on = check_alive(&snapshot.backend);
     let frontend_on = check_alive(&snapshot.frontend);
     let mcpo_on = check_alive(&snapshot.mcpo);
+    let rpc_server_on = check_alive(&snapshot.rpc_server);
 
     let mut pruned = false;
     if let Ok(mut guard) = state_lock().lock() {
         if !backend_on
             && let Some(snap) = snapshot.backend.as_ref()
-                && guard.backend.as_ref().map(|t| t.pid) == Some(snap.pid) {
-                    guard.backend = None;
-                    pruned = true;
-                }
+            && guard.backend.as_ref().map(|t| t.pid) == Some(snap.pid)
+        {
+            guard.backend = None;
+            pruned = true;
+        }
         if !frontend_on
             && let Some(snap) = snapshot.frontend.as_ref()
-                && guard.frontend.as_ref().map(|t| t.pid) == Some(snap.pid) {
-                    guard.frontend = None;
-                    pruned = true;
-                }
+            && guard.frontend.as_ref().map(|t| t.pid) == Some(snap.pid)
+        {
+            guard.frontend = None;
+            pruned = true;
+        }
         if !mcpo_on
             && let Some(snap) = snapshot.mcpo.as_ref()
-                && guard.mcpo.as_ref().map(|t| t.pid) == Some(snap.pid) {
-                    guard.mcpo = None;
-                    pruned = true;
-                }
+            && guard.mcpo.as_ref().map(|t| t.pid) == Some(snap.pid)
+        {
+            guard.mcpo = None;
+            pruned = true;
+        }
+        if !rpc_server_on
+            && let Some(snap) = snapshot.rpc_server.as_ref()
+            && guard.rpc_server.as_ref().map(|t| t.pid) == Some(snap.pid)
+        {
+            guard.rpc_server = None;
+            pruned = true;
+        }
         if pruned {
             guard.save_to_disk();
         }
@@ -229,6 +258,7 @@ pub fn poll_tracked_processes(companion_ports: &[u16]) -> ProcStatus {
         llama: backend_on,
         owu: frontend_on,
         mcpo: mcpo_on,
+        rpc_server: rpc_server_on,
         companion_running: comp,
     }
 }

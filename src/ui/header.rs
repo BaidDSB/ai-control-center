@@ -33,7 +33,18 @@ impl ControlCenterApp {
             |ui| {
                 ui.set_min_width(hdr_w);
                 ui.set_max_width(hdr_w);
-                themed_card(pal).show(ui, |ui| {
+                #[allow(unused_mut)]
+                let mut hdr_frame = themed_card(pal);
+                #[cfg(feature = "plus")]
+                if self.cfg.secondary_node.role == crate::config::NodeRole::Secondary && !edit_mode {
+                    let sec_border = if self.cfg.theme_mode == ThemeMode::Light {
+                        egui::Color32::from_rgb(13, 148, 136)
+                    } else {
+                        egui::Color32::from_rgb(34, 211, 238)
+                    };
+                    hdr_frame = hdr_frame.stroke(egui::Stroke::new(1.5, sec_border));
+                }
+                hdr_frame.show(ui, |ui| {
                     let h_in = (hdr_w - 28.0).max(240.0);
                     ui.set_min_width(h_in);
                     ui.set_max_width(h_in);
@@ -63,6 +74,33 @@ impl ControlCenterApp {
                             )
                             .selectable(false),
                         );
+
+                        #[cfg(feature = "plus")]
+                        if self.cfg.secondary_node.role == crate::config::NodeRole::Secondary {
+                            let sec_label = self.cfg.secondary_node.label.trim();
+                            let tag = if sec_label.is_empty() {
+                                "SECONDARY".to_string()
+                            } else {
+                                format!("SECONDARY: {}", sec_label.to_uppercase())
+                            };
+                            let badge_fill = if self.cfg.theme_mode == ThemeMode::Light {
+                                egui::Color32::from_rgb(13, 148, 136)
+                            } else {
+                                egui::Color32::from_rgb(14, 116, 144)
+                            };
+                            egui::Frame::NONE
+                                .fill(badge_fill)
+                                .corner_radius(4.0)
+                                .inner_margin(egui::Margin::symmetric(6, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(tag)
+                                            .size(10.5)
+                                            .strong()
+                                            .color(contrast_on(badge_fill)),
+                                    );
+                                });
+                        }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let err_lbl = format!("Error Log ({err_count})");

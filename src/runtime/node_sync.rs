@@ -673,3 +673,97 @@ fn extract_json_string_array(json: &str, key: &str) -> Vec<String> {
     }
     items
 }
+pub fn stop_secondary_worker() {
+    super::state::stop_tracked_backend();
+    super::state::stop_tracked_rpc_server();
+}
+
+pub fn build_rpc_server_args(cfg: &crate::config::StackConfig) -> Vec<String> {
+    let bind_ip = cfg.secondary_node.bind_ip.trim();
+    let host = if bind_ip.is_empty() { "0.0.0.0" } else { bind_ip };
+    let port = if cfg.secondary_node.rpc_port == 0 {
+        50052
+    } else {
+        cfg.secondary_node.rpc_port
+    };
+    let mut args = vec![
+        "-H".to_string(),
+        host.to_string(),
+        "-p".to_string(),
+        port.to_string(),
+        "--device".to_string(),
+        "CUDA0".to_string(),
+    ];
+    if cfg.secondary_node.rpc_enable_cache {
+        args.push("-c".to_string());
+    }
+    args
+}
+
+pub fn launch_rpc_server(cfg: &crate::config::StackConfig) -> Result<u32, String> {
+    use crate::platform::{self, CommandExtPlatform};
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    let raw_exe = cfg.secondary_node.rpc_server_exe.trim();
+    if raw_exe.is_empty() {
+        return Err("Secondary RPC Server executable is not configured in Edit Mode -> SETUP.".to_string());
+    }
+    let exe_path = Path::new(raw_exe);
+    if !exe_path.is_file() {
+        return Err(format!("RPC server executable not found: {raw_exe}"));
+    }
+
+    // Enforce mutual exclusion: stop any local backend or prior RPC server first.
+    stop_secondary_worker();
+
+    // Optional opt-in Pre-RPC VRAM cleanup for user-approved GPU-holding processes.
+    if cfg.secondary_node.pre_rpc_cleanup_enabled {
+        for proc_name in &cfg.secondary_node.pre_rpc_close_processes {
+            let trimmed = proc_name.trim();
+            if !trimmed.is_empty() {
+                platform::stop_process_by_name(trimmed);
+            }
+        }
+    }
+
+    let args = build_rpc_server_args(cfg);
+    let mut cmd = Command::new(exe_path);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .no_window();
+    if let Some(parent) = exe_path.parent()
+        && parent.is_dir()
+    {
+        cmd.current_dir(parent);
+    }
+    platform::prepare_managed_command(&mut cmd);
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn RPC server ({raw_exe}): {e}"))?;
+    let pid = child.id();
+    let exe_name = exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("ggml-rpc-server")
+        .to_string();
+    let start_id = platform::get_process_start_id(pid);
+
+    super::state::record_tracked(
+        super::state::TrackedSlot::RpcServer,
+        super::state::TrackedProc {
+            pid,
+            exe_name,
+            start_id,
+            label: format!("RPC Worker (:{}", cfg.secondary_node.rpc_port),
+            routing_set_id: String::new(),
+            routing_mode: "rpc_worker".to_string(),
+            profile_id: String::new(),
+            rpc_endpoint: String::new(),
+        },
+    );
+    Ok(pid)
+}
