@@ -704,7 +704,13 @@ impl ControlCenterApp {
                             } else {
                                 format!("{sec_label} RPC")
                             };
-                            let (rpc_lbl, rpc_fill) = if checking {
+                            let rpc_active = self.has_active_rpc_session();
+                            let (rpc_lbl, rpc_fill) = if rpc_active {
+                                (
+                                    format!("{prefix}: Active"),
+                                    egui::Color32::from_rgb(16, 125, 78),
+                                )
+                            } else if checking {
                                 (
                                     format!("{prefix}: Checking..."),
                                     egui::Color32::from_rgb(180, 120, 16),
@@ -719,10 +725,17 @@ impl ControlCenterApp {
                             } else {
                                 (format!("{prefix}: Offline"), pal.btn_idle)
                             };
-                            let rpc_tip = format!(
-                                "Secondary RPC endpoint: {rpc_ep}\nFallback policy: {}\nPolled automatically every 2.5s — click to re-check now.",
-                                self.cfg.secondary_node.rpc_fallback.label()
-                            );
+                            let rpc_tip = if rpc_active {
+                                format!(
+                                    "Secondary RPC endpoint: {rpc_ep} (active in running session)\nFallback policy: {}\nProbing is paused while active so ggml-rpc-server is never interrupted.",
+                                    self.cfg.secondary_node.rpc_fallback.label()
+                                )
+                            } else {
+                                format!(
+                                    "Secondary RPC endpoint: {rpc_ep}\nFallback policy: {}\nProbed on startup, pre-launch, or on click (no periodic polling to keep ggml-rpc-server clean).",
+                                    self.cfg.secondary_node.rpc_fallback.label()
+                                )
+                            };
                             if ui
                                 .add(
                                     egui::Button::new(
@@ -737,7 +750,13 @@ impl ControlCenterApp {
                                 .on_hover_text(rpc_tip)
                                 .clicked()
                             {
-                                self.trigger_rpc_probe(ui.ctx());
+                                if rpc_active {
+                                    self.status_msg = format!(
+                                        "RPC session is active on {rpc_ep} - skipping manual probe so ggml-rpc-server is not interrupted."
+                                    );
+                                } else {
+                                    self.trigger_rpc_probe(ui.ctx());
+                                }
                             }
                         } else if !self.cfg.secondary_node.host.trim().is_empty() {
                             ui.separator();

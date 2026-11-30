@@ -9,12 +9,15 @@ use eframe::egui;
 use rfd::FileDialog;
 use std::collections::HashMap;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_setup_card(
     ui: &mut egui::Ui,
     pal: UiPalette,
     cfg: &mut StackConfig,
     drafts: &mut SidebarDrafts,
     scanned_models: &mut Vec<String>,
+    scanned_mmproj: &mut Vec<String>,
+    scanned_mtp: &mut Vec<String>,
     gguf_cache: &mut HashMap<String, GgufInfo>,
     outcome: &mut SidebarOutcome,
 ) {
@@ -413,14 +416,73 @@ pub(crate) fn render_setup_card(
                 ui.separator();
                 ui.label("Models Folder (.gguf):");
                 ui.horizontal(|ui| {
-                    pasteable_singleline(ui, &mut cfg.models_dir, 185.0, "");
-                    if ui.button("...").clicked()
-                        && let Some(p) = FileDialog::new().pick_folder() {
-                            cfg.models_dir = p.to_string_lossy().to_string();
-                            *scanned_models = scan_gguf_models(&cfg.models_dir);
-                            gguf_cache.clear();
-                            outcome.save_note = Some("Updated Models folder.".to_string());
+                    if pasteable_singleline(ui, &mut cfg.models_dir, 185.0, "").lost_focus() {
+                        *scanned_models = scan_gguf_models(&cfg.models_dir);
+                        if cfg.mmproj_dir.trim().is_empty() {
+                            *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
                         }
+                        if cfg.mtp_dir.trim().is_empty() {
+                            *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
+                        }
+                    }
+                    if ui.button("...").clicked()
+                        && let Some(p) = FileDialog::new().pick_folder()
+                    {
+                        cfg.models_dir = p.to_string_lossy().to_string();
+                        *scanned_models = scan_gguf_models(&cfg.models_dir);
+                        if cfg.mmproj_dir.trim().is_empty() {
+                            *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
+                        }
+                        if cfg.mtp_dir.trim().is_empty() {
+                            *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
+                        }
+                        gguf_cache.clear();
+                        outcome.save_note = Some("Updated Models folder.".to_string());
+                    }
+                });
+
+                ui.label("mmproj Folder (.gguf, optional):");
+                ui.horizontal(|ui| {
+                    if pasteable_singleline(
+                        ui,
+                        &mut cfg.mmproj_dir,
+                        185.0,
+                        "blank = use Models Folder",
+                    )
+                    .lost_focus()
+                    {
+                        *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
+                        outcome.save_note = Some("Updated mmproj folder.".to_string());
+                    }
+                    if ui.button("...").clicked()
+                        && let Some(p) = FileDialog::new().pick_folder()
+                    {
+                        cfg.mmproj_dir = p.to_string_lossy().to_string();
+                        *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
+                        outcome.save_note = Some("Updated mmproj folder.".to_string());
+                    }
+                });
+
+                ui.label("MTP / Draft Folder (.gguf, optional):");
+                ui.horizontal(|ui| {
+                    if pasteable_singleline(
+                        ui,
+                        &mut cfg.mtp_dir,
+                        185.0,
+                        "blank = use Models Folder",
+                    )
+                    .lost_focus()
+                    {
+                        *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
+                        outcome.save_note = Some("Updated MTP / Draft folder.".to_string());
+                    }
+                    if ui.button("...").clicked()
+                        && let Some(p) = FileDialog::new().pick_folder()
+                    {
+                        cfg.mtp_dir = p.to_string_lossy().to_string();
+                        *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
+                        outcome.save_note = Some("Updated MTP / Draft folder.".to_string());
+                    }
                 });
                 ui.separator();
                 ui.label(

@@ -1,3 +1,4 @@
+use super::schema::ModelDirs;
 use super::routing::quote_for_swap;
 use super::schema::{ModelProfile, ModelSpec};
 use std::collections::HashMap;
@@ -46,23 +47,66 @@ pub fn split_cli_tokens(raw: &str) -> Vec<String> {
     out
 }
 
-fn strip_model_prefix(raw: &str, models_dir: &str) -> String {
+pub fn resolve_aux_gguf_path(
+    primary_dir: &str,
+    fallback_dir: &str,
+    rel_or_abs: &str,
+) -> std::path::PathBuf {
+    let trimmed = rel_or_abs.trim();
+    let p = Path::new(trimmed);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    let base = if !primary_dir.trim().is_empty() {
+        primary_dir.trim()
+    } else {
+        fallback_dir.trim()
+    };
+    if base.is_empty() {
+        p.to_path_buf()
+    } else {
+        Path::new(base).join(trimmed)
+    }
+}
+
+fn strip_aux_prefix(raw: &str, primary_dir: &str, fallback_dir: &str) -> String {
     let trimmed = raw.trim();
-    for prefix in ["__MODELS__\\", "__MODELS__/"] {
+    for prefix in [
+        "__MODELS__\\",
+        "__MODELS__/",
+        "__MMPROJ__\\",
+        "__MMPROJ__/",
+        "__MTP__\\",
+        "__MTP__/",
+    ] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             return rest.to_string();
         }
     }
-    let mdir = models_dir.trim().trim_end_matches(['\\', '/']);
-    if !mdir.is_empty()
-        && let Some(rest) = trimmed.strip_prefix(mdir)
-    {
-        let rest = rest.trim_start_matches(['\\', '/']);
-        if !rest.is_empty() {
-            return rest.to_string();
+    for dir in [primary_dir, fallback_dir] {
+        let d = dir.trim().trim_end_matches(['\\', '/']);
+        if !d.is_empty() && trimmed.len() > d.len() && trimmed.is_char_boundary(d.len()) {
+            let matches_dir = if cfg!(windows) {
+                trimmed[..d.len()].eq_ignore_ascii_case(d)
+            } else {
+                &trimmed[..d.len()] == d
+            };
+            if matches_dir {
+                let after = &trimmed[d.len()..];
+                if after.starts_with('\\') || after.starts_with('/') {
+                    let rest = after.trim_start_matches(['\\', '/']);
+                    if !rest.is_empty() {
+                        return rest.to_string();
+                    }
+                }
+            }
         }
     }
     trimmed.to_string()
+}
+
+fn strip_model_prefix(raw: &str, models_dir: &str) -> String {
+    strip_aux_prefix(raw, models_dir, models_dir)
 }
 
 impl ModelSpec {
@@ -168,8 +212,32 @@ impl ModelSpec {
         port_token: &str,
         resolved_rpc: Option<&str>,
     ) -> Vec<String> {
-        let full_model_path = Path::new(models_dir).join(&self.model_rel_path);
+        self.build_cli_args_with_dirs(
+            ModelDirs::from_models_only(models_dir),
+            host,
+            port_token,
+            resolved_rpc,
+        )
+    }
+
+    pub fn build_cli_args_with_dirs(
+        &self,
+        dirs: ModelDirs<'_>,
+        host: &str,
+        port_token: &str,
+        resolved_rpc: Option<&str>,
+    ) -> Vec<String> {
+        let full_model_path = Path::new(dirs.models).join(&self.model_rel_path);
         let mut args = vec!["-m".to_string(), full_model_path.to_string_lossy().to_string()];
+        if self.use_mmproj && !self.mmproj_rel_path.trim().is_empty() {
+            let mmproj_path = resolve_aux_gguf_path(
+                dirs.effective_mmproj(),
+                dirs.models,
+                &self.mmproj_rel_path,
+            );
+            args.push("--mmproj".to_string());
+            args.push(mmproj_path.to_string_lossy().to_string());
+        }
 
         if self.use_alias && !self.alias.trim().is_empty() {
             args.push("--alias".to_string());
@@ -272,11 +340,15 @@ impl ModelSpec {
             if self.mtp_draft_p_min > 0.001 {
                 args.extend(["--spec-draft-p-min".to_string(), format!("{:.2}", self.mtp_draft_p_min)]);
             }
-            if stype == "draft-mtp" && !self.mtp_draft_model_rel.trim().is_empty() {
-                let draft_path = Path::new(models_dir).join(self.mtp_draft_model_rel.trim());
-                args.push("--model-draft".to_string());
-                args.push(draft_path.to_string_lossy().to_string());
-            }
+        }
+        if self.is_mtp_draft_enabled() && !self.mtp_draft_model_rel.trim().is_empty() {
+            let draft_path = resolve_aux_gguf_path(
+                dirs.effective_mtp(),
+                dirs.models,
+                &self.mtp_draft_model_rel,
+            );
+            args.push("--model-draft".to_string());
+            args.push(draft_path.to_string_lossy().to_string());
         }
 
         self.append_missing_sampler_args(&mut args);
@@ -348,6 +420,19 @@ impl ModelSpec {
         fallback_name: &str,
         resolved_rpc: Option<&str>,
     ) -> String {
+        self.build_ini_section_with_dirs(
+            ModelDirs::from_models_only(models_dir),
+            fallback_name,
+            resolved_rpc,
+        )
+    }
+
+    pub fn build_ini_section_with_dirs(
+        &self,
+        dirs: ModelDirs<'_>,
+        fallback_name: &str,
+        resolved_rpc: Option<&str>,
+    ) -> String {
         let sec_name = if !self.alias.trim().is_empty() {
             self.alias.trim()
         } else if !self.slot_name.trim().is_empty() {
@@ -355,16 +440,26 @@ impl ModelSpec {
         } else {
             fallback_name
         };
-        let full_path = Path::new(models_dir).join(&self.model_rel_path);
+        let full_path = Path::new(dirs.models).join(&self.model_rel_path);
         let mut lines = vec![
             format!("[{sec_name}]"),
             format!("model = {}", full_path.display()),
+        ];
+        if self.use_mmproj && !self.mmproj_rel_path.trim().is_empty() {
+            let mmproj_path = resolve_aux_gguf_path(
+                dirs.effective_mmproj(),
+                dirs.models,
+                &self.mmproj_rel_path,
+            );
+            lines.push(format!("mmproj = {}", mmproj_path.display()));
+        }
+        lines.extend([
             format!("ctx-size = {}", self.ctx_size),
             format!("batch-size = {}", self.batch_size),
             format!("ubatch-size = {}", self.ubatch_size),
             format!("n-gpu-layers = {}", if self.ngl_mode == "auto" { "auto".to_string() } else { self.ngl_layers.to_string() }),
             format!("threads = {}", self.threads),
-        ];
+        ]);
         if self.threads_batch > 0 { lines.push(format!("threads-batch = {}", self.threads_batch)); }
         lines.extend([
             format!("flash-attn = {}", self.flash_attn),
@@ -429,10 +524,14 @@ impl ModelSpec {
             lines.push(format!("spec-type = {stype}"));
             lines.push(format!("spec-draft-n-max = {}", self.mtp_draft_max));
             if self.mtp_draft_p_min > 0.001 { lines.push(format!("spec-draft-p-min = {:.2}", self.mtp_draft_p_min)); }
-            if stype == "draft-mtp" && !self.mtp_draft_model_rel.trim().is_empty() {
-                let draft_path = Path::new(models_dir).join(self.mtp_draft_model_rel.trim());
-                lines.push(format!("model-draft = {}", draft_path.display()));
-            }
+        }
+        if self.is_mtp_draft_enabled() && !self.mtp_draft_model_rel.trim().is_empty() {
+            let draft_path = resolve_aux_gguf_path(
+                dirs.effective_mtp(),
+                dirs.models,
+                &self.mtp_draft_model_rel,
+            );
+            lines.push(format!("model-draft = {}", draft_path.display()));
         }
 
         if self.use_custom_sampling {
@@ -527,18 +626,73 @@ impl ModelProfile {
         port_token: &str,
         resolved_rpc: Option<&str>,
     ) -> Vec<String> {
-        let full_model = Path::new(models_dir).join(&self.single.model_rel_path).to_string_lossy().to_string();
+        self.build_manual_args_with_dirs(
+            ModelDirs::from_models_only(models_dir),
+            host,
+            port_token,
+            resolved_rpc,
+        )
+    }
+
+    pub fn build_manual_args_with_dirs(
+        &self,
+        dirs: ModelDirs<'_>,
+        host: &str,
+        port_token: &str,
+        resolved_rpc: Option<&str>,
+    ) -> Vec<String> {
+        let full_model = Path::new(dirs.models)
+            .join(&self.single.model_rel_path)
+            .to_string_lossy()
+            .to_string();
+        let full_mmproj = if !self.single.mmproj_rel_path.trim().is_empty() {
+            resolve_aux_gguf_path(
+                dirs.effective_mmproj(),
+                dirs.models,
+                &self.single.mmproj_rel_path,
+            )
+            .to_string_lossy()
+            .to_string()
+        } else {
+            String::new()
+        };
+        let full_mtp = if !self.single.mtp_draft_model_rel.trim().is_empty() {
+            resolve_aux_gguf_path(
+                dirs.effective_mtp(),
+                dirs.models,
+                &self.single.mtp_draft_model_rel,
+            )
+            .to_string_lossy()
+            .to_string()
+        } else {
+            String::new()
+        };
         let ctx_s = self.single.ctx_size.to_string();
         let host_s = host.trim();
         let addr_s = format!("{host_s}:{port_token}");
+        let models_root = dirs.models.trim().trim_end_matches(['\\', '/']);
+        let mmproj_root = dirs.effective_mmproj().trim().trim_end_matches(['\\', '/']);
+        let mtp_root = dirs.effective_mtp().trim().trim_end_matches(['\\', '/']);
         let raw_args: Vec<String> = Self::split_quoted_args(&self.manual_flags)
             .into_iter()
             .map(|tok| {
-                tok.replace("{model}", &full_model)
+                let mut t = tok
+                    .replace("{model}", &full_model)
+                    .replace("{mmproj}", &full_mmproj)
+                    .replace("{mtp}", &full_mtp)
+                    .replace("{draft}", &full_mtp)
                     .replace("{ctx}", &ctx_s)
                     .replace("{host}", host_s)
                     .replace("{port}", port_token)
-                    .replace("{addr}", &addr_s)
+                    .replace("{addr}", &addr_s);
+                if let Some(rest) = t.strip_prefix("__MODELS__\\").or_else(|| t.strip_prefix("__MODELS__/")) {
+                    t = Path::new(models_root).join(rest).to_string_lossy().to_string();
+                } else if let Some(rest) = t.strip_prefix("__MMPROJ__\\").or_else(|| t.strip_prefix("__MMPROJ__/")) {
+                    t = Path::new(mmproj_root).join(rest).to_string_lossy().to_string();
+                } else if let Some(rest) = t.strip_prefix("__MTP__\\").or_else(|| t.strip_prefix("__MTP__/")) {
+                    t = Path::new(mtp_root).join(rest).to_string_lossy().to_string();
+                }
+                t
             })
             .collect();
 
@@ -597,12 +751,159 @@ impl ModelProfile {
     }
 
     pub fn generate_manual_template_with_rpc(&self, resolved_rpc: Option<&str>) -> String {
-        if self.effective_engine_kind() == "custom" {
-            return self.single.extra_args.clone();
+        self.generate_manual_template_with_dirs(
+            ModelDirs::from_models_only("__MODELS__"),
+            resolved_rpc,
+        )
+    }
+
+    pub fn custom_mtp_flag_name(&self) -> &'static str {
+        let lbl = self.engine_label.to_ascii_lowercase();
+        let exe = self.effective_engine_exe().to_ascii_lowercase();
+        if lbl.contains("rusting") || lbl.contains("strata") || exe.contains("rusting") || exe.contains("strata") {
+            "--mtp-model"
+        } else {
+            "--model-draft"
         }
+    }
+
+    pub fn merge_custom_aux_flags(&self, raw_flags: &str, dirs: ModelDirs<'_>) -> String {
+        if raw_flags.trim().is_empty() {
+            return String::new();
+        }
+        let tokens = Self::split_quoted_args(raw_flags);
+        let mmproj_path = if self.single.use_mmproj && !self.single.mmproj_rel_path.trim().is_empty() {
+            Some(
+                resolve_aux_gguf_path(
+                    dirs.effective_mmproj(),
+                    dirs.models,
+                    &self.single.mmproj_rel_path,
+                )
+                .to_string_lossy()
+                .to_string(),
+            )
+        } else {
+            None
+        };
+        let mtp_path = if self.single.is_mtp_draft_enabled()
+            && !self.single.mtp_draft_model_rel.trim().is_empty()
+        {
+            Some(
+                resolve_aux_gguf_path(
+                    dirs.effective_mtp(),
+                    dirs.models,
+                    &self.single.mtp_draft_model_rel,
+                )
+                .to_string_lossy()
+                .to_string(),
+            )
+        } else {
+            None
+        };
+
+        let mut out: Vec<String> = Vec::with_capacity(tokens.len() + 6);
+        let mut wrote_mmproj = false;
+        let mut wrote_mtp = false;
+        let mut wrote_parallel = false;
+        let mut i = 0;
+
+        while i < tokens.len() {
+            let tok = tokens[i].as_str();
+            let (flag, eq_val): (&str, Option<&str>) = match tok.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (tok, None),
+            };
+            match flag {
+                "--mmproj" => {
+                    let step = if eq_val.is_none() && i + 1 < tokens.len() { 2 } else { 1 };
+                    if let Some(ref p) = mmproj_path
+                        && !wrote_mmproj
+                    {
+                        out.push("--mmproj".to_string());
+                        out.push(p.clone());
+                        wrote_mmproj = true;
+                    }
+                    i += step;
+                }
+                "--mtp-model" | "--draft-model" | "--model-draft" | "-md" => {
+                    let step = if eq_val.is_none() && i + 1 < tokens.len() { 2 } else { 1 };
+                    if let Some(ref p) = mtp_path
+                        && !wrote_mtp
+                    {
+                        out.push(flag.to_string());
+                        out.push(p.clone());
+                        wrote_mtp = true;
+                    }
+                    i += step;
+                }
+                "--parallel" | "-np" => {
+                    let step = if eq_val.is_none() && i + 1 < tokens.len() { 2 } else { 1 };
+                    if !wrote_parallel {
+                        out.push(flag.to_string());
+                        out.push(self.single.parallel_slots.max(1).to_string());
+                        wrote_parallel = true;
+                    }
+                    i += step;
+                }
+                _ => {
+                    out.push(tokens[i].clone());
+                    i += 1;
+                }
+            }
+        }
+
+        if let Some(p) = mmproj_path
+            && !wrote_mmproj
+        {
+            out.push("--mmproj".to_string());
+            out.push(p);
+        }
+        if let Some(p) = mtp_path
+            && !wrote_mtp
+        {
+            out.push(self.custom_mtp_flag_name().to_string());
+            out.push(p);
+        }
+        if !wrote_parallel && self.single.parallel_slots > 1 {
+            out.push("--parallel".to_string());
+            out.push(self.single.parallel_slots.to_string());
+        }
+
+        out.into_iter()
+            .map(|a| quote_for_swap(&a))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn generate_manual_template_with_dirs(
+        &self,
+        dirs: ModelDirs<'_>,
+        resolved_rpc: Option<&str>,
+    ) -> String {
+        if self.effective_engine_kind() == "custom" {
+            let base = if !self.single.extra_args.trim().is_empty() {
+                self.single.extra_args.as_str()
+            } else {
+                self.manual_flags.as_str()
+            };
+            return self.merge_custom_aux_flags(base, dirs);
+        }
+        let template_dirs = ModelDirs {
+            models: "__MODELS__",
+            mmproj: if dirs.effective_mmproj().trim().is_empty() {
+                "__MMPROJ__"
+            } else {
+                dirs.effective_mmproj()
+            },
+            mtp: if dirs.effective_mtp().trim().is_empty() {
+                "__MTP__"
+            } else {
+                dirs.effective_mtp()
+            },
+        };
         let mut args =
             self.single
-                .build_cli_args_with_port_and_rpc("__MODELS__", &self.host, "{port}", resolved_rpc);
+                .build_cli_args_with_dirs(template_dirs, &self.host, "{port}", resolved_rpc);
         let mut i = 0;
         while i + 1 < args.len() {
             if args[i] == "-m" {
@@ -618,15 +919,80 @@ impl ModelProfile {
     }
 
     pub fn sync_simple_from_manual_flags(&mut self, models_dir: &str) {
+        self.sync_simple_from_manual_flags_with_dirs(ModelDirs::from_models_only(models_dir));
+    }
+
+    pub fn sync_simple_from_manual_flags_with_dirs(&mut self, dirs: ModelDirs<'_>) {
         if self.effective_engine_kind() == "custom" {
             self.single.extra_args = self.manual_flags.clone();
+            self.single.use_mmproj = false;
+            self.single.mmproj_rel_path.clear();
+            self.single.use_mtp_draft_model = Some(false);
+            self.single.mtp_draft_model_rel.clear();
+            let tokens = Self::split_quoted_args(&self.manual_flags);
+            let mut i = 0;
+            while i < tokens.len() {
+                let tok = tokens[i].as_str();
+                let (flag, val_opt): (&str, Option<(String, usize)>) =
+                    if let Some((k, v)) = tok.split_once('=') {
+                        (k, Some((v.to_string(), 1)))
+                    } else if i + 1 < tokens.len() {
+                        (tok, Some((tokens[i + 1].clone(), 2)))
+                    } else {
+                        (tok, None)
+                    };
+                match flag {
+                    "--mmproj" => {
+                        if let Some((val, step)) = val_opt {
+                            self.single.use_mmproj = true;
+                            if val != "{mmproj}" {
+                                self.single.mmproj_rel_path =
+                                    strip_aux_prefix(&val, dirs.effective_mmproj(), dirs.models);
+                            }
+                            i += step;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    "--mtp-model" | "--draft-model" | "--model-draft" | "-md" => {
+                        if let Some((val, step)) = val_opt {
+                            self.single.use_mtp_draft_model = Some(true);
+                            if val != "{mtp}" && val != "{draft}" {
+                                self.single.mtp_draft_model_rel =
+                                    strip_aux_prefix(&val, dirs.effective_mtp(), dirs.models);
+                            }
+                            i += step;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    "--parallel" | "-np" => {
+                        if let Some((val, step)) = val_opt {
+                            if let Ok(n) = val.parse::<u32>()
+                                && n > 0
+                            {
+                                self.single.parallel_slots = n;
+                            }
+                            i += step;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    _ => {
+                        i += 1;
+                    }
+                }
+            }
             return;
         }
+        let models_dir = dirs.models;
 
         let tokens = Self::split_quoted_args(&self.manual_flags);
         let prev_reasoning_family = self.single.reasoning_family.clone();
 
         // Reset optional/toggleable Simple Mode fields so removed flags turn off cleanly.
+        self.single.use_mmproj = false;
+        self.single.mmproj_rel_path.clear();
         self.single.use_alias = false;
         self.single.threads_batch = 0;
         self.single.no_kv_offload = false;
@@ -644,6 +1010,7 @@ impl ModelProfile {
         self.single.n_cpu_ffn = 0;
         self.single.reasoning_preserve = false;
         self.single.mtp_draft_p_min = 0.0;
+        self.single.use_mtp_draft_model = Some(false);
         self.single.mtp_draft_model_rel.clear();
         self.single.use_rpc = false;
         self.single.enable_metrics = false;
@@ -1106,6 +1473,19 @@ impl ModelProfile {
                         i += 1;
                     }
                 }
+                "--mmproj" => {
+                    if let Some((val, step)) = val_opt {
+                        self.single.use_mmproj = true;
+                        if val != "{mmproj}" {
+                            self.single.mmproj_rel_path =
+                                strip_aux_prefix(&val, dirs.effective_mmproj(), models_dir);
+                        }
+                        i += step;
+                    } else {
+                        extra_tokens.push(tok.clone());
+                        i += 1;
+                    }
+                }
                 "--model-draft" | "-md" => {
                     if let Some((val, step)) = val_opt {
                         parsed_model_draft = Some(val);
@@ -1337,22 +1717,19 @@ impl ModelProfile {
         // Finalize speculative decoding / MTP fields.
         if let Some(st) = parsed_spec_type {
             self.single.set_spec_type(&st);
-            if let Some(md) = parsed_model_draft {
-                if st == "draft-mtp" {
-                    self.single.mtp_draft_model_rel = strip_model_prefix(&md, models_dir);
-                } else {
-                    extra_tokens.push("--model-draft".to_string());
-                    extra_tokens.push(md);
-                }
-            }
         } else {
             self.single.set_spec_type("off");
             self.single.mtp_draft_p_min = 0.0;
-            self.single.mtp_draft_model_rel.clear();
-            if let Some(md) = parsed_model_draft {
-                extra_tokens.push("--model-draft".to_string());
-                extra_tokens.push(md);
+        }
+        if let Some(md) = parsed_model_draft {
+            self.single.use_mtp_draft_model = Some(true);
+            if md != "{mtp}" && md != "{draft}" {
+                self.single.mtp_draft_model_rel =
+                    strip_aux_prefix(&md, dirs.effective_mtp(), models_dir);
             }
+        } else {
+            self.single.use_mtp_draft_model = Some(false);
+            self.single.mtp_draft_model_rel.clear();
         }
 
         // Finalize custom samplers.
@@ -1393,27 +1770,26 @@ impl ModelProfile {
         port_token: &str,
         resolved_rpc: Option<&str>,
     ) -> Vec<String> {
+        self.build_args_with_dirs(
+            ModelDirs::from_models_only(models_dir),
+            port_token,
+            resolved_rpc,
+        )
+    }
+
+    pub fn build_args_with_dirs(
+        &self,
+        dirs: ModelDirs<'_>,
+        port_token: &str,
+        resolved_rpc: Option<&str>,
+    ) -> Vec<String> {
         if self.use_manual_flags && !self.manual_flags.trim().is_empty() {
-            self.build_manual_args_with_port_and_rpc(models_dir, &self.host, port_token, resolved_rpc)
+            self.build_manual_args_with_dirs(dirs, &self.host, port_token, resolved_rpc)
         } else if self.effective_engine_kind() == "custom" {
-            {
-                let full_model = Path::new(models_dir).join(&self.single.model_rel_path).to_string_lossy().to_string();
-                let ctx_s = self.single.ctx_size.to_string();
-                let host_s = self.host.trim();
-                let addr_s = format!("{host_s}:{port_token}");
-                Self::split_quoted_args(&self.single.extra_args)
-                    .into_iter()
-                    .map(|tok| {
-                        tok.replace("{model}", &full_model)
-                            .replace("{ctx}", &ctx_s)
-                            .replace("{host}", host_s)
-                            .replace("{port}", port_token)
-                            .replace("{addr}", &addr_s)
-                    })
-                    .collect()
-            }
+            self.expand_custom_template_with_dirs(&self.single.extra_args, dirs, port_token)
         } else {
-            self.single.build_cli_args_with_port_and_rpc(models_dir, &self.host, port_token, resolved_rpc)
+            self.single
+                .build_cli_args_with_dirs(dirs, &self.host, port_token, resolved_rpc)
         }
     }
 
@@ -1425,19 +1801,84 @@ impl ModelProfile {
         self.build_args_with_port_and_rpc(models_dir, &self.port.to_string(), resolved_rpc)
     }
 
+    pub fn build_llama_args_with_dirs(
+        &self,
+        dirs: ModelDirs<'_>,
+        resolved_rpc: Option<&str>,
+    ) -> Vec<String> {
+        self.build_args_with_dirs(dirs, &self.port.to_string(), resolved_rpc)
+    }
+
     pub fn expand_custom_template(&self, template: &str, models_dir: &str, port_token: &str) -> Vec<String> {
-        let full_model = Path::new(models_dir).join(&self.single.model_rel_path).to_string_lossy().to_string();
+        self.expand_custom_template_with_dirs(
+            template,
+            ModelDirs::from_models_only(models_dir),
+            port_token,
+        )
+    }
+
+    pub fn expand_custom_template_with_dirs(
+        &self,
+        template: &str,
+        dirs: ModelDirs<'_>,
+        port_token: &str,
+    ) -> Vec<String> {
+        let merged = self.merge_custom_aux_flags(template, dirs);
+        if merged.trim().is_empty() {
+            return Vec::new();
+        }
+        let full_model = Path::new(dirs.models)
+            .join(&self.single.model_rel_path)
+            .to_string_lossy()
+            .to_string();
+        let full_mmproj = if !self.single.mmproj_rel_path.trim().is_empty() {
+            resolve_aux_gguf_path(
+                dirs.effective_mmproj(),
+                dirs.models,
+                &self.single.mmproj_rel_path,
+            )
+            .to_string_lossy()
+            .to_string()
+        } else {
+            String::new()
+        };
+        let full_mtp = if !self.single.mtp_draft_model_rel.trim().is_empty() {
+            resolve_aux_gguf_path(
+                dirs.effective_mtp(),
+                dirs.models,
+                &self.single.mtp_draft_model_rel,
+            )
+            .to_string_lossy()
+            .to_string()
+        } else {
+            String::new()
+        };
         let ctx_s = self.single.ctx_size.to_string();
         let host_s = self.host.trim();
         let addr_s = format!("{host_s}:{port_token}");
-        Self::split_quoted_args(template)
+        let models_root = dirs.models.trim().trim_end_matches(['\\', '/']);
+        let mmproj_root = dirs.effective_mmproj().trim().trim_end_matches(['\\', '/']);
+        let mtp_root = dirs.effective_mtp().trim().trim_end_matches(['\\', '/']);
+        Self::split_quoted_args(&merged)
             .into_iter()
             .map(|tok| {
-                tok.replace("{model}", &full_model)
+                let mut t = tok
+                    .replace("{model}", &full_model)
+                    .replace("{mmproj}", &full_mmproj)
+                    .replace("{mtp}", &full_mtp)
+                    .replace("{draft}", &full_mtp)
                     .replace("{ctx}", &ctx_s)
                     .replace("{host}", host_s)
                     .replace("{port}", port_token)
-                    .replace("{addr}", &addr_s)
+                    .replace("{addr}", &addr_s);
+                if let Some(rest) = t.strip_prefix("__MODELS__\\").or_else(|| t.strip_prefix("__MODELS__/")) {
+                    t = Path::new(models_root).join(rest).to_string_lossy().to_string();
+                } else if let Some(rest) = t.strip_prefix("__MMPROJ__\\").or_else(|| t.strip_prefix("__MMPROJ__/")) {
+                    t = Path::new(mmproj_root).join(rest).to_string_lossy().to_string();
+                } else if let Some(rest) = t.strip_prefix("__MTP__\\").or_else(|| t.strip_prefix("__MTP__/")) {
+                    t = Path::new(mtp_root).join(rest).to_string_lossy().to_string();
+                }
+                t
             })
             .collect()
     }
@@ -1451,6 +1892,14 @@ impl ModelProfile {
     }
 
     pub fn code_text_with_rpc(&self, models_dir: &str, resolved_rpc: Option<&str>) -> String {
+        self.code_text_with_dirs(ModelDirs::from_models_only(models_dir), resolved_rpc)
+    }
+
+    pub fn code_text_with_dirs(
+        &self,
+        dirs: ModelDirs<'_>,
+        resolved_rpc: Option<&str>,
+    ) -> String {
         let env_prefix = if self.should_disable_cuda_pinned() {
             "$env:GGML_CUDA_NO_PINNED = \"1\"\n"
         } else {
@@ -1459,7 +1908,7 @@ impl ModelProfile {
         format!(
             "{env_prefix}{} {}",
             self.effective_engine_exe(),
-            self.build_llama_args_with_rpc(models_dir, resolved_rpc).join(" ")
+            self.build_llama_args_with_dirs(dirs, resolved_rpc).join(" ")
         )
     }
 }
@@ -1522,6 +1971,18 @@ pub fn compute_cli_diff_with_rpc(
     cur_rpc: Option<&str>,
     sav_rpc: Option<&str>,
 ) -> CliDiff {
+    let dirs = ModelDirs::from_models_only(models_dir);
+    compute_cli_diff_with_dirs(current, saved, dirs, dirs, cur_rpc, sav_rpc)
+}
+
+pub fn compute_cli_diff_with_dirs(
+    current: &ModelProfile,
+    saved: &ModelProfile,
+    cur_dirs: ModelDirs<'_>,
+    sav_dirs: ModelDirs<'_>,
+    cur_rpc: Option<&str>,
+    sav_rpc: Option<&str>,
+) -> CliDiff {
     let mut removed = Vec::new();
     let mut change_count = 0usize;
 
@@ -1549,8 +2010,8 @@ pub fn compute_cli_diff_with_rpc(
         change_count += 1;
     }
 
-    let cur_args = current.build_llama_args_with_rpc(models_dir, cur_rpc);
-    let sav_args = saved.build_llama_args_with_rpc(models_dir, sav_rpc);
+    let cur_args = current.build_llama_args_with_dirs(cur_dirs, cur_rpc);
+    let sav_args = saved.build_llama_args_with_dirs(sav_dirs, sav_rpc);
     let (cur_pairs, cur_map) = parse_cli_pairs(&cur_args);
     let (sav_pairs, sav_map) = parse_cli_pairs(&sav_args);
 

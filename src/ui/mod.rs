@@ -74,6 +74,8 @@ struct ControlCenterApp {
     cfg: StackConfig,
     saved_cfg: StackConfig,
     scanned_models: Vec<String>,
+    scanned_mmproj: Vec<String>,
+    scanned_mtp: Vec<String>,
     gguf_cache: HashMap<String, GgufInfo>,
     help_map: HelpMap,
     sidebar_drafts: SidebarDrafts,
@@ -88,8 +90,7 @@ struct ControlCenterApp {
     rpc_checking: Arc<AtomicBool>,
     shared_probe_note: Arc<Mutex<Option<String>>>,
     active_rpc_session: Option<ActiveRpcSession>,
-    rpc_disconnect_strikes: u8,
-    last_rpc_poll_seq: u64,
+    rpc_console_cursor: u64,
     llama_console: SharedConsole,
     owu_console: SharedConsole,
     show_llama_console: Arc<AtomicBool>,
@@ -138,6 +139,8 @@ impl ControlCenterApp {
                 }
         let saved_cfg = cfg.clone();
         let scanned_models = scan_gguf_models(&cfg.models_dir);
+        let scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
+        let scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
         let help_map = Self::load_help_with_fallback(&cfg.help_md_path, patch.embedded_help_md);
         let _ = init_running_state();
      let init_comp_ports: Vec<u16> = cfg
@@ -156,12 +159,24 @@ impl ControlCenterApp {
      };
 
      let init_rpc_ep = cfg.secondary_node.rpc_endpoint();
-     let init_telemetry = crate::runtime::poll_telemetry_with_rpc(
+     let init_probe_ep = if initial.llama {
+         None
+     } else {
+         init_rpc_ep.as_deref()
+     };
+     let mut init_telemetry = crate::runtime::poll_telemetry_with_rpc(
          &cfg.server_host,
          cfg.server_port,
          initial.llama,
-         init_rpc_ep.as_deref(),
+         init_probe_ep,
      );
+     if initial.llama && init_rpc_ep.is_some() {
+         init_telemetry.rpc_endpoint = init_rpc_ep.clone();
+         init_telemetry.rpc_online = active_backend_info()
+             .filter(|info| !info.rpc_endpoint.trim().is_empty())
+             .map(|_| true);
+     }
+     let init_rpc_ep_for_bg = init_rpc_ep.clone();
      let shared_status = Arc::new(Mutex::new(initial));
      let shared_comp_ports = Arc::new(Mutex::new(init_comp_ports));
      let shared_telemetry = Arc::new(Mutex::new(init_telemetry));
@@ -180,6 +195,7 @@ impl ControlCenterApp {
 
      thread::spawn(move || {
          let mut seq: u64 = 0;
+         let mut last_probed_rpc: Option<String> = init_rpc_ep_for_bg;
          loop {
              thread::sleep(Duration::from_millis(2500));
              seq = seq.wrapping_add(1);
@@ -193,14 +209,35 @@ impl ControlCenterApp {
                  .map(|g| g.clone())
                  .unwrap_or_else(|_| ("127.0.0.1".to_string(), 8080));
              let rpc_ep = bg_rpc.lock().map(|g| g.clone()).unwrap_or(None);
+             // Never periodically TCP-probe ggml-rpc-server (it logs/interrupts single-client RPC sessions).
+             // Only auto-probe once when idle and the configured endpoint itself changes.
+             let probe_now = if !latest.llama && rpc_ep != last_probed_rpc {
+                 last_probed_rpc = rpc_ep.clone();
+                 rpc_ep.as_deref()
+             } else {
+                 None
+             };
              let mut snap = crate::runtime::poll_telemetry_with_rpc(
                  &api_host,
                  api_port,
                  latest.llama,
-                 rpc_ep.as_deref(),
+                 probe_now,
              );
              snap.poll_seq = seq;
              if let Ok(mut guard) = bg_tele.lock() {
+                 if probe_now.is_none() {
+                     if rpc_ep.is_none() {
+                         snap.rpc_endpoint = None;
+                         snap.rpc_online = None;
+                         last_probed_rpc = None;
+                     } else if guard.rpc_endpoint == rpc_ep {
+                         snap.rpc_endpoint = guard.rpc_endpoint.clone();
+                         snap.rpc_online = guard.rpc_online;
+                     } else {
+                         snap.rpc_endpoint = rpc_ep;
+                         snap.rpc_online = None;
+                     }
+                 }
                  *guard = snap;
              }
              bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -223,6 +260,8 @@ impl ControlCenterApp {
          cfg,
          saved_cfg,
          scanned_models,
+         scanned_mmproj,
+         scanned_mtp,
          gguf_cache: HashMap::new(),
          help_map,
          sidebar_drafts: SidebarDrafts::new(),
@@ -236,8 +275,7 @@ impl ControlCenterApp {
          rpc_checking,
          shared_probe_note,
          active_rpc_session: None,
-         rpc_disconnect_strikes: 0,
-         last_rpc_poll_seq: 0,
+         rpc_console_cursor: 0,
          llama_console: Arc::new(Mutex::new(ConsoleBuffer::default())),
          owu_console: Arc::new(Mutex::new(ConsoleBuffer::default())),
          show_llama_console: Arc::new(AtomicBool::new(false)),
@@ -380,9 +418,24 @@ impl ControlCenterApp {
         self.status_msg = msg.to_string();
     }
 
+    pub(super) fn has_active_rpc_session(&self) -> bool {
+        self.active_rpc_session.is_some()
+    }
+
     pub(super) fn clear_active_rpc_session(&mut self) {
         self.active_rpc_session = None;
-        self.rpc_disconnect_strikes = 0;
+        self.rpc_console_cursor = self
+            .llama_console
+            .lock()
+            .map(|c| c.total_lines)
+            .unwrap_or(0);
+    }
+
+    fn set_cached_rpc_online(&self, ep: Option<String>, online: Option<bool>) {
+        if let Ok(mut g) = self.shared_telemetry.lock() {
+            g.rpc_endpoint = ep;
+            g.rpc_online = online;
+        }
     }
 
     pub(super) fn record_single_rpc_session(
@@ -390,8 +443,13 @@ impl ControlCenterApp {
         profile: &crate::config::ModelProfile,
         rpc_endpoint: Option<&str>,
     ) {
-        self.rpc_disconnect_strikes = 0;
+        self.rpc_console_cursor = self
+            .llama_console
+            .lock()
+            .map(|c| c.total_lines)
+            .unwrap_or(0);
         if let Some(ep) = rpc_endpoint {
+            self.set_cached_rpc_online(Some(ep.to_string()), Some(true));
             self.active_rpc_session = Some(ActiveRpcSession {
                 endpoint: ep.to_string(),
                 kind: ActiveRpcKind::Single {
@@ -401,6 +459,11 @@ impl ControlCenterApp {
                 },
             });
         } else {
+            if profile.single.use_rpc
+                && let Some(cfg_ep) = self.cfg.secondary_node.rpc_endpoint()
+            {
+                self.set_cached_rpc_online(Some(cfg_ep), Some(false));
+            }
             self.active_rpc_session = None;
         }
     }
@@ -410,8 +473,13 @@ impl ControlCenterApp {
         set: &crate::config::RoutingSet,
         rpc_endpoint: Option<&str>,
     ) {
-        self.rpc_disconnect_strikes = 0;
+        self.rpc_console_cursor = self
+            .llama_console
+            .lock()
+            .map(|c| c.total_lines)
+            .unwrap_or(0);
         if let Some(ep) = rpc_endpoint {
+            self.set_cached_rpc_online(Some(ep.to_string()), Some(true));
             let mut has_strict = false;
             let mut has_paired = false;
             for pid in &set.profile_ids {
@@ -435,8 +503,41 @@ impl ControlCenterApp {
                 },
             });
         } else {
+            let any_rpc = set
+                .profile_ids
+                .iter()
+                .filter_map(|pid| self.cfg.find_profile(pid))
+                .any(|p| p.single.use_rpc);
+            if any_rpc
+                && let Some(cfg_ep) = self.cfg.secondary_node.rpc_endpoint()
+            {
+                self.set_cached_rpc_online(Some(cfg_ep), Some(false));
+            }
             self.active_rpc_session = None;
         }
+    }
+
+    fn is_rpc_disconnect_line(line: &str) -> bool {
+        let low = line.to_ascii_lowercase();
+        if low.starts_with("[rpc") {
+            return false;
+        }
+        let mentions_rpc = low.contains("rpc") || low.contains("ggml_backend_rpc");
+        let mentions_sock_err = low.contains("failed to connect")
+            || low.contains("cannot connect")
+            || low.contains("connection refused")
+            || low.contains("connection reset")
+            || low.contains("broken pipe")
+            || low.contains("recv failed")
+            || low.contains("send failed")
+            || low.contains("failed to send")
+            || low.contains("failed to recv")
+            || low.contains("socket error")
+            || low.contains("peer closed")
+            || low.contains("disconnected");
+        (mentions_rpc && mentions_sock_err)
+            || low.contains("failed to connect to rpc")
+            || low.contains("ggml_backend_rpc: failed")
     }
 
     fn handle_mid_session_rpc_monitor(
@@ -444,13 +545,9 @@ impl ControlCenterApp {
         ctx: &egui::Context,
         procs: &mut ProcStatus,
     ) {
-        if !procs.llama {
-            self.clear_active_rpc_session();
-            return;
-        }
-
         // Rehydrate active RPC session if the app restarted while an RPC engine was already running
-        if self.active_rpc_session.is_none()
+        if procs.llama
+            && self.active_rpc_session.is_none()
             && let Some(info) = active_backend_info()
             && !info.rpc_endpoint.trim().is_empty()
         {
@@ -471,24 +568,48 @@ impl ControlCenterApp {
             }
         }
 
-        let tele = self.current_telemetry();
-        if tele.poll_seq == self.last_rpc_poll_seq {
-            return;
-        }
-        self.last_rpc_poll_seq = tele.poll_seq;
-
         let Some(session) = self.active_rpc_session.clone() else {
-            self.rpc_disconnect_strikes = 0;
             return;
         };
 
-        if tele.rpc_online == Some(false) {
-            self.rpc_disconnect_strikes = self.rpc_disconnect_strikes.saturating_add(1);
-            if self.rpc_disconnect_strikes < 2 {
-                return;
+        // Event-driven disconnect detection: inspect only new backend console lines or unexpected exit.
+        // Never periodically poll ggml-rpc-server while a model is loading or running.
+        let mut saw_rpc_error = false;
+        if let Ok(console) = self.llama_console.lock()
+            && console.total_lines > self.rpc_console_cursor
+        {
+            let delta = (console.total_lines - self.rpc_console_cursor) as usize;
+            let take_n = delta.min(console.lines.len());
+            let start_idx = console.lines.len().saturating_sub(take_n);
+            for line in console.lines.iter().skip(start_idx) {
+                if Self::is_rpc_disconnect_line(line) {
+                    saw_rpc_error = true;
+                    break;
+                }
             }
-            self.clear_active_rpc_session();
-            let ep = session.endpoint;
+            self.rpc_console_cursor = console.total_lines;
+        }
+
+        let unexpected_exit = !procs.llama;
+        if !saw_rpc_error && !unexpected_exit {
+            return;
+        }
+
+        // Single confirmation probe only AFTER an actual error or unexpected exit
+        let still_online = crate::runtime::probe_tcp_endpoint(
+            &session.endpoint,
+            crate::runtime::RPC_PROBE_TIMEOUT_MS,
+        );
+        if still_online {
+            if unexpected_exit {
+                self.clear_active_rpc_session();
+            }
+            return;
+        }
+
+        self.set_cached_rpc_online(Some(session.endpoint.clone()), Some(false));
+        self.clear_active_rpc_session();
+        let ep = session.endpoint;
 
             match session.kind {
                 ActiveRpcKind::Single {
@@ -616,9 +737,6 @@ impl ControlCenterApp {
                         }
                     }
                 }
-            }
-        } else if tele.rpc_online == Some(true) {
-            self.rpc_disconnect_strikes = 0;
         }
     }
 
@@ -881,6 +999,8 @@ impl eframe::App for ControlCenterApp {
                     &mut self.saved_cfg,
                     &mut self.sidebar_drafts,
                     &mut self.scanned_models,
+                    &mut self.scanned_mmproj,
+                    &mut self.scanned_mtp,
                     &mut self.gguf_cache,
                     &mut self.session_initial_pid,
                     live_rpc_online,
@@ -929,6 +1049,8 @@ impl eframe::App for ControlCenterApp {
                             let g_idx = self.cfg.selected_group_idx;
                             let p_idx = self.cfg.selected_profile_idx;
                             let models_dir = self.cfg.models_dir.clone();
+                            let mmproj_dir = self.cfg.effective_mmproj_dir().to_string();
+                            let mtp_dir = self.cfg.effective_mtp_dir().to_string();
                             let mut trigger_save_msg: Option<String> = None;
                             let mut revert_requested = false;
                             let has_unsaved = self.cfg != self.saved_cfg;
@@ -1431,7 +1553,12 @@ impl eframe::App for ControlCenterApp {
                                                     if prof.use_manual_flags
                                                         && !prof.manual_flags.trim().is_empty()
                                                     {
-                                                        prof.sync_simple_from_manual_flags(&models_dir);
+                                                        let mdirs = crate::config::ModelDirs {
+                                                            models: &models_dir,
+                                                            mmproj: &mmproj_dir,
+                                                            mtp: &mtp_dir,
+                                                        };
+                                                        prof.sync_simple_from_manual_flags_with_dirs(mdirs);
                                                     }
                                                     prof.use_manual_flags = false;
                                                 }
@@ -1452,6 +1579,20 @@ impl eframe::App for ControlCenterApp {
                                                 });
                                                 if ui.add(a_btn).clicked() {
                                                     if !prof.use_manual_flags {
+                                                        if prof.effective_engine_kind() == "custom"
+                                                            && prof.single.extra_args.trim().is_empty()
+                                                            && prof.manual_flags.trim().is_empty()
+                                                        {
+                                                            let lbl = prof.engine_label.trim();
+                                                            let ex = prof.effective_engine_exe();
+                                                            if let Some(eng) = saved_engines_snap.iter().find(|e| {
+                                                                (!lbl.is_empty() && e.label.eq_ignore_ascii_case(lbl))
+                                                                    || e.exe_name.eq_ignore_ascii_case(ex)
+                                                            }) && !eng.default_args.trim().is_empty()
+                                                            {
+                                                                prof.single.extra_args = eng.default_args.clone();
+                                                            }
+                                                        }
                                                         let eff_rpc = if prof.single.use_rpc {
                                                             sec_rpc_ep
                                                                 .as_deref()
@@ -1459,8 +1600,16 @@ impl eframe::App for ControlCenterApp {
                                                         } else {
                                                             None
                                                         };
+                                                        let mdirs = crate::config::ModelDirs {
+                                                            models: &models_dir,
+                                                            mmproj: &mmproj_dir,
+                                                            mtp: &mtp_dir,
+                                                        };
                                                         prof.manual_flags =
-                                                            prof.generate_manual_template_with_rpc(eff_rpc);
+                                                            prof.generate_manual_template_with_dirs(mdirs, eff_rpc);
+                                                        if prof.effective_engine_kind() == "custom" {
+                                                            prof.single.extra_args = prof.manual_flags.clone();
+                                                        }
                                                     }
                                                     prof.use_manual_flags = true;
                                                 }
@@ -1484,6 +1633,8 @@ impl eframe::App for ControlCenterApp {
                                                     is_light,
                                                     pal,
                                                     &models_dir,
+                                                    &mmproj_dir,
+                                                    &mtp_dir,
                                                     sec_rpc_ep.as_deref(),
                                                     &mut self.scanned_models,
                                                     &mut self.gguf_cache,
@@ -1527,7 +1678,11 @@ impl eframe::App for ControlCenterApp {
                                                     is_light,
                                                     pal,
                                                     &models_dir,
+                                                    &mmproj_dir,
+                                                    &mtp_dir,
                                                     &mut self.scanned_models,
+                                                    &mut self.scanned_mmproj,
+                                                    &mut self.scanned_mtp,
                                                     &mut self.gguf_cache,
                                                     &mut port_copy,
                                                     sec_rpc_ep.as_deref(),
@@ -1544,6 +1699,20 @@ impl eframe::App for ControlCenterApp {
                                                     || prof.port != prev_port
                                                     || prof.host != prev_host
                                                 {
+                                                    if prof.effective_engine_kind() == "custom"
+                                                        && prof.single.extra_args.trim().is_empty()
+                                                        && prof.manual_flags.trim().is_empty()
+                                                    {
+                                                        let lbl = prof.engine_label.trim();
+                                                        let ex = prof.effective_engine_exe();
+                                                        if let Some(eng) = saved_engines_snap.iter().find(|e| {
+                                                            (!lbl.is_empty() && e.label.eq_ignore_ascii_case(lbl))
+                                                                || e.exe_name.eq_ignore_ascii_case(ex)
+                                                        }) && !eng.default_args.trim().is_empty()
+                                                        {
+                                                            prof.single.extra_args = eng.default_args.clone();
+                                                        }
+                                                    }
                                                     let eff_rpc = if prof.single.use_rpc {
                                                         sec_rpc_ep
                                                             .as_deref()
@@ -1551,8 +1720,16 @@ impl eframe::App for ControlCenterApp {
                                                     } else {
                                                         None
                                                     };
+                                                    let mdirs = crate::config::ModelDirs {
+                                                        models: &models_dir,
+                                                        mmproj: &mmproj_dir,
+                                                        mtp: &mtp_dir,
+                                                    };
                                                     prof.manual_flags =
-                                                        prof.generate_manual_template_with_rpc(eff_rpc);
+                                                        prof.generate_manual_template_with_dirs(mdirs, eff_rpc);
+                                                    if prof.effective_engine_kind() == "custom" {
+                                                        prof.single.extra_args = prof.manual_flags.clone();
+                                                    }
                                                 }
                                             }
                                         }

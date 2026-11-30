@@ -1,4 +1,4 @@
-use super::schema::{EnginePreset, ModelProfile, RoutingSet, StackConfig};
+use super::schema::{EnginePreset, ModelDirs, ModelProfile, RoutingSet, StackConfig};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -69,9 +69,24 @@ impl ModelProfile {
         saved_engines: &[EnginePreset],
         resolved_rpc: Option<&str>,
     ) -> (String, Vec<String>) {
+        self.build_swap_cmd_and_env_with_dirs(
+            ModelDirs::from_models_only(models_dir),
+            global_llama_dir,
+            saved_engines,
+            resolved_rpc,
+        )
+    }
+
+    pub fn build_swap_cmd_and_env_with_dirs(
+        &self,
+        dirs: ModelDirs<'_>,
+        global_llama_dir: &str,
+        saved_engines: &[EnginePreset],
+        resolved_rpc: Option<&str>,
+    ) -> (String, Vec<String>) {
         let exe = Path::new(self.effective_engine_dir(global_llama_dir)).join(self.effective_engine_exe());
         let exe_s = quote_for_swap(&exe.to_string_lossy());
-        let mut args = self.build_args_with_port_and_rpc(models_dir, "${PORT}", resolved_rpc);
+        let mut args = self.build_args_with_dirs(dirs, "${PORT}", resolved_rpc);
 
         if args.is_empty() && self.effective_engine_kind() == "custom" {
             let lbl = self.engine_label.trim();
@@ -80,7 +95,7 @@ impl ModelProfile {
                 (!lbl.is_empty() && e.label.eq_ignore_ascii_case(lbl)) || e.exe_name.eq_ignore_ascii_case(ex)
             })
                 && !eng.default_args.trim().is_empty() {
-                    args = self.expand_custom_template(&eng.default_args, models_dir, "${PORT}");
+                    args = self.expand_custom_template_with_dirs(&eng.default_args, dirs, "${PORT}");
                 }
         }
         Self::ensure_swap_port_in_args(&mut args, &self.host);
@@ -169,20 +184,25 @@ impl StackConfig {
     ) -> String {
         let mut models_block = String::new();
         let mut used_names: HashSet<String> = HashSet::new();
+        let mut emitted_eff: HashMap<String, String> = HashMap::new();
         let mut pid_to_key: HashMap<String, String> = HashMap::new();
         for pid in &set.profile_ids {
             let Some(prof) = self.find_profile(pid) else { continue; };
-            let mut key = prof.swap_model_id();
-            if used_names.contains(&key) {
-                key = prof.id.clone();
-            }
-            used_names.insert(key.clone());
-            pid_to_key.insert(prof.id.clone(), key.clone());
-
             let (eff_prof, resolved_rpc, _used_twin) =
                 self.resolve_slot_profile(prof, rpc_reachable);
-            let (cmd, env_vars) = eff_prof.build_swap_cmd_and_env_with_engines_and_rpc(
-                &self.models_dir,
+            if let Some(existing_key) = emitted_eff.get(&eff_prof.id) {
+                pid_to_key.insert(prof.id.clone(), existing_key.clone());
+                continue;
+            }
+            let mut key = eff_prof.swap_model_id();
+            if used_names.contains(&key) {
+                key = eff_prof.id.clone();
+            }
+            used_names.insert(key.clone());
+            emitted_eff.insert(eff_prof.id.clone(), key.clone());
+            pid_to_key.insert(prof.id.clone(), key.clone());
+            let (cmd, env_vars) = eff_prof.build_swap_cmd_and_env_with_dirs(
+                self.model_dirs(),
                 &self.llama_dir,
                 &self.saved_engines,
                 resolved_rpc.as_deref(),
@@ -340,18 +360,22 @@ impl StackConfig {
                 ordered_pids.push(pid.as_str());
             }
         }
+        let mut emitted_eff_ids: HashSet<String> = HashSet::new();
         for pid in ordered_pids {
             if let Some(prof) = self.find_profile(pid) {
-                let (eff_prof, resolved_rpc, used_twin) =
+                let (eff_prof, resolved_rpc, _used_twin) =
                     self.resolve_slot_profile(prof, rpc_reachable);
+                if !emitted_eff_ids.insert(eff_prof.id.clone()) {
+                    continue;
+                }
                 if eff_prof.effective_engine_kind() != "custom" {
-                    let sec_name = prof.swap_model_id();
+                    let sec_name = eff_prof.swap_model_id();
                     if (eff_prof.use_manual_flags && !eff_prof.manual_flags.trim().is_empty())
                         || eff_prof.use_advanced_flags
                     {
                         out.push_str(&format!("[{sec_name}]\n"));
-                        let toks = eff_prof.build_args_with_port_and_rpc(
-                            &self.models_dir,
+                        let toks = eff_prof.build_args_with_dirs(
+                            self.model_dirs(),
                             "8080",
                             resolved_rpc.as_deref(),
                         );
@@ -380,14 +404,11 @@ impl StackConfig {
                         }
                         out.push('\n');
                     } else {
-                        let mut sec = eff_prof.single.build_ini_section_with_rpc(
-                            &self.models_dir,
+                        let sec = eff_prof.single.build_ini_section_with_dirs(
+                            self.model_dirs(),
                             &eff_prof.id,
                             resolved_rpc.as_deref(),
                         );
-                        if used_twin && let Some((_, rest)) = sec.split_once('\n') {
-                            sec = format!("[{sec_name}]\n{rest}");
-                        }
                         out.push_str(&sec);
                         out.push_str("\n\n");
                     }

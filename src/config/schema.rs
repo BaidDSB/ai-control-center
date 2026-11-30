@@ -105,6 +105,10 @@ impl EnginePreset {
 pub struct ModelSpec {
     pub slot_name: String,
     pub model_rel_path: String,
+    #[serde(default)]
+    pub use_mmproj: bool,
+    #[serde(default)]
+    pub mmproj_rel_path: String,
     pub use_alias: bool,
     pub alias: String,
     pub ctx_size: u32,
@@ -158,6 +162,8 @@ pub struct ModelSpec {
     pub mtp_draft_max: u32,
     #[serde(default)]
     pub mtp_draft_p_min: f32,
+    #[serde(default)]
+    pub use_mtp_draft_model: Option<bool>,
     pub mtp_draft_model_rel: String,
     #[serde(default)]
     pub enable_metrics: bool,
@@ -189,6 +195,8 @@ impl Default for ModelSpec {
         Self {
             slot_name: "Model-Slot".to_string(),
             model_rel_path: "Qwen3.5-4B-UD-Q4_K_XL.gguf".to_string(),
+            use_mmproj: false,
+            mmproj_rel_path: String::new(),
             use_alias: true,
             alias: "local-model".to_string(),
             ctx_size: 32768,
@@ -226,6 +234,7 @@ impl Default for ModelSpec {
             spec_type: String::new(),
             mtp_draft_max: 2,
             mtp_draft_p_min: 0.0,
+            use_mtp_draft_model: None,
             mtp_draft_model_rel: String::new(),
             enable_metrics: false,
             verbosity: -1,
@@ -599,6 +608,10 @@ pub struct StackConfig {
     #[serde(default)]
     pub saved_engines: Vec<EnginePreset>,
     pub models_dir: String,
+    #[serde(default)]
+    pub mmproj_dir: String,
+    #[serde(default)]
+    pub mtp_dir: String,
     pub owu_scripts_dir: String,
     pub update_owu_bat: String,
     pub update_python_bat: String,
@@ -640,7 +653,75 @@ pub struct StackConfig {
     pub groups: Vec<ModelGroup>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelDirs<'a> {
+    pub models: &'a str,
+    pub mmproj: &'a str,
+    pub mtp: &'a str,
+}
+
+impl<'a> ModelDirs<'a> {
+    pub fn from_models_only(models: &'a str) -> Self {
+        Self {
+            models,
+            mmproj: models,
+            mtp: models,
+        }
+    }
+
+    pub fn effective_mmproj(&self) -> &'a str {
+        let d = self.mmproj.trim();
+        if d.is_empty() {
+            self.models
+        } else {
+            d
+        }
+    }
+
+    pub fn effective_mtp(&self) -> &'a str {
+        let d = self.mtp.trim();
+        if d.is_empty() {
+            self.models
+        } else {
+            d
+        }
+    }
+}
+
+impl ModelSpec {
+    pub fn is_mtp_draft_enabled(&self) -> bool {
+        self.use_mtp_draft_model
+            .unwrap_or_else(|| !self.mtp_draft_model_rel.trim().is_empty())
+    }
+}
+
 impl StackConfig {
+    pub fn effective_mmproj_dir(&self) -> &str {
+        let d = self.mmproj_dir.trim();
+        if d.is_empty() {
+            &self.models_dir
+        } else {
+            d
+        }
+    }
+
+    pub fn effective_mtp_dir(&self) -> &str {
+        let d = self.mtp_dir.trim();
+        if d.is_empty() {
+            &self.models_dir
+        } else {
+            d
+        }
+    }
+
+    pub fn model_dirs(&self) -> ModelDirs<'_> {
+        ModelDirs {
+            models: &self.models_dir,
+            mmproj: self.effective_mmproj_dir(),
+            mtp: self.effective_mtp_dir(),
+        }
+    }
+
     pub fn find_profile(&self, id: &str) -> Option<&ModelProfile> {
         for g in &self.groups {
             if let Some(p) = g.profiles.iter().find(|p| p.id == id) {
@@ -1068,6 +1149,8 @@ impl Default for StackConfig {
                 default_args: String::new(),
             }],
             models_dir: String::new(),
+            mmproj_dir: String::new(),
+            mtp_dir: String::new(),
             owu_scripts_dir: String::new(),
             update_owu_bat: String::new(),
             update_python_bat: String::new(),
@@ -1278,6 +1361,7 @@ impl ModelProfile {
         clean.engine_dir_override.clear();
         let model_hint = file_basename_only(&clean.single.model_rel_path);
         clean.single.model_rel_path = model_hint.clone();
+        clean.single.mmproj_rel_path = file_basename_only(&clean.single.mmproj_rel_path);
         clean.single.mtp_draft_model_rel = file_basename_only(&clean.single.mtp_draft_model_rel);
         clean.single.rpc_endpoint.clear();
         PortableProfileBundle {

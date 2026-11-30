@@ -1,7 +1,7 @@
 use super::theme::{file_dialog_in, pasteable_singleline, pill_switch, plain_help_row, UiPalette};
 use crate::config::{
-    estimate_profile_vram, probe_gguf_header, scan_gguf_models, GgufInfo, ModelProfile, ModelSpec,
-    ProfileRpcPolicy, RpcFallbackPolicy,
+    estimate_profile_vram, probe_gguf_header, scan_gguf_models, suggest_matching_aux_gguf,
+    GgufInfo, ModelDirs, ModelProfile, ModelSpec, ProfileRpcPolicy, RpcFallbackPolicy,
 };
 use crate::runtime;
 use eframe::egui;
@@ -35,7 +35,11 @@ pub(crate) fn render_spec_inspector(
     is_light: bool,
     pal: UiPalette,
     models_dir: &str,
+    mmproj_dir: &str,
+    mtp_dir: &str,
     scanned_models: &mut Vec<String>,
+    scanned_mmproj: &mut Vec<String>,
+    scanned_mtp: &mut Vec<String>,
     gguf_cache: &mut HashMap<String, GgufInfo>,
     port_val: &mut u16,
     secondary_rpc_ep: Option<&str>,
@@ -92,6 +96,72 @@ pub(crate) fn render_spec_inspector(
     } else {
         ui.label(egui::RichText::new(format!("GGUF: {}", spec.model_rel_path)).strong());
     }
+
+    // VISION PROJECTOR (mmproj) CHECKBOX & FILE PICKER
+    ui.horizontal_wrapped(|ui| {
+        let mm_tip = "Enable multimodal/vision support (--mmproj <path>). Set a dedicated mmproj folder in Edit Mode -> SETUP (blank uses Models Folder).";
+        if ui
+            .checkbox(&mut spec.use_mmproj, "Use mmproj (--mmproj)")
+            .on_hover_text(mm_tip)
+            .changed()
+            && spec.use_mmproj
+            && spec.mmproj_rel_path.trim().is_empty()
+            && let Some(auto_pick) =
+                suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
+        {
+            spec.mmproj_rel_path = auto_pick;
+        }
+        if spec.use_mmproj {
+            let eff_mm_dir = if mmproj_dir.trim().is_empty() {
+                models_dir
+            } else {
+                mmproj_dir
+            };
+            let sel_txt = if spec.mmproj_rel_path.trim().is_empty() {
+                "(Select mmproj .gguf...)"
+            } else {
+                spec.mmproj_rel_path.as_str()
+            };
+            egui::ComboBox::from_id_salt((id_salt, "mmproj_combo"))
+                .width(265.0)
+                .selected_text(sel_txt)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut spec.mmproj_rel_path, String::new(), "(None)");
+                    for m in scanned_mmproj.iter() {
+                        ui.selectable_value(&mut spec.mmproj_rel_path, m.clone(), m);
+                    }
+                });
+            if ui
+                .button("Auto")
+                .on_hover_text("Auto-match the closest mmproj .gguf for this model.")
+                .clicked()
+                && let Some(best) =
+                    suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
+            {
+                spec.mmproj_rel_path = best;
+            }
+            if ui
+                .button("Rescan")
+                .on_hover_text("Rescan mmproj folder for .gguf files.")
+                .clicked()
+            {
+                *scanned_mmproj = scan_gguf_models(eff_mm_dir);
+            }
+            if ui
+                .button("Pick...")
+                .on_hover_text("Pick any mmproj .gguf file from disk.")
+                .clicked()
+                && let Some(p) = file_dialog_in(eff_mm_dir)
+                    .add_filter("GGUF", &["gguf", "GGUF"])
+                    .pick_file()
+            {
+                spec.mmproj_rel_path = p
+                    .strip_prefix(eff_mm_dir)
+                    .map(|r| r.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| p.to_string_lossy().to_string());
+            }
+        }
+    });
 
     // CACHED GGUF HEADER PROBE
     let cache_key = format!("{models_dir}::{}", spec.model_rel_path);
@@ -448,8 +518,10 @@ pub(crate) fn render_spec_inspector(
                 ui.add(egui::DragValue::new(&mut spec.ctx_checkpoints).range(0..=64));
                 ui.label("Cache RAM (MiB):");
                 ui.add(egui::DragValue::new(&mut spec.cache_ram_mib).range(-1..=16384).speed(128));
-                ui.label("Parallel:");
-                ui.add(egui::DragValue::new(&mut spec.parallel_slots).range(1..=8));
+                let par_tip = "Parallel Slots (-np / --parallel): Concurrent request slots. Keep at 1 for single-user full context per slot; higher values split KV cache across slots.";
+                ui.label("Parallel (-np):").on_hover_text(par_tip);
+                ui.add(egui::DragValue::new(&mut spec.parallel_slots).range(1..=16))
+                    .on_hover_text(par_tip);
             });
         });
 
@@ -539,12 +611,81 @@ pub(crate) fn render_spec_inspector(
                 }
             });
 
-            if spec.effective_spec_type() == "draft-mtp" && edit_mode {
-                ui.horizontal(|ui| {
-                    ui.label("External Draft Head (--model-draft):");
-                    pasteable_singleline(ui, &mut spec.mtp_draft_model_rel, 240.0, "blank if built-in");
-                });
-            }
+            ui.horizontal_wrapped(|ui| {
+                let mut use_mtp_file = spec.is_mtp_draft_enabled();
+                let mtp_tip = "Attach an external MTP head or draft model GGUF (--model-draft <path>). Set a dedicated MTP / Draft folder in Edit Mode -> SETUP (blank uses Models Folder). Leave unchecked if MTP weights are built into the main GGUF.";
+                if ui
+                    .checkbox(
+                        &mut use_mtp_file,
+                        "Use External MTP / Draft (--model-draft)",
+                    )
+                    .on_hover_text(mtp_tip)
+                    .changed()
+                {
+                    spec.use_mtp_draft_model = Some(use_mtp_file);
+                    if use_mtp_file
+                        && spec.mtp_draft_model_rel.trim().is_empty()
+                        && let Some(auto_pick) =
+                            suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mtp, false)
+                    {
+                        spec.mtp_draft_model_rel = auto_pick;
+                    }
+                }
+                if use_mtp_file {
+                    let eff_mtp_dir = if mtp_dir.trim().is_empty() {
+                        models_dir
+                    } else {
+                        mtp_dir
+                    };
+                    let sel_txt = if spec.mtp_draft_model_rel.trim().is_empty() {
+                        "(Select MTP / draft .gguf...)"
+                    } else {
+                        spec.mtp_draft_model_rel.as_str()
+                    };
+                    egui::ComboBox::from_id_salt((id_salt, "mtp_draft_combo"))
+                        .width(250.0)
+                        .selected_text(sel_txt)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut spec.mtp_draft_model_rel,
+                                String::new(),
+                                "(None)",
+                            );
+                            for m in scanned_mtp.iter() {
+                                ui.selectable_value(&mut spec.mtp_draft_model_rel, m.clone(), m);
+                            }
+                        });
+                    if ui
+                        .button("Auto")
+                        .on_hover_text("Auto-match the closest MTP / draft .gguf for this model.")
+                        .clicked()
+                        && let Some(best) =
+                            suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mtp, false)
+                    {
+                        spec.mtp_draft_model_rel = best;
+                    }
+                    if ui
+                        .button("Rescan")
+                        .on_hover_text("Rescan MTP / Draft folder for .gguf files.")
+                        .clicked()
+                    {
+                        *scanned_mtp = scan_gguf_models(eff_mtp_dir);
+                    }
+                    if ui
+                        .button("Pick...")
+                        .on_hover_text("Pick any MTP / draft .gguf file from disk.")
+                        .clicked()
+                        && let Some(p) = file_dialog_in(eff_mtp_dir)
+                            .add_filter("GGUF", &["gguf", "GGUF"])
+                            .pick_file()
+                    {
+                        spec.mtp_draft_model_rel = p
+                            .strip_prefix(eff_mtp_dir)
+                            .map(|r| r.to_string_lossy().to_string())
+                            .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                    }
+                }
+            });
 
             ui.horizontal_wrapped(|ui| {
                 ui.label("Flash Attn (-fa):");
@@ -668,11 +809,18 @@ pub(crate) fn render_advanced_inspector(
     is_light: bool,
     pal: UiPalette,
     models_dir: &str,
+    mmproj_dir: &str,
+    mtp_dir: &str,
     sec_rpc_ep: Option<&str>,
     scanned_models: &mut Vec<String>,
     gguf_cache: &mut HashMap<String, GgufInfo>,
     trigger_save_msg: &mut Option<String>,
 ) {
+    let mdirs = ModelDirs {
+        models: models_dir,
+        mmproj: mmproj_dir,
+        mtp: mtp_dir,
+    };
     let (c_vram, _c_speed, c_qual, _c_ram) = hint_tag_colors(is_light);
     let prev_top = (
         prof.single.model_rel_path.clone(),
@@ -743,7 +891,7 @@ pub(crate) fn render_advanced_inspector(
         let new_ctx = prof.single.ctx_size;
         let new_port = prof.port;
         if !prof.manual_flags.trim().is_empty() {
-            prof.sync_simple_from_manual_flags(models_dir);
+            prof.sync_simple_from_manual_flags_with_dirs(mdirs);
         }
         prof.single.model_rel_path = new_model;
         prof.single.use_alias = new_use_alias;
@@ -755,7 +903,7 @@ pub(crate) fn render_advanced_inspector(
         } else {
             None
         };
-        prof.manual_flags = prof.generate_manual_template_with_rpc(eff_rpc);
+        prof.manual_flags = prof.generate_manual_template_with_dirs(mdirs, eff_rpc);
     }
 
     let cache_key = format!("{models_dir}::{}", prof.single.model_rel_path);
@@ -794,7 +942,7 @@ pub(crate) fn render_advanced_inspector(
             } else {
                 None
             };
-            prof.manual_flags = prof.generate_manual_template_with_rpc(eff_rpc);
+            prof.manual_flags = prof.generate_manual_template_with_dirs(mdirs, eff_rpc);
         }
         if ui.button("Paste").on_hover_text("Paste flags from clipboard and sync into Simple Mode.").clicked()
             && let Some(clip) = runtime::read_from_clipboard()
@@ -806,7 +954,7 @@ pub(crate) fn render_advanced_inspector(
                     prof.manual_flags.push(' ');
                 }
                 prof.manual_flags.push_str(trimmed);
-                prof.sync_simple_from_manual_flags(models_dir);
+                prof.sync_simple_from_manual_flags_with_dirs(mdirs);
             }
         }
         if !prof.manual_flags.is_empty() && ui.button("Clear").clicked() {
@@ -853,7 +1001,7 @@ pub(crate) fn render_advanced_inspector(
                 if prof.manual_flags.trim().is_empty() {
                     prof.single.extra_args.clear();
                 } else {
-                    prof.sync_simple_from_manual_flags(models_dir);
+                    prof.sync_simple_from_manual_flags_with_dirs(mdirs);
                 }
             }
         });
@@ -942,7 +1090,7 @@ pub(crate) fn render_advanced_inspector(
         let saved_dry_b = prof.single.dry_base;
         let saved_dry_l = prof.single.dry_allowed_length;
         if !prof.manual_flags.trim().is_empty() {
-            prof.sync_simple_from_manual_flags(models_dir);
+            prof.sync_simple_from_manual_flags_with_dirs(mdirs);
         }
         prof.single.use_custom_sampling = saved_use;
         prof.single.temp = saved_temp;
@@ -959,6 +1107,6 @@ pub(crate) fn render_advanced_inspector(
         } else {
             None
         };
-        prof.manual_flags = prof.generate_manual_template_with_rpc(eff_rpc);
+        prof.manual_flags = prof.generate_manual_template_with_dirs(mdirs, eff_rpc);
     }
 }

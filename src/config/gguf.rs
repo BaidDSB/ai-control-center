@@ -229,3 +229,108 @@ pub fn scan_gguf_models(root: &str) -> Vec<String> {
     found.sort();
     found
 }
+
+fn aux_match_tokens(path_str: &str) -> Vec<String> {
+    let fname = path_str
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path_str)
+        .to_ascii_lowercase();
+    let stem = fname.strip_suffix(".gguf").unwrap_or(&fname);
+    let stop: &[&str] = &[
+        "gguf", "mmproj", "vision", "proj", "projector", "mtp", "draft", "head",
+        "instruct", "chat", "base", "it", "ud", "bf16", "f16", "f32", "fp16",
+        "q8", "q6", "q5", "q4", "q3", "q2", "iq4", "iq3", "iq2", "iq1",
+        "k", "xl", "l", "m", "s", "xs", "xxs", "nl", "0", "1", "model",
+    ];
+    let mut toks = Vec::new();
+    let mut cur = String::new();
+    for ch in stem.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '.' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            let t = cur.trim_matches('.').to_string();
+            if t.len() >= 2 && !stop.contains(&t.as_str()) && !toks.contains(&t) {
+                toks.push(t);
+            }
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        let t = cur.trim_matches('.').to_string();
+        if t.len() >= 2 && !stop.contains(&t.as_str()) && !toks.contains(&t) {
+            toks.push(t);
+        }
+    }
+    toks
+}
+
+/// Suggests the best-matching mmproj or MTP/draft GGUF from `candidates` for a given main GGUF.
+pub fn suggest_matching_aux_gguf(
+    model_rel_path: &str,
+    candidates: &[String],
+    prefer_mmproj: bool,
+) -> Option<String> {
+    let main_toks = aux_match_tokens(model_rel_path);
+    if main_toks.is_empty() || candidates.is_empty() {
+        return None;
+    }
+    let main_fname = model_rel_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(model_rel_path);
+
+    let mut best: Option<(i32, &String)> = None;
+    for cand in candidates {
+        let cand_fname = cand.rsplit(['\\', '/']).next().unwrap_or(cand);
+        if cand_fname.eq_ignore_ascii_case(main_fname) {
+            continue;
+        }
+        let low = cand_fname.to_ascii_lowercase();
+        let cand_toks = aux_match_tokens(cand);
+
+        let mut shared = 0i32;
+        for mt in &main_toks {
+            if cand_toks.iter().any(|ct| ct == mt) {
+                shared += if mt.ends_with('b') && mt[..mt.len() - 1].chars().all(|c| c.is_ascii_digit() || c == '.') {
+                    5
+                } else {
+                    4
+                };
+            } else if mt.len() >= 4
+                && cand_toks
+                    .iter()
+                    .any(|ct| ct.len() >= 4 && (ct.starts_with(mt.as_str()) || mt.starts_with(ct.as_str())))
+            {
+                shared += 2;
+            }
+        }
+        if shared == 0 {
+            continue;
+        }
+
+        let is_mm = low.contains("mmproj") || low.contains("vision") || low.contains("projector");
+        let is_mtp = low.contains("mtp") || low.contains("draft");
+        let mut score = shared;
+        if prefer_mmproj {
+            if is_mm {
+                score += 6;
+            }
+            if is_mtp {
+                score -= 6;
+            }
+        } else {
+            if is_mtp {
+                score += 6;
+            }
+            if is_mm {
+                score -= 6;
+            }
+        }
+
+        if score > 0 && best.is_none_or(|(bs, _)| score > bs) {
+            best = Some((score, cand));
+        }
+    }
+    best.map(|(_, s)| s.clone())
+}

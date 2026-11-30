@@ -64,6 +64,8 @@ pub(crate) fn render_left_workspace(
     saved_cfg: &mut StackConfig,
     drafts: &mut SidebarDrafts,
     scanned_models: &mut Vec<String>,
+    scanned_mmproj: &mut Vec<String>,
+    scanned_mtp: &mut Vec<String>,
     gguf_cache: &mut HashMap<String, GgufInfo>,
     session_initial_pid: &mut HashMap<String, String>,
     rpc_online: Option<bool>,
@@ -837,6 +839,8 @@ pub(crate) fn render_left_workspace(
                                             cfg,
                                             drafts,
                                             scanned_models,
+                                            scanned_mmproj,
+                                            scanned_mtp,
                                             gguf_cache,
                                             &mut outcome,
                                         );

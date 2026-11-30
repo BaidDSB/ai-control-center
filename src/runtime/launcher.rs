@@ -51,7 +51,7 @@ fn resolve_profile_rpc_for_launch<'a>(
     let ep_desc = ep_opt.as_deref().unwrap_or("unconfigured Secondary Node");
     match policy {
         ProfileRpcPolicy::Strict => Err(format!(
-            "[RPC Strict] Profile '{}' requires {ep_desc}, which is offline ({RPC_PROBE_TIMEOUT_MS}ms probe) — launch blocked to prevent OOM.",
+            "[RPC Strict] Profile '{}' requires {ep_desc}, which is offline ({RPC_PROBE_TIMEOUT_MS}ms probe) - launch blocked to prevent OOM.",
             profile.name
         )),
         ProfileRpcPolicy::PairedFallback => {
@@ -61,7 +61,7 @@ fn resolve_profile_rpc_for_launch<'a>(
                     None,
                     true,
                     Some(format!(
-                        "[RPC Paired] {ep_desc} unreachable — switched '{}' to paired local profile '{}'.",
+                        "[RPC Paired] {ep_desc} unreachable - switched '{}' to paired local profile '{}'.",
                         profile.name, twin.name
                     )),
                 ))
@@ -71,7 +71,7 @@ fn resolve_profile_rpc_for_launch<'a>(
                     None,
                     false,
                     Some(format!(
-                        "[RPC Paired] {ep_desc} unreachable and no local twin is selected — falling back locally (--rpc stripped)."
+                        "[RPC Paired] {ep_desc} unreachable and no local twin is selected - falling back locally (--rpc stripped)."
                     )),
                 ))
             }
@@ -81,7 +81,7 @@ fn resolve_profile_rpc_for_launch<'a>(
             None,
             false,
             Some(format!(
-                "[RPC] {ep_desc} unreachable ({RPC_PROBE_TIMEOUT_MS}ms probe) — Auto zero-wait fallback to local GPU/RAM."
+                "[RPC] {ep_desc} unreachable ({RPC_PROBE_TIMEOUT_MS}ms probe) - Auto zero-wait fallback to local GPU/RAM."
             )),
         )),
     }
@@ -122,7 +122,7 @@ fn resolve_set_rpc_for_launch(
         p.single.use_rpc && cfg.effective_rpc_policy(&p.single) == ProfileRpcPolicy::Strict
     }) {
         return Err(format!(
-            "[RPC Strict] Profile '{}' in Routing Set requires {ep_desc}, which is offline ({RPC_PROBE_TIMEOUT_MS}ms probe) — Routing Set launch blocked.",
+            "[RPC Strict] Profile '{}' in Routing Set requires {ep_desc}, which is offline ({RPC_PROBE_TIMEOUT_MS}ms probe) - Routing Set launch blocked.",
             strict_prof.name
         ));
     }
@@ -139,15 +139,15 @@ fn resolve_set_rpc_for_launch(
 
     let note = if !paired_notes.is_empty() {
         format!(
-            "[RPC Paired] {ep_desc} unreachable — local twins active ({}).",
+            "[RPC Paired] {ep_desc} unreachable - local twins active ({}).",
             paired_notes.join(", ")
         )
     } else if first_ep.is_none() {
-        "[RPC] RPC-enabled profile(s) in set, but Secondary Node is disabled/empty — running locally."
+        "[RPC] RPC-enabled profile(s) in set, but Secondary Node is disabled/empty - running locally."
             .to_string()
     } else {
         format!(
-            "[RPC] {ep_desc} unreachable ({RPC_PROBE_TIMEOUT_MS}ms probe) — Auto zero-wait fallback to local GPU/RAM."
+            "[RPC] {ep_desc} unreachable ({RPC_PROBE_TIMEOUT_MS}ms probe) - Auto zero-wait fallback to local GPU/RAM."
         )
     };
     Ok((Some(false), None, Some(note)))
@@ -189,11 +189,16 @@ pub fn sync_live_llama_swap_yaml_with_overrides(
         };
         linked.push(p);
     }
-    let (rpc_reachable, _, _) = resolve_set_rpc_for_launch(cfg, &linked, None)?;
+    let forced_rpc = if info.rpc_endpoint.trim().is_empty() {
+        None
+    } else {
+        Some(true)
+    };
+    let (rpc_reachable, _, _) = resolve_set_rpc_for_launch(cfg, &linked, forced_rpc)?;
     for p in &linked {
         let (eff_p, resolved_rpc, _) = cfg.resolve_slot_profile(p, rpc_reachable);
-        let (cmd_check, _) = eff_p.build_swap_cmd_and_env_with_engines_and_rpc(
-            &cfg.models_dir,
+        let (cmd_check, _) = eff_p.build_swap_cmd_and_env_with_dirs(
+            cfg.model_dirs(),
             &cfg.llama_dir,
             &cfg.saved_engines,
             resolved_rpc.as_deref(),
@@ -396,6 +401,28 @@ pub fn launch_single_profile_detailed(
     if !model_path.exists() {
         return Err(format!("Model file not found: {}", model_path.display()));
     }
+    if eff_profile.single.use_mmproj && !eff_profile.single.mmproj_rel_path.trim().is_empty() {
+        let mm_path = crate::config::resolve_aux_gguf_path(
+            cfg.effective_mmproj_dir(),
+            &cfg.models_dir,
+            &eff_profile.single.mmproj_rel_path,
+        );
+        if !mm_path.exists() {
+            return Err(format!("mmproj file not found: {}", mm_path.display()));
+        }
+    }
+    if eff_profile.single.is_mtp_draft_enabled()
+        && !eff_profile.single.mtp_draft_model_rel.trim().is_empty()
+    {
+        let mtp_path = crate::config::resolve_aux_gguf_path(
+            cfg.effective_mtp_dir(),
+            &cfg.models_dir,
+            &eff_profile.single.mtp_draft_model_rel,
+        );
+        if !mtp_path.exists() {
+            return Err(format!("MTP / draft file not found: {}", mtp_path.display()));
+        }
+    }
 
     let stopped_prev = stop_tracked_backend();
     let probe_host = normalize_probe_host(&cfg.server_host);
@@ -409,7 +436,7 @@ pub fn launch_single_profile_detailed(
         ));
     }
 
-    let args = eff_profile.build_llama_args_with_rpc(&cfg.models_dir, resolved_rpc.as_deref());
+    let args = eff_profile.build_llama_args_with_dirs(cfg.model_dirs(), resolved_rpc.as_deref());
     let disable_pinned = eff_profile.should_disable_cuda_pinned();
     let mut headers = vec![format!("[ENGINE] {engine_kind} -> {}", exe.display())];
     if let Some(note) = &rpc_note {
@@ -528,6 +555,34 @@ pub fn launch_routing_set_detailed(
                 model_path.display()
             ));
         }
+        if eff_p.single.use_mmproj && !eff_p.single.mmproj_rel_path.trim().is_empty() {
+            let mm_path = crate::config::resolve_aux_gguf_path(
+                cfg.effective_mmproj_dir(),
+                &cfg.models_dir,
+                &eff_p.single.mmproj_rel_path,
+            );
+            if !mm_path.exists() {
+                return Err(format!(
+                    "mmproj file for '{}' not found: {}",
+                    eff_p.name,
+                    mm_path.display()
+                ));
+            }
+        }
+        if eff_p.single.is_mtp_draft_enabled() && !eff_p.single.mtp_draft_model_rel.trim().is_empty() {
+            let mtp_path = crate::config::resolve_aux_gguf_path(
+                cfg.effective_mtp_dir(),
+                &cfg.models_dir,
+                &eff_p.single.mtp_draft_model_rel,
+            );
+            if !mtp_path.exists() {
+                return Err(format!(
+                    "MTP / draft file for '{}' not found: {}",
+                    eff_p.name,
+                    mtp_path.display()
+                ));
+            }
+        }
         effective_linked.push(eff_p);
     }
 
@@ -603,7 +658,7 @@ pub fn launch_routing_set_detailed(
             "[ROUTING SET (models.ini)] {} ({} models | 1st: {})",
             set.name,
             linked.len(),
-            eff_init_slot.swap_model_id()
+            eff_init_prof.swap_model_id()
         )];
         if let Some(note) = &rpc_note {
             headers.push(note.clone());
@@ -625,7 +680,7 @@ pub fn launch_routing_set_detailed(
         )?;
         return Ok(LaunchOutcome {
             launched_profile_id: eff_init_prof.id.clone(),
-            launched_profile_name: eff_init_slot.swap_model_id(),
+            launched_profile_name: eff_init_prof.swap_model_id(),
             used_paired_fallback: any_paired_fallback,
             rpc_endpoint: active_rpc_ep,
             rpc_note,
@@ -644,8 +699,8 @@ pub fn launch_routing_set_detailed(
     }
     for p in &linked {
         let (eff_p, resolved_rpc, _) = cfg.resolve_slot_profile(p, rpc_reachable);
-        let (cmd_check, _) = eff_p.build_swap_cmd_and_env_with_engines_and_rpc(
-            &cfg.models_dir,
+        let (cmd_check, _) = eff_p.build_swap_cmd_and_env_with_dirs(
+            cfg.model_dirs(),
             &cfg.llama_dir,
             &cfg.saved_engines,
             resolved_rpc.as_deref(),
@@ -675,7 +730,7 @@ pub fn launch_routing_set_detailed(
         set.name,
         linked.len(),
         listen,
-        eff_init_slot.swap_model_id()
+        eff_init_prof.swap_model_id()
     )];
     if let Some(note) = &rpc_note {
         headers.push(note.clone());
@@ -701,7 +756,7 @@ pub fn launch_routing_set_detailed(
 
     Ok(LaunchOutcome {
         launched_profile_id: eff_init_prof.id.clone(),
-        launched_profile_name: eff_init_slot.swap_model_id(),
+        launched_profile_name: eff_init_prof.swap_model_id(),
         used_paired_fallback: any_paired_fallback,
         rpc_endpoint: active_rpc_ep,
         rpc_note,

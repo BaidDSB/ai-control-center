@@ -275,7 +275,7 @@ pub fn stop_all_backends(_backend_exes: &[String]) {
     stop_tracked_backend();
 }
 
-pub const RPC_PROBE_TIMEOUT_MS: u64 = 120;
+pub const RPC_PROBE_TIMEOUT_MS: u64 = 400;
 
 pub fn probe_tcp_endpoint(endpoint: &str, timeout_ms: u64) -> bool {
     use std::net::{TcpStream, ToSocketAddrs};

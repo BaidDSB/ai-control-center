@@ -694,9 +694,11 @@ mod tests {
         assert!(yaml_up.contains("  \"qwen-27b-fast\":"));
         assert!(yaml_up.contains("-c 8192"));
 
-        // Offline: swaps in Local twin's 16384 ctx (no --rpc) under EXACT SAME "qwen-27b" alias
+        // Offline: switches slot & preload to Local twin's alias ("qwen-27b-8gb") and 16384 ctx (no --rpc)
         let yaml_down = cfg.build_routing_set_yaml_with_rpc_status(&set, Some(false));
-        assert!(yaml_down.contains("  \"qwen-27b\":"));
+        assert!(yaml_down.contains("hooks:\n  on_startup:\n    preload:\n      - \"qwen-27b-8gb\""));
+        assert!(yaml_down.contains("  \"qwen-27b-8gb\":"));
+        assert!(!yaml_down.contains("  \"qwen-27b\":"));
         assert!(!yaml_down.contains("--rpc"));
         assert!(yaml_down.contains("-c 16384"));
         assert!(!yaml_down.contains("-c 65536"));
@@ -760,8 +762,163 @@ mod tests {
         };
 
         let ini_down = cfg.build_routing_set_ini_with_rpc_status(&set, Some(false));
-        assert!(ini_down.contains("[unified-27b]"));
+        assert!(ini_down.contains("[local-27b]"));
+        assert!(!ini_down.contains("[unified-27b]"));
         assert!(ini_down.contains("12288"));
         assert!(!ini_down.contains("rpc ="));
+    }
+
+    #[test]
+    fn mmproj_and_mtp_separate_folders_emit_cli_yaml_and_ini() {
+        let mut cfg = StackConfig::default();
+        cfg.models_dir = r"C:\AI\Models".to_string();
+        cfg.mmproj_dir = r"C:\AI\MMProj".to_string();
+        cfg.mtp_dir = r"C:\AI\MTP".to_string();
+
+        {
+            let p = &mut cfg.groups[0].profiles[0];
+            p.single.model_rel_path = "Qwen3.5-27B-Q4.gguf".to_string();
+            p.single.use_mmproj = true;
+            p.single.mmproj_rel_path = "mmproj-Qwen3.5-27B-BF16.gguf".to_string();
+            p.single.set_spec_type("draft-mtp");
+            p.single.use_mtp_draft_model = Some(true);
+            p.single.mtp_draft_model_rel = "Qwen3.5-27B-MTP.gguf".to_string();
+            p.single.parallel_slots = 2;
+        }
+
+        let prof = &cfg.groups[0].profiles[0];
+        let args = prof.build_llama_args_with_dirs(cfg.model_dirs(), None);
+        assert!(args.windows(2).any(|w| w[0] == "--mmproj" && w[1].contains("MMProj") && w[1].ends_with("mmproj-Qwen3.5-27B-BF16.gguf")));
+        assert!(args.windows(2).any(|w| w[0] == "--model-draft" && w[1].contains("MTP") && w[1].ends_with("Qwen3.5-27B-MTP.gguf")));
+        assert!(args.windows(2).any(|w| w == ["--parallel", "2"]));
+
+        let set = cfg.routing_sets[0].clone();
+        let yaml = cfg.build_routing_set_yaml(&set);
+        assert!(yaml.contains("--mmproj"));
+        assert!(yaml.contains("MMProj"));
+        assert!(yaml.contains("--model-draft"));
+        assert!(yaml.contains("MTP"));
+
+        let ini = cfg.build_routing_set_ini(&set);
+        assert!(ini.contains("mmproj ="));
+        assert!(ini.contains("model-draft ="));
+        assert!(ini.contains("parallel = 2"));
+
+        // Unchecking mmproj and MTP suppresses both flags while remembering paths
+        let mut p_off = prof.clone();
+        p_off.single.use_mmproj = false;
+        p_off.single.use_mtp_draft_model = Some(false);
+        let args_off = p_off.build_llama_args_with_dirs(cfg.model_dirs(), None);
+        assert!(!args_off.iter().any(|a| a == "--mmproj"));
+        assert!(!args_off.iter().any(|a| a == "--model-draft"));
+    }
+
+    #[test]
+    fn two_way_sync_handles_mmproj_mtp_and_parallel_np() {
+        let mut prof = ModelProfile::default();
+        let dirs = ModelDirs {
+            models: r"C:\AI\Models",
+            mmproj: r"C:\AI\MMProj",
+            mtp: r"C:\AI\MTP",
+        };
+        prof.manual_flags = r#"-m {model} --mmproj "C:\AI\MMProj\gemma4-mmproj.gguf" --model-draft "C:\AI\MTP\gemma4-mtp.gguf" -np 3 -c 32768 --host {host} --port {port}"#.to_string();
+        prof.sync_simple_from_manual_flags_with_dirs(dirs);
+
+        assert!(prof.single.use_mmproj);
+        assert_eq!(prof.single.mmproj_rel_path, "gemma4-mmproj.gguf");
+        assert!(prof.single.is_mtp_draft_enabled());
+        assert_eq!(prof.single.mtp_draft_model_rel, "gemma4-mtp.gguf");
+        assert_eq!(prof.single.parallel_slots, 3);
+    }
+
+    #[test]
+    fn auto_match_picks_best_mmproj_and_mtp_files() {
+        let mm_candidates = vec![
+            "mmproj-Gemma4-26B-BF16.gguf".to_string(),
+            "mmproj-Qwen3.5-27B-BF16.gguf".to_string(),
+            "Qwen3.5-27B-MTP-Q8_0.gguf".to_string(),
+        ];
+        assert_eq!(
+            suggest_matching_aux_gguf("Qwen3.5-27B-UD-IQ4_K_XL.gguf", &mm_candidates, true).as_deref(),
+            Some("mmproj-Qwen3.5-27B-BF16.gguf")
+        );
+        assert_eq!(
+            suggest_matching_aux_gguf("Qwen3.5-27B-UD-IQ4_K_XL.gguf", &mm_candidates, false).as_deref(),
+            Some("Qwen3.5-27B-MTP-Q8_0.gguf")
+        );
+    }
+
+    #[test]
+    fn custom_engine_rustingstrata_syncs_mmproj_mtp_and_parallel_two_way() {
+        let mut prof = ModelProfile::default();
+        prof.engine_kind = "custom".to_string();
+        prof.engine_label = "RustingStrata".to_string();
+        prof.single.extra_args = "serve --model {model} --gpu --ctx {ctx} --addr {addr}".to_string();
+        prof.single.use_mmproj = true;
+        prof.single.mmproj_rel_path = "mmproj-Qwen3.6-35B-BF16.gguf".to_string();
+        prof.single.use_mtp_draft_model = Some(true);
+        prof.single.mtp_draft_model_rel = "Qwen3.6-35B-MTP.gguf".to_string();
+        prof.single.parallel_slots = 2;
+
+        let dirs = ModelDirs {
+            models: r"C:\AI\Models",
+            mmproj: r"C:\AI\MMProj",
+            mtp: r"C:\AI\MTP",
+        };
+
+        let generated = prof.generate_manual_template_with_dirs(dirs, None);
+        assert!(generated.contains("--mmproj"));
+        assert!(generated.contains(r"C:\AI\MMProj\mmproj-Qwen3.6-35B-BF16.gguf"));
+        assert!(generated.contains("--mtp-model"));
+        assert!(generated.contains(r"C:\AI\MTP\Qwen3.6-35B-MTP.gguf"));
+        assert!(generated.contains("--parallel 2"));
+
+        // Reverse sync: Advanced -> Simple
+        let mut dst = ModelProfile::default();
+        dst.engine_kind = "custom".to_string();
+        dst.engine_label = "RustingStrata".to_string();
+        dst.manual_flags = generated;
+        dst.sync_simple_from_manual_flags_with_dirs(dirs);
+        assert!(dst.single.use_mmproj);
+        assert_eq!(dst.single.mmproj_rel_path, "mmproj-Qwen3.6-35B-BF16.gguf");
+        assert!(dst.single.is_mtp_draft_enabled());
+        assert_eq!(dst.single.mtp_draft_model_rel, "Qwen3.6-35B-MTP.gguf");
+        assert_eq!(dst.single.parallel_slots, 2);
+
+        // Unchecking strips --mmproj and --mtp-model cleanly
+        dst.single.use_mmproj = false;
+        dst.single.use_mtp_draft_model = Some(false);
+        let stripped = dst.generate_manual_template_with_dirs(dirs, None);
+        assert!(!stripped.contains("--mmproj"));
+        assert!(!stripped.contains("--mtp-model"));
+    }
+
+    #[test]
+    fn custom_engine_default_args_fallback_applies_mmproj_and_mtp() {
+        let mut prof = ModelProfile::default();
+        prof.engine_kind = "custom".to_string();
+        prof.engine_label = "RustingStrata".to_string();
+        prof.single.model_rel_path = "Qwen3.6-35B.gguf".to_string();
+        prof.single.use_mmproj = true;
+        prof.single.mmproj_rel_path = "mmproj-Qwen3.6.gguf".to_string();
+
+        let engines = vec![EnginePreset {
+            label: "RustingStrata".to_string(),
+            engine_kind: "custom".to_string(),
+            dir_path: r"C:\AI\Engines\RustingStrata".to_string(),
+            exe_name: "rustingstrata.exe".to_string(),
+            color_rgb: None,
+            default_args: "serve --model {model} --gpu --addr {addr}".to_string(),
+        }];
+        let dirs = ModelDirs {
+            models: r"C:\AI\Models",
+            mmproj: r"C:\AI\MMProj",
+            mtp: r"C:\AI\MTP",
+        };
+
+        let (cmd, _) = prof.build_swap_cmd_and_env_with_dirs(dirs, r"C:\AI\Engines", &engines, None);
+        assert!(cmd.contains("serve --model"));
+        assert!(cmd.contains("--mmproj"));
+        assert!(cmd.contains("mmproj-Qwen3.6.gguf"));
     }
 }
