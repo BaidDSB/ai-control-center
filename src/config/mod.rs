@@ -1084,4 +1084,138 @@ rpc_fallback = "Auto"
         let maya = get_engine_schema("maya");
         assert_eq!(maya.find_option_by_flag("--expert-cache").map(|o| o.key), Some("expert_cache"));
     }
+
+
+    #[test]
+    fn polystrata_schema_cli_two_way_sync_and_swap_yaml() {
+        let mut cfg = StackConfig::default();
+        cfg.models_dir = "/models".to_string();
+        cfg.engine_families.push(EngineFamily {
+            id: "polystrata".to_string(),
+            name: "PolyStrata".to_string(),
+            schema_id: "polystrata".to_string(),
+            color_rgb: Some([168, 85, 247]),
+            default_env: std::collections::BTreeMap::from([(
+                "STRATA_KV_GROW".to_string(),
+                "1".to_string(),
+            )]),
+            versions: vec![EngineVersion {
+                id: "polystrata-v1".to_string(),
+                version_label: "v0.2.20-poly.6".to_string(),
+                dir_path: "/engines/poly".to_string(),
+                exe_name: "strata".to_string(),
+                default_args: default_args_for_schema("polystrata").to_string(),
+                ..EngineVersion::default()
+            }],
+        });
+
+        let mut prof = ModelProfile::default();
+        prof.id = "ink2-poly".to_string();
+        prof.engine_label = "PolyStrata (v0.2.20-poly.6)".to_string();
+        prof.engine_kind = "custom".to_string();
+        prof.engine_family_id = "polystrata".to_string();
+        prof.engine_version_id = "polystrata-v1".to_string();
+        prof.engine_dir_override = "/engines/poly".to_string();
+        prof.engine_exe_override = "strata".to_string();
+        prof.single.model_rel_path = "Inkling-2-Mini-UD-Q3_K_XL.gguf".to_string();
+        prof.single.alias = "Inkling-2-Mini".to_string();
+        prof.single.ctx_size = 65536;
+
+        let poly = get_engine_schema("polystrata");
+        assert!(poly.apply_preset("small_card", &mut prof.single.engine_opts));
+        prof.single
+            .engine_opts
+            .insert("expert_swaps".to_string(), "0".to_string());
+
+        let generated = prof.generate_manual_template_for_schema(poly, cfg.model_dirs(), None, &[]);
+        assert!(generated.contains("--engine strata-poly"));
+        assert!(generated.contains("--model {model}"));
+        assert!(generated.contains("--max-context {ctx}"));
+        assert!(generated.contains("--attn-requant q5_0"));
+        assert!(generated.contains("--loop-bf16"));
+        assert!(generated.contains("--expert-swaps 0"));
+        assert!(generated.contains("--tail-skip 4"));
+        assert!(generated.contains("--vram-pool"));
+        assert!(generated.contains("--vram-reserve-mib 768"));
+        assert!(generated.contains("--kv fp8"));
+        assert!(generated.contains("--port {port}"));
+
+        // Two-way reverse sync from edited manual_flags
+        prof.manual_flags = format!("{generated} --custom-poly-flag 42");
+        prof.sync_simple_from_manual_flags_for_schema(poly, cfg.model_dirs());
+        assert_eq!(prof.single.engine_opts.get("attn_requant").map(String::as_str), Some("q5_0"));
+        assert_eq!(prof.single.engine_opts.get("expert_swaps").map(String::as_str), Some("0"));
+        assert_eq!(prof.single.engine_opts.get("tail_skip").map(String::as_str), Some("4"));
+        assert_eq!(prof.single.engine_opts.get("loop_bf16").map(String::as_str), Some("true"));
+        assert_eq!(prof.single.extra_args, "--custom-poly-flag 42");
+
+        // llama-swap.yaml integration: ${PORT}, checkEndpoint /v1/models, and family env var
+        cfg.groups[0].profiles.push(prof);
+        let set = RoutingSet {
+            id: "poly-set".to_string(),
+            name: "Poly Set".to_string(),
+            description: String::new(),
+            mode: "llama_swap".to_string(),
+            no_models_autoload: false,
+            profile_ids: vec!["ink2-poly".to_string()],
+            peers: Vec::new(),
+            concurrent_groups: Vec::new(),
+        };
+        let yaml = cfg.build_routing_set_yaml(&set);
+        assert!(yaml.contains("checkEndpoint: \"/v1/models\""));
+        assert!(yaml.contains("'STRATA_KV_GROW=1'"));
+        assert!(yaml.contains("--port ${PORT}"));
+        assert!(yaml.contains("--attn-requant q5_0"));
+        assert!(yaml.contains("--tail-skip 4"));
+    }
+
+    #[test]
+    fn basalt_and_maya_schema_cli_builders_match_expected_layouts() {
+        let dirs = ModelDirs::from_models_only("/models");
+
+        // Basalt: `serve <positional .basalt> --max-context ... --port ...`
+        let mut basalt_prof = ModelProfile::default();
+        basalt_prof.single.model_rel_path = "qwen36.basalt".to_string();
+        basalt_prof.single.ctx_size = 131072;
+        basalt_prof
+            .single
+            .engine_opts
+            .insert("kv".to_string(), "int8".to_string());
+        basalt_prof
+            .single
+            .engine_opts
+            .insert("relaxed_drafting".to_string(), "true".to_string());
+        let b_args = basalt_prof.build_schema_args_with_dirs(
+            get_engine_schema("basalt"),
+            dirs,
+            "8080",
+            &[],
+        );
+        let expected_basalt = std::path::Path::new("/models")
+            .join("qwen36.basalt")
+            .to_string_lossy()
+            .to_string();
+        assert_eq!(b_args[0], "serve");
+        assert_eq!(b_args[1], expected_basalt);
+        assert!(b_args.windows(2).any(|w| w == ["--kv", "int8"]));
+        assert!(b_args.contains(&"--relaxed-drafting".to_string()));
+        assert!(b_args.windows(2).any(|w| w == ["--port", "8080"]));
+
+        // Project Maya: `--model ... --config ik2-mini-8gb.json --host ... --port ...`
+        let mut maya_prof = ModelProfile::default();
+        maya_prof.single.model_rel_path = "Inkling-2-Mini-UD-Q4_K_XL.gguf".to_string();
+        maya_prof
+            .single
+            .engine_opts
+            .insert("config".to_string(), "ik2-mini-8gb.json".to_string());
+        let m_args = maya_prof.build_schema_args_with_dirs(
+            get_engine_schema("maya"),
+            dirs,
+            "8090",
+            &[],
+        );
+        assert!(m_args.windows(2).any(|w| w == ["--config", "ik2-mini-8gb.json"]));
+        assert!(m_args.windows(2).any(|w| w == ["--host", "127.0.0.1"]));
+        assert!(m_args.windows(2).any(|w| w == ["--port", "8090"]));
+    }
 }

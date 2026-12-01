@@ -201,12 +201,8 @@ impl StackConfig {
             used_names.insert(key.clone());
             emitted_eff.insert(eff_prof.id.clone(), key.clone());
             pid_to_key.insert(prof.id.clone(), key.clone());
-            let (cmd, env_vars) = eff_prof.build_swap_cmd_and_env_with_dirs(
-                self.model_dirs(),
-                &self.llama_dir,
-                &self.saved_engines,
-                resolved_rpc.as_deref(),
-            );
+            let (cmd, env_vars, schema_default_ep) =
+                self.build_swap_cmd_and_env_for_profile(eff_prof, resolved_rpc.as_deref());
             models_block.push_str(&format!("  \"{}\":\n", key));
             let ttl = if eff_prof.ttl_seconds > 0 {
                 eff_prof.ttl_seconds
@@ -218,8 +214,10 @@ impl StackConfig {
             }
             let check_ep = if !eff_prof.check_endpoint.trim().is_empty() {
                 eff_prof.check_endpoint.trim()
-            } else {
+            } else if !prof.check_endpoint.trim().is_empty() {
                 prof.check_endpoint.trim()
+            } else {
+                schema_default_ep
             };
             if !check_ep.is_empty() {
                 let safe_ep = check_ep.replace('"', "\\\"");
@@ -416,5 +414,58 @@ impl StackConfig {
             }
         }
         out
+    }
+}
+
+impl StackConfig {
+    pub fn build_swap_cmd_and_env_for_profile(
+        &self,
+        prof: &ModelProfile,
+        resolved_rpc: Option<&str>,
+    ) -> (String, Vec<String>, &'static str) {
+        let (schema, probed) = self.resolve_profile_engine_schema_and_probe(prof);
+        let extra_env = self.resolve_profile_env_vars(prof);
+
+        if schema.uses_llama_cpp_inspector || schema.schema_id == "generic_custom" {
+            let (cmd, mut env_vars) = prof.build_swap_cmd_and_env_with_dirs(
+                self.model_dirs(),
+                &self.llama_dir,
+                &self.saved_engines,
+                resolved_rpc,
+            );
+            for (k, v) in extra_env {
+                env_vars.push(format!("{k}={v}"));
+            }
+            return (cmd, env_vars, "");
+        }
+
+        let exe = Path::new(prof.effective_engine_dir(&self.llama_dir))
+            .join(prof.effective_engine_exe());
+        let exe_s = quote_for_swap(&exe.to_string_lossy());
+        let mut args = if prof.use_manual_flags && !prof.manual_flags.trim().is_empty() {
+            prof.expand_custom_template_with_dirs(&prof.manual_flags, self.model_dirs(), "${PORT}")
+        } else {
+            prof.build_schema_args_with_dirs(schema, self.model_dirs(), "${PORT}", &probed)
+        };
+        ModelProfile::ensure_swap_port_in_args(&mut args, &prof.host);
+
+        let mut env_vars: Vec<String> = extra_env
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        if prof.should_disable_cuda_pinned() {
+            env_vars.push("GGML_CUDA_NO_PINNED=1".to_string());
+        }
+        let mut parts = Vec::with_capacity(args.len() + 1);
+        parts.push(exe_s);
+        for a in args {
+            parts.push(quote_for_swap(&a));
+        }
+        let default_ep = if schema.default_check_endpoint == "/health" {
+            ""
+        } else {
+            schema.default_check_endpoint
+        };
+        (parts.join(" "), env_vars, default_ep)
     }
 }

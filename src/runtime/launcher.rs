@@ -436,16 +436,22 @@ pub fn launch_single_profile_detailed(
         ));
     }
 
-    let args = eff_profile.build_llama_args_with_dirs(cfg.model_dirs(), resolved_rpc.as_deref());
+    let port_s = eff_profile.port.to_string();
+    let args = cfg.build_profile_launch_args(eff_profile, &port_s, resolved_rpc.as_deref());
     let disable_pinned = eff_profile.should_disable_cuda_pinned();
     let mut headers = vec![format!("[ENGINE] {engine_kind} -> {}", exe.display())];
     if let Some(note) = &rpc_note {
         headers.push(note.clone());
     }
+    let extra_env_owned = cfg.resolve_profile_env_vars(eff_profile);
     let mut envs: Vec<(&str, &str)> = Vec::new();
     if disable_pinned {
         headers.push("[ENV] GGML_CUDA_NO_PINNED=1".to_string());
         envs.push(("GGML_CUDA_NO_PINNED", "1"));
+    }
+    for (k, v) in &extra_env_owned {
+        headers.push(format!("[ENV] {k}={v}"));
+        envs.push((k.as_str(), v.as_str()));
     }
     headers.push(format!("[LAUNCH] {engine_exe} {}", args.join(" ")));
 
