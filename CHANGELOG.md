@@ -2,6 +2,19 @@
 
 All notable changes to **AI Control Center** are documented here.
 
+## [v1.5.0] - 2026-12-01
+
+### Added
+- **Engine Families & Versions ("Group & Sub-Group") Library:** Organize multiple engine builds under collapsible families (`llama.cpp`, `PolyStrata`, `RustingStrata`, `Strata`, `Basalt`, `Project Maya`, and `Generic / Custom`) with per-family schemas, colors, and nested versions. Existing `saved_engines` entries auto-migrate on load while preserving profile bindings.
+- **Background `Probe Flags` Binary Inspection:** Click **Probe** on any engine version to run `<exe> --help` (with automatic `serve --help` fallback for subcommand CLIs) and `--version` on a background thread, caching detected CLI flags and version strings without blocking the UI.
+- **Declarative Multi-Engine Schema Registry & Dynamic Simple Mode Inspector:** Switching a profile's Engine Family or Version automatically swaps Simple Mode controls to match the bound engine—including native **PolyStrata (`strata-poly`)** controls (`--attn-requant`, `--loop-bf16`, `--expert-swaps`, `--tail-skip`, `--vram-pool`, `--vram-reserve-mib`, `--kv`, `--draft-model`, and same-PC multi-GPU) with one-click **Small-Card Preset (8 GB)**, **Zero-Swap Speed**, and **Reset Defaults** presets.
+- **Capability & Version Gating:** Automatically hides LAN `--rpc` controls on non-RPC engines (`supports_rpc = false`), filters Simple Mode options against cached `probed_flags`, and shows an amber non-destructive notice when switching to an older build that omits previously configured flags.
+- **Format-Aware Model Scanning, Schema CLI Builder & Live Diff:** Filters model pickers by engine format (`.gguf`, `.basalt`, `.json`), wires full two-way Simple <-> Advanced flag sync across all 7 engine schemas, merges family + version environment variables into direct launches and `llama-swap.yaml` (`${PORT}`-safe with schema default `checkEndpoint`), and reflects exact per-engine CLI diffs in the **Code / YAML** drawer.
+
+### Changed
+- Replaced the flat profile engine dropdown in Edit Mode with paired **Engine Family** and **Version** pickers.
+- Expanded the unit test suite to 62 Core / 68 Plus tests covering schema auto-migration, `--help`/`--version` flag parsing, PolyStrata preset & probe gating, multi-engine CLI generation, two-way sync, format-aware scanning, and live CLI diffs.
+
 ## [v1.4.0] - 2026-12-01
 
 ### Added
