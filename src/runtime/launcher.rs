@@ -898,3 +898,233 @@ pub fn open_text_in_notepad(filename: &str, text: &str) {
 pub fn open_existing_file_in_notepad(file_path: &str) {
     platform::open_existing_file_in_editor(file_path);
 }
+
+// =========================================================================
+// ENGINE BINARY FLAG & VERSION PROBER (--help / --version, NON-BLOCKING)
+// =========================================================================
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineProbeOutcome {
+    pub family_id: String,
+    pub version_id: String,
+    pub detected_version: String,
+    pub probed_flags: Vec<String>,
+    pub error: Option<String>,
+}
+
+static PROBE_IN_FLIGHT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::OnceLock::new();
+static PROBE_OUTCOMES: std::sync::OnceLock<std::sync::Mutex<Vec<EngineProbeOutcome>>> =
+    std::sync::OnceLock::new();
+
+pub fn parse_probed_cli_flags(help_text: &str) -> Vec<String> {
+    let mut set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for line in help_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        for (tok_idx, raw_tok) in trimmed.split_whitespace().enumerate() {
+            let cleaned = raw_tok
+                .trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '[' | ']' | '(' | ')' | '|' | '"' | '\''));
+            let flag = cleaned.split('=').next().unwrap_or("");
+            if let Some(rest) = flag.strip_prefix("--") {
+                if rest.len() >= 2
+                    && rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                    && rest
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    set.insert(flag.to_string());
+                }
+            } else if let Some(rest) = flag.strip_prefix('-')
+                && tok_idx <= 2
+                && !rest.is_empty()
+                && rest.len() <= 6
+                && rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && rest.chars().all(|c| c.is_ascii_alphanumeric())
+            {
+                set.insert(flag.to_string());
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+pub fn parse_probed_version_line(version_text: &str) -> String {
+    for line in version_text.lines() {
+        let t = crate::runtime::strip_ansi_codes(line);
+        let t = t.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let mut out = t.to_string();
+        if out.len() > 72 {
+            out.truncate(69);
+            out.push_str("...");
+        }
+        return out;
+    }
+    String::new()
+}
+
+fn run_short_probe_cmd(exe: &Path, work_dir: Option<&Path>, args: &[&str], timeout_ms: u64) -> Result<String, String> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .no_window();
+    if let Some(wd) = work_dir
+        && wd.is_dir()
+    {
+        cmd.current_dir(wd);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn {}: {e}", exe.display()))?;
+
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let t_out = thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut p) = out_pipe {
+            let _ = std::io::Read::read_to_string(&mut p, &mut buf);
+        }
+        buf
+    });
+    let t_err = thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(mut p) = err_pipe {
+            let _ = std::io::Read::read_to_string(&mut p, &mut buf);
+        }
+        buf
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(35));
+            }
+            Err(_) => break,
+        }
+    }
+
+    let mut combined = t_out.join().unwrap_or_default();
+    let err_s = t_err.join().unwrap_or_default();
+    if !err_s.is_empty() {
+        combined.push('\n');
+        combined.push_str(&err_s);
+    }
+    Ok(combined)
+}
+
+pub fn probe_engine_binary_sync(dir_path: &str, exe_name: &str) -> Result<(String, Vec<String>), String> {
+    let exe_trim = exe_name.trim();
+    if exe_trim.is_empty() {
+        return Err("Engine executable name is empty.".to_string());
+    }
+    let dir_trim = dir_path.trim();
+    let exe_path = if dir_trim.is_empty() {
+        std::path::PathBuf::from(exe_trim)
+    } else {
+        Path::new(dir_trim).join(exe_trim)
+    };
+    if !exe_path.exists() {
+        return Err(format!("Engine binary not found: {}", exe_path.display()));
+    }
+    let wd = exe_path.parent();
+
+    let help_main = run_short_probe_cmd(&exe_path, wd, &["--help"], 3500)?;
+    let mut flags = parse_probed_cli_flags(&help_main);
+
+    // Subcommand-style CLIs (e.g., RustingStrata, Basalt) expose serving flags under `serve --help`
+    if flags.len() < 8
+        && let Ok(help_serve) = run_short_probe_cmd(&exe_path, wd, &["serve", "--help"], 3500)
+    {
+        let mut merged: std::collections::BTreeSet<String> = flags.into_iter().collect();
+        for f in parse_probed_cli_flags(&help_serve) {
+            merged.insert(f);
+        }
+        flags = merged.into_iter().collect();
+    }
+
+    let ver_str = run_short_probe_cmd(&exe_path, wd, &["--version"], 2000)
+        .ok()
+        .map(|s| parse_probed_version_line(&s))
+        .unwrap_or_default();
+
+    Ok((ver_str, flags))
+}
+
+pub fn is_engine_probe_in_flight(version_id: &str) -> bool {
+    PROBE_IN_FLIGHT
+        .get()
+        .and_then(|m| m.lock().ok())
+        .map(|s| s.contains(version_id))
+        .unwrap_or(false)
+}
+
+pub fn drain_engine_probe_outcomes() -> Vec<EngineProbeOutcome> {
+    if let Some(cell) = PROBE_OUTCOMES.get()
+        && let Ok(mut q) = cell.lock()
+    {
+        std::mem::take(&mut *q)
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn trigger_engine_probe_async(
+    family_id: String,
+    version_id: String,
+    dir_path: String,
+    exe_name: String,
+    notify: UiNotifier,
+) {
+    let inflight = PROBE_IN_FLIGHT.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    if let Ok(mut guard) = inflight.lock()
+        && !guard.insert(version_id.clone())
+    {
+        return;
+    }
+    thread::spawn(move || {
+        let outcome = match probe_engine_binary_sync(&dir_path, &exe_name) {
+            Ok((ver, flags)) => EngineProbeOutcome {
+                family_id,
+                version_id: version_id.clone(),
+                detected_version: ver,
+                probed_flags: flags,
+                error: None,
+            },
+            Err(e) => EngineProbeOutcome {
+                family_id,
+                version_id: version_id.clone(),
+                detected_version: String::new(),
+                probed_flags: Vec::new(),
+                error: Some(e),
+            },
+        };
+        if let Ok(mut guard) = PROBE_IN_FLIGHT
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+            .lock()
+        {
+            guard.remove(&version_id);
+        }
+        if let Ok(mut q) = PROBE_OUTCOMES
+            .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+            .lock()
+        {
+            q.push(outcome);
+        }
+        notify(UiNotifyTarget::Root);
+    });
+}

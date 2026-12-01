@@ -945,4 +945,63 @@ rpc_fallback = "Auto"
         assert!(parsed.pre_rpc_close_processes.is_empty());
         assert_eq!(parsed.control_endpoint().as_deref(), Some("10.0.0.20:11450"));
     }
+
+
+    #[test]
+    fn infer_schema_id_recognizes_all_v15_engines() {
+        assert_eq!(infer_schema_id("llama.cpp", "llama_cpp", "llama-server.exe"), "llama_cpp");
+        assert_eq!(infer_schema_id("TurboQuant", "llama_cpp", "llama-server.exe"), "llama_cpp");
+        assert_eq!(infer_schema_id("PolyStrata", "custom", "strata.exe"), "polystrata");
+        assert_eq!(infer_schema_id("RustingStrata", "custom", "rustingstrata.exe"), "rustingstrata");
+        assert_eq!(infer_schema_id("Strata", "custom", "strata.exe"), "strata");
+        assert_eq!(infer_schema_id("Basalt", "custom", "basalt"), "basalt");
+        assert_eq!(infer_schema_id("Project Maya", "custom", "START-MAYA.bat"), "maya");
+        assert_eq!(infer_schema_id("My Custom Runner", "custom", "runner"), "generic_custom");
+    }
+
+    #[test]
+    fn engine_families_auto_migrate_from_saved_engines_and_preserve_bindings() {
+        let mut cfg = StackConfig::default();
+        cfg.engine_families.clear();
+        cfg.saved_engines = vec![
+            EnginePreset {
+                label: "llama.cpp".to_string(),
+                engine_kind: "llama_cpp".to_string(),
+                dir_path: "/engines/llama".to_string(),
+                exe_name: "llama-server".to_string(),
+                color_rgb: Some([59, 130, 246]),
+                default_args: String::new(),
+            },
+            EnginePreset {
+                label: "PolyStrata".to_string(),
+                engine_kind: "custom".to_string(),
+                dir_path: "/engines/polystrata".to_string(),
+                exe_name: "strata".to_string(),
+                color_rgb: Some([168, 85, 247]),
+                default_args: "--engine strata-poly --model {model} --port {port}".to_string(),
+            },
+        ];
+        cfg.groups[0].profiles[0].engine_label = "PolyStrata".to_string();
+        cfg.groups[0].profiles[0].engine_kind = "custom".to_string();
+
+        cfg.ensure_engine_families_migrated();
+        assert_eq!(cfg.engine_families.len(), 2);
+        assert_eq!(cfg.engine_families[0].schema_id, "llama_cpp");
+        assert_eq!(cfg.engine_families[1].schema_id, "polystrata");
+        assert_eq!(cfg.groups[0].profiles[0].engine_family_id, cfg.engine_families[1].id);
+        assert_eq!(cfg.groups[0].profiles[0].engine_version_id, cfg.engine_families[1].versions[0].id);
+        assert_eq!(cfg.resolve_profile_engine_schema_id(&cfg.groups[0].profiles[0]), "polystrata");
+
+        cfg.engine_families[1].versions.push(EngineVersion {
+            id: "polystrata-v2".to_string(),
+            version_label: "v0.2.20-poly.6".to_string(),
+            dir_path: "/engines/polystrata-new".to_string(),
+            exe_name: "strata".to_string(),
+            default_args: default_args_for_schema("polystrata").to_string(),
+            ..EngineVersion::default()
+        });
+        cfg.sync_saved_engines_from_families();
+        assert_eq!(cfg.saved_engines.len(), 3);
+        assert_eq!(cfg.saved_engines[2].label, "PolyStrata (v0.2.20-poly.6)");
+    }
 }
