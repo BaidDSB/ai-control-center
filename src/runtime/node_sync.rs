@@ -767,3 +767,58 @@ pub fn launch_rpc_server(cfg: &crate::config::StackConfig) -> Result<u32, String
     );
     Ok(pid)
 }
+pub fn post_secondary_peer_load(
+    host: &str,
+    control_port: u16,
+    token: &str,
+    model_alias: &str,
+    timeout_ms: u64,
+) -> Result<(u16, String), String> {
+    let body = format!(r#"{{"model":"{}"}}"#, json_escape(model_alias.trim()));
+    http_node_request(
+        host,
+        control_port,
+        token,
+        "POST",
+        "/peer/load",
+        Some(&body),
+        timeout_ms,
+    )
+}
+
+pub fn trigger_peer_upstream_load(peer_port: u16, model_alias: &str) -> Result<u16, String> {
+    let alias = model_alias.trim();
+    if peer_port == 0 || alias.is_empty() {
+        return Err("Invalid peer port or empty model alias.".to_string());
+    }
+    let addr = format!("127.0.0.1:{peer_port}");
+    let sock_addr = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("Resolve {addr}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("Could not resolve {addr}"))?;
+    let timeout = Duration::from_millis(3000);
+    let mut stream = TcpStream::connect_timeout(&sock_addr, timeout)
+        .map_err(|e| format!("Connect local peer {addr}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+
+    let req = format!(
+        "GET /upstream/{alias}/ HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Write upstream load: {e}"))?;
+    let _ = stream.flush();
+
+    let mut buf = [0u8; 512];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    let text = String::from_utf8_lossy(&buf[..n]);
+    let code = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .unwrap_or(200);
+    Ok(code)
+}

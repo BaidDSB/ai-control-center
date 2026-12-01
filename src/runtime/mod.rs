@@ -354,4 +354,48 @@ mod tests {
         assert_eq!(extras[0].used_mib, 4200);
         assert_eq!(info_active.pooled_used_mib(), 10200);
     }
+
+
+    #[cfg(feature = "plus")]
+    #[test]
+    fn node_sync_peer_load_and_upstream_trigger_roundtrip() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let mock_swap = TcpListener::bind("127.0.0.1:0").expect("bind mock peer swap");
+        let swap_port = mock_swap.local_addr().expect("addr").port();
+        let t = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = mock_swap.accept() {
+                let mut buf = [0u8; 512];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with("GET /upstream/qwen-4b/ HTTP/1.1"));
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK");
+            }
+        });
+        let code = trigger_peer_upstream_load(swap_port, "qwen-4b").expect("trigger upstream");
+        assert_eq!(code, 200);
+        let _ = t.join();
+
+        let token = generate_node_auth_token();
+        let state = std::sync::Arc::new(std::sync::Mutex::new(SecondaryControlState {
+            status: NodeStatusPayload {
+                mode: crate::config::SecondaryMode::Peer,
+                ..Default::default()
+            },
+            lock: NodeLockState::default(),
+            auth_token: token.clone(),
+            allowed_primary_ip: String::new(),
+            pending_actions: std::collections::VecDeque::new(),
+        }));
+        let mut srv = SecondaryControlServer::start("127.0.0.1", 0, state.clone()).expect("bind srv");
+        let (resp_code, _) = post_secondary_peer_load("127.0.0.1", srv.bound_port(), &token, "qwen-4b", 1000)
+            .expect("POST /peer/load");
+        assert_eq!(resp_code, 200);
+        assert_eq!(
+            state.lock().unwrap().pending_actions.pop_front(),
+            Some(NodeControlAction::PeerLoad { model: "qwen-4b".to_string() })
+        );
+        srv.stop();
+    }
 }

@@ -37,7 +37,10 @@ impl ControlCenterApp {
                 let mut hdr_frame = themed_card(pal);
                 #[cfg(feature = "plus")]
                 if self.cfg.secondary_node.role == crate::config::NodeRole::Secondary && !edit_mode {
-                    let sec_border = if self.cfg.theme_mode == ThemeMode::Light {
+                    let sec_locked = self.is_secondary_rpc_locked();
+                    let sec_border = if sec_locked {
+                        egui::Color32::from_rgb(245, 158, 11)
+                    } else if self.cfg.theme_mode == ThemeMode::Light {
                         egui::Color32::from_rgb(13, 148, 136)
                     } else {
                         egui::Color32::from_rgb(34, 211, 238)
@@ -77,13 +80,18 @@ impl ControlCenterApp {
 
                         #[cfg(feature = "plus")]
                         if self.cfg.secondary_node.role == crate::config::NodeRole::Secondary {
+                            let sec_locked = self.is_secondary_rpc_locked();
                             let sec_label = self.cfg.secondary_node.label.trim();
-                            let tag = if sec_label.is_empty() {
+                            let tag = if sec_locked {
+                                "SECONDARY • RPC LOCKED".to_string()
+                            } else if sec_label.is_empty() {
                                 "SECONDARY".to_string()
                             } else {
                                 format!("SECONDARY: {}", sec_label.to_uppercase())
                             };
-                            let badge_fill = if self.cfg.theme_mode == ThemeMode::Light {
+                            let badge_fill = if sec_locked {
+                                egui::Color32::from_rgb(217, 119, 6)
+                            } else if self.cfg.theme_mode == ThemeMode::Light {
                                 egui::Color32::from_rgb(13, 148, 136)
                             } else {
                                 egui::Color32::from_rgb(14, 116, 144)
@@ -100,6 +108,15 @@ impl ControlCenterApp {
                                             .color(contrast_on(badge_fill)),
                                     );
                                 });
+                            if sec_locked
+                                && edit_mode
+                                && ui
+                                    .small_button("Force Unlock")
+                                    .on_hover_text("Emergency override: clear Primary's active RPC lease lock immediately.")
+                                    .clicked()
+                            {
+                                self.force_unlock_secondary_rpc();
+                            }
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -743,6 +760,9 @@ impl ControlCenterApp {
                             }
                         }
 
+                        #[cfg(feature = "plus")]
+                        self.render_primary_remote_telemetry(ui, pal);
+
                         if procs.llama && tele.swap_reachable {
                             if tele.running_models.is_empty() {
                                 ui.label(
@@ -783,7 +803,13 @@ impl ControlCenterApp {
                             }
                         }
 
-                        // ZONE 4: BASE-DASHBOARD LIVE RPC STATUS & CLICK-TO-CHECK
+                        // ZONE 4: BASE-DASHBOARD LIVE RPC STATUS / PRIMARY SECONDARY CONTROL
+                        #[cfg(feature = "plus")]
+                        let handled_primary_lan = self.render_primary_lan_zone4(ui, pal, &mut procs);
+                        #[cfg(not(feature = "plus"))]
+                        let handled_primary_lan = false;
+
+                        if !handled_primary_lan {
                         if let Some(rpc_ep) = self.cfg.secondary_node.rpc_endpoint() {
                             ui.separator();
                             let checking = self.rpc_checking.load(Ordering::Relaxed);
@@ -859,6 +885,8 @@ impl ControlCenterApp {
                             .on_hover_text(
                                 "Secondary Node host is saved but disabled. Enable it in Edit Mode -> SETUP.",
                             );
+                        }
+
                         }
 
                         // ZONE 5: TOOLS POPOVER BUTTON
@@ -1020,5 +1048,268 @@ impl ControlCenterApp {
         }
 
         procs
+    }
+}
+#[cfg(feature = "plus")]
+impl ControlCenterApp {
+    fn render_primary_remote_telemetry(&self, ui: &mut egui::Ui, pal: UiPalette) {
+        if self.cfg.secondary_node.role != crate::config::NodeRole::Primary {
+            return;
+        }
+        let Some(rem) = self.current_remote_status() else {
+            return;
+        };
+        if rem.vram_total_mib == 0 && rem.vram_used_mib == 0 {
+            return;
+        }
+        let is_light = self.cfg.theme_mode == ThemeMode::Light;
+        let lbl_prefix = {
+            let l = self.cfg.secondary_node.label.trim();
+            if l.is_empty() || l.eq_ignore_ascii_case("Secondary Node") {
+                "Sec"
+            } else {
+                l
+            }
+        };
+        let ratio = if rem.vram_total_mib == 0 {
+            0.0
+        } else {
+            (rem.vram_used_mib as f64 / rem.vram_total_mib as f64).clamp(0.0, 1.0)
+        };
+        let vcol = if rem.vram_total_mib > 0 && ratio >= 0.90 {
+            egui::Color32::from_rgb(239, 68, 68)
+        } else if rem.vram_total_mib > 0 && ratio >= 0.75 {
+            egui::Color32::from_rgb(245, 158, 11)
+        } else if is_light {
+            egui::Color32::from_rgb(13, 148, 136)
+        } else {
+            egui::Color32::from_rgb(34, 211, 238)
+        };
+        let vram_txt = if rem.vram_total_mib > 0 {
+            format!(
+                "{lbl_prefix} VRAM: {:.1}/{:.1} GB",
+                rem.vram_used_mib as f64 / 1024.0,
+                rem.vram_total_mib as f64 / 1024.0
+            )
+        } else {
+            format!("{lbl_prefix} VRAM: {:.1} GB", rem.vram_used_mib as f64 / 1024.0)
+        };
+        let mut tip = format!(
+            "{lbl_prefix} ({}) — Mode: {}\nDedicated: {} / {} MiB",
+            rem.gpu_name,
+            rem.mode.label(),
+            rem.vram_used_mib,
+            rem.vram_total_mib
+        );
+        if let Some(su) = rem.shared_used_mib {
+            if let Some(st) = rem.shared_total_mib.filter(|&v| v > 0) {
+                tip.push_str(&format!("\nShared GPU: {su} / {st} MiB"));
+            } else {
+                tip.push_str(&format!("\nShared GPU: {su} MiB"));
+            }
+        }
+        if !rem.loaded_model_alias.is_empty() {
+            tip.push_str(&format!("\nPeer Loaded: {}", rem.loaded_model_alias));
+        }
+
+        ui.separator();
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(egui::RichText::new(vram_txt).size(10.8).strong().color(vcol))
+                .on_hover_text(&tip);
+            if let Some(su) = rem.shared_used_mib {
+                let sh_col = if su >= 1536 {
+                    egui::Color32::from_rgb(239, 68, 68)
+                } else if su >= 512 {
+                    egui::Color32::from_rgb(245, 158, 11)
+                } else {
+                    pal.muted
+                };
+                let sh_txt = if let Some(st) = rem.shared_total_mib.filter(|&v| v > 0) {
+                    format!(
+                        "Shared: {:.1}/{:.1} GB",
+                        su as f64 / 1024.0,
+                        st as f64 / 1024.0
+                    )
+                } else {
+                    format!("Shared: {:.1} GB", su as f64 / 1024.0)
+                };
+                ui.label(egui::RichText::new(sh_txt).size(10.3).strong().color(sh_col))
+                    .on_hover_text(&tip);
+            }
+        });
+    }
+
+    fn render_primary_lan_zone4(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: UiPalette,
+        procs: &mut ProcStatus,
+    ) -> bool {
+        if self.cfg.secondary_node.role != crate::config::NodeRole::Primary {
+            return false;
+        }
+        if self.cfg.secondary_node.host.trim().is_empty() {
+            return false;
+        }
+
+        ui.separator();
+        let sec_name = {
+            let l = self.cfg.secondary_node.label.trim();
+            if l.is_empty() { "Secondary" } else { l }
+        };
+        let busy = self.lan_cmd_busy.load(Ordering::Relaxed);
+        let remote = self.current_remote_status();
+
+        if let Some(rem) = remote {
+            let locked = rem.rpc_locked || self.has_active_rpc_session();
+            let lock_tip = "Unload active RPC model first";
+
+            ui.label(egui::RichText::new(format!("{sec_name}:")).size(11.0).strong().color(pal.muted));
+
+            let sb_active = rem.mode == crate::config::SecondaryMode::Standby;
+            let sb_fill = if sb_active { pal.accent } else { pal.btn_idle };
+            let sb_btn = ui
+                .add_enabled(
+                    !locked && !busy,
+                    egui::Button::new(
+                        egui::RichText::new("Standby")
+                            .size(11.0)
+                            .strong()
+                            .color(contrast_on(sb_fill)),
+                    )
+                    .fill(sb_fill),
+                )
+                .on_disabled_hover_text(lock_tip);
+            if sb_btn.clicked() && !sb_active {
+                self.send_primary_mode_cmd(ui.ctx(), "/mode/standby", None, "Standby");
+            }
+
+            let peer_active = rem.mode == crate::config::SecondaryMode::Peer;
+            let peer_fill = if peer_active {
+                egui::Color32::from_rgb(14, 116, 144)
+            } else {
+                pal.btn_idle
+            };
+            let peer_lbl = if peer_active && !rem.loaded_model_alias.is_empty() {
+                format!("Peer: {}", rem.loaded_model_alias)
+            } else {
+                "Peer".to_string()
+            };
+            let peer_btn = ui
+                .add_enabled(
+                    !locked && !busy,
+                    egui::Button::new(
+                        egui::RichText::new(peer_lbl)
+                            .size(11.0)
+                            .strong()
+                            .color(contrast_on(peer_fill)),
+                    )
+                    .fill(peer_fill),
+                )
+                .on_disabled_hover_text(lock_tip);
+            if peer_btn.clicked() && !peer_active {
+                self.send_primary_mode_cmd(ui.ctx(), "/mode/peer", None, "Peer");
+            }
+
+            if peer_active && !rem.available_aliases.is_empty() {
+                let mut picked: Option<String> = None;
+                egui::ComboBox::from_id_salt("cc_primary_peer_model_pick")
+                    .width(95.0)
+                    .selected_text(if rem.loaded_model_alias.is_empty() {
+                        "Load..."
+                    } else {
+                        "Swap..."
+                    })
+                    .show_ui(ui, |ui| {
+                        for alias in &rem.available_aliases {
+                            if ui
+                                .selectable_label(alias == &rem.loaded_model_alias, alias)
+                                .clicked()
+                            {
+                                picked = Some(alias.clone());
+                            }
+                        }
+                    });
+                if let Some(alias) = picked {
+                    self.trigger_primary_peer_model_load(ui.ctx(), &alias);
+                }
+            }
+
+            let rpc_active = rem.mode == crate::config::SecondaryMode::Rpc;
+            let rpc_fill = if rpc_active {
+                egui::Color32::from_rgb(16, 125, 78)
+            } else {
+                pal.btn_idle
+            };
+            let rpc_lbl = if locked && rpc_active {
+                "RPC [Locked]"
+            } else {
+                "RPC"
+            };
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(
+                        egui::RichText::new(rpc_lbl)
+                            .size(11.0)
+                            .strong()
+                            .color(contrast_on(rpc_fill)),
+                    )
+                    .fill(rpc_fill),
+                )
+                .clicked()
+                && !rpc_active
+            {
+                self.send_primary_mode_cmd(ui.ctx(), "/mode/rpc", None, "RPC");
+            }
+
+            if self.lan_reload_pending && procs.llama {
+                let rel_fill = egui::Color32::from_rgb(217, 119, 6);
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Reload Now")
+                                .size(11.0)
+                                .strong()
+                                .color(contrast_on(rel_fill)),
+                        )
+                        .fill(rel_fill),
+                    )
+                    .on_hover_text("Reload Primary router immediately with the new Secondary node mode.")
+                    .clicked()
+                {
+                    self.reload_primary_after_secondary_change(ui.ctx(), procs);
+                }
+            }
+        } else {
+            let off_lbl = if busy {
+                format!("{sec_name}: Checking...")
+            } else {
+                format!("{sec_name}: Offline")
+            };
+            let off_fill = if busy {
+                egui::Color32::from_rgb(180, 120, 16)
+            } else {
+                pal.btn_idle
+            };
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(off_lbl)
+                            .size(11.0)
+                            .strong()
+                            .color(contrast_on(off_fill)),
+                    )
+                    .fill(off_fill)
+                    .corner_radius(egui::CornerRadius::same(14)),
+                )
+                .on_hover_text("Click to re-check Secondary LAN Control Port (GET /status).")
+                .clicked()
+            {
+                self.trigger_primary_status_refresh(ui.ctx());
+            }
+        }
+        true
     }
 }

@@ -69,6 +69,15 @@ struct ActiveRpcSession {
     kind: ActiveRpcKind,
 }
 
+#[cfg(feature = "plus")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PrimaryLanTarget {
+    host: String,
+    control_port: u16,
+    token: String,
+    want_rpc_lock: bool,
+}
+
 struct ControlCenterApp {
     patch: AppPatch,
     cfg: StackConfig,
@@ -110,6 +119,24 @@ struct ControlCenterApp {
     status_msg: String,
     tray: TrayController,
     allow_close: bool,
+    #[cfg(feature = "plus")]
+    shared_lan_target: Arc<Mutex<Option<PrimaryLanTarget>>>,
+    #[cfg(feature = "plus")]
+    shared_remote_status: Arc<Mutex<Option<crate::runtime::NodeStatusPayload>>>,
+    #[cfg(feature = "plus")]
+    lan_cmd_busy: Arc<AtomicBool>,
+    #[cfg(feature = "plus")]
+    lan_reload_pending: bool,
+    #[cfg(feature = "plus")]
+    last_synced_lan_target: Option<PrimaryLanTarget>,
+    #[cfg(feature = "plus")]
+    lan_session_saw_remote_rpc: bool,
+    #[cfg(feature = "plus")]
+    secondary_state: Arc<Mutex<crate::runtime::SecondaryControlState>>,
+    #[cfg(feature = "plus")]
+    secondary_server: Option<crate::runtime::SecondaryControlServer>,
+    #[cfg(feature = "plus")]
+    secondary_server_sig: Option<(String, u16)>,
 }
 
 impl ControlCenterApp {
@@ -184,6 +211,18 @@ impl ControlCenterApp {
      let shared_rpc_target = Arc::new(Mutex::new(init_rpc_ep));
      let rpc_checking = Arc::new(AtomicBool::new(false));
      let shared_probe_note: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+     #[cfg(feature = "plus")]
+     let shared_lan_target: Arc<Mutex<Option<PrimaryLanTarget>>> = Arc::new(Mutex::new(None));
+     #[cfg(feature = "plus")]
+     let shared_remote_status: Arc<Mutex<Option<crate::runtime::NodeStatusPayload>>> =
+         Arc::new(Mutex::new(None));
+     #[cfg(feature = "plus")]
+     let lan_cmd_busy = Arc::new(AtomicBool::new(false));
+     #[cfg(feature = "plus")]
+     let (bg_lan_target, bg_remote_status) = (
+         Arc::clone(&shared_lan_target),
+         Arc::clone(&shared_remote_status),
+     );
      let (bg_status, bg_ports, bg_tele, bg_api, bg_rpc, bg_ctx) = (
          Arc::clone(&shared_status),
          Arc::clone(&shared_comp_ports),
@@ -196,6 +235,8 @@ impl ControlCenterApp {
      thread::spawn(move || {
          let mut seq: u64 = 0;
          let mut last_probed_rpc: Option<String> = init_rpc_ep_for_bg;
+         #[cfg(feature = "plus")]
+         let mut lan_misses: u8 = 0;
          loop {
              thread::sleep(Duration::from_millis(2500));
              seq = seq.wrapping_add(1);
@@ -240,6 +281,56 @@ impl ControlCenterApp {
                  }
                  *guard = snap;
              }
+
+             #[cfg(feature = "plus")]
+             {
+                 let target = bg_lan_target.lock().ok().and_then(|g| g.clone());
+                 if let Some(t) = target {
+                     match crate::runtime::fetch_secondary_status(&t.host, t.control_port, &t.token, 550) {
+                         Ok(st) => {
+                             lan_misses = 0;
+                             let is_rpc = st.mode == crate::config::SecondaryMode::Rpc;
+                             if let Ok(mut rg) = bg_remote_status.lock() {
+                                 *rg = Some(st);
+                             }
+                             if let Ok(mut tg) = bg_tele.lock()
+                                 && tg.rpc_endpoint.is_some()
+                             {
+                                 tg.rpc_online = Some(is_rpc);
+                             }
+                             if t.want_rpc_lock {
+                                 let _ = crate::runtime::post_secondary_rpc_lock(
+                                     &t.host,
+                                     t.control_port,
+                                     &t.token,
+                                     true,
+                                     10,
+                                     450,
+                                 );
+                             }
+                         }
+                         Err(_) => {
+                             lan_misses = lan_misses.saturating_add(1);
+                             if lan_misses >= 2 {
+                                 if let Ok(mut rg) = bg_remote_status.lock() {
+                                     *rg = None;
+                                 }
+                                 if let Ok(mut tg) = bg_tele.lock()
+                                     && tg.rpc_endpoint.is_some()
+                                 {
+                                     tg.rpc_online = Some(false);
+                                 }
+                             }
+                         }
+                     }
+                 } else {
+                     lan_misses = 0;
+                     if let Ok(mut rg) = bg_remote_status.lock() {
+                         *rg = None;
+                     }
+                 }
+             }
+
              bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
          }
      });
@@ -294,6 +385,24 @@ impl ControlCenterApp {
          status_msg: ready_msg,
          tray,
          allow_close: false,
+         #[cfg(feature = "plus")]
+         shared_lan_target,
+         #[cfg(feature = "plus")]
+         shared_remote_status,
+         #[cfg(feature = "plus")]
+         lan_cmd_busy,
+         #[cfg(feature = "plus")]
+         lan_reload_pending: false,
+         #[cfg(feature = "plus")]
+         last_synced_lan_target: None,
+         #[cfg(feature = "plus")]
+         lan_session_saw_remote_rpc: false,
+         #[cfg(feature = "plus")]
+         secondary_state: Arc::new(Mutex::new(crate::runtime::SecondaryControlState::default())),
+         #[cfg(feature = "plus")]
+         secondary_server: None,
+         #[cfg(feature = "plus")]
+         secondary_server_sig: None,
      }
  }
 
@@ -381,6 +490,7 @@ impl ControlCenterApp {
         msg: &str,
     ) {
         stop_tracked_backend();
+        runtime::stop_tracked_rpc_server();
         runtime::stop_tracked_frontend();
         runtime::stop_tracked_mcpo();
         if cfg!(feature = "plus") {
@@ -408,6 +518,10 @@ impl ControlCenterApp {
             ctx.request_repaint_of(owu_vp_id());
         }
         self.loaded_label = None;
+        #[cfg(feature = "plus")]
+        {
+            self.lan_session_saw_remote_rpc = false;
+        }
         self.clear_active_rpc_session();
         if let Ok(mut g) = self.shared_telemetry.lock() {
             g.running_models.clear();
@@ -590,8 +704,28 @@ impl ControlCenterApp {
             self.rpc_console_cursor = console.total_lines;
         }
 
+        #[cfg(feature = "plus")]
+        let lan_rpc_dropped = if self.cfg.secondary_node.role == crate::config::NodeRole::Primary {
+            let remote_in_rpc = self
+                .shared_remote_status
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|s| s.mode == crate::config::SecondaryMode::Rpc))
+                .unwrap_or(false);
+            if remote_in_rpc {
+                self.lan_session_saw_remote_rpc = true;
+                false
+            } else {
+                self.lan_session_saw_remote_rpc
+            }
+        } else {
+            false
+        };
+        #[cfg(not(feature = "plus"))]
+        let lan_rpc_dropped = false;
+
         let unexpected_exit = !procs.llama;
-        if !saw_rpc_error && !unexpected_exit {
+        if !saw_rpc_error && !unexpected_exit && !lan_rpc_dropped {
             return;
         }
 
@@ -851,6 +985,9 @@ impl eframe::App for ControlCenterApp {
         }
         self.handle_mid_session_rpc_monitor(ui.ctx(), &mut procs);
 
+        #[cfg(feature = "plus")]
+        self.sync_lan_orchestration(ui.ctx(), &mut procs);
+
         // SYSTEM TRAY ACTIONS & CLOSE-TO-TRAY INTERCEPT
         for action in self.tray.poll_actions() {
             match action {
@@ -871,6 +1008,18 @@ impl eframe::App for ControlCenterApp {
                         &mut procs,
                         "Stopped all services & closed consoles via tray.",
                     );
+                }
+                #[cfg(feature = "plus")]
+                TrayAction::SecondaryStandby => {
+                    self.send_primary_mode_cmd(ui.ctx(), "/mode/standby", None, "Standby");
+                }
+                #[cfg(feature = "plus")]
+                TrayAction::SecondaryPeer => {
+                    self.send_primary_mode_cmd(ui.ctx(), "/mode/peer", None, "Peer");
+                }
+                #[cfg(feature = "plus")]
+                TrayAction::SecondaryRpc => {
+                    self.send_primary_mode_cmd(ui.ctx(), "/mode/rpc", None, "RPC");
                 }
                 TrayAction::Quit => {
                     self.allow_close = true;
@@ -1872,4 +2021,449 @@ pub fn run_app(patch: AppPatch) -> eframe::Result<()> {
             Ok(Box::new(ControlCenterApp::new(cc.egui_ctx.clone(), patch)))
         }),
     )
+}
+
+#[cfg(feature = "plus")]
+impl ControlCenterApp {
+    pub(super) fn current_remote_status(&self) -> Option<crate::runtime::NodeStatusPayload> {
+        self.shared_remote_status.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(super) fn is_secondary_rpc_locked(&self) -> bool {
+        self.secondary_state
+            .lock()
+            .map(|st| st.lock.is_locked_now(std::time::Instant::now()))
+            .unwrap_or(false)
+    }
+
+    pub(super) fn force_unlock_secondary_rpc(&mut self) {
+        if let Ok(mut st) = self.secondary_state.lock() {
+            st.lock.force_unlock();
+            st.status.rpc_locked = false;
+        }
+        self.status_msg = "Force-unlocked Secondary RPC lease.".to_string();
+    }
+
+    pub(super) fn trigger_primary_status_refresh(&mut self, ctx: &egui::Context) {
+        let host = self.cfg.secondary_node.host.trim().to_string();
+        let port = self.cfg.secondary_node.control_port;
+        let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
+        if host.is_empty() || port == 0 || token.is_empty() {
+            self.status_msg = "Configure Secondary Host, Control Port, and Auth Token in Edit Mode -> SETUP.".to_string();
+            return;
+        }
+        if self.lan_cmd_busy.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let busy = Arc::clone(&self.lan_cmd_busy);
+        let remote = Arc::clone(&self.shared_remote_status);
+        let note = Arc::clone(&self.shared_probe_note);
+        let tele = Arc::clone(&self.shared_telemetry);
+        let bg_ctx = ctx.clone();
+        thread::spawn(move || {
+            let msg = match crate::runtime::fetch_secondary_status(&host, port, &token, 600) {
+                Ok(st) => {
+                    let mode_lbl = st.mode.label();
+                    let is_rpc = st.mode == crate::config::SecondaryMode::Rpc;
+                    if let Ok(mut g) = remote.lock() {
+                        *g = Some(st);
+                    }
+                    if let Ok(mut tg) = tele.lock()
+                        && tg.rpc_endpoint.is_some()
+                    {
+                        tg.rpc_online = Some(is_rpc);
+                    }
+                    format!("Secondary online ({host}:{port}) — Mode: {mode_lbl}")
+                }
+                Err(e) => {
+                    if let Ok(mut g) = remote.lock() {
+                        *g = None;
+                    }
+                    format!("Secondary offline ({host}:{port}): {e}")
+                }
+            };
+            if let Ok(mut n) = note.lock() {
+                *n = Some(msg);
+            }
+            busy.store(false, std::sync::atomic::Ordering::Relaxed);
+            bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+        });
+    }
+
+    pub(super) fn send_primary_mode_cmd(
+        &mut self,
+        ctx: &egui::Context,
+        path: &'static str,
+        body_json: Option<String>,
+        mode_label: &'static str,
+    ) {
+        let host = self.cfg.secondary_node.host.trim().to_string();
+        let port = self.cfg.secondary_node.control_port;
+        let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
+        if host.is_empty() || port == 0 || token.is_empty() {
+            self.status_msg = "Secondary LAN control is not configured (Host/Port/Token).".to_string();
+            return;
+        }
+        if self.lan_cmd_busy.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let primary_busy = self.current_procs().llama;
+        if primary_busy && path.starts_with("/mode/") {
+            self.lan_reload_pending = true;
+        }
+        let busy = Arc::clone(&self.lan_cmd_busy);
+        let remote = Arc::clone(&self.shared_remote_status);
+        let note = Arc::clone(&self.shared_probe_note);
+        let tele = Arc::clone(&self.shared_telemetry);
+        let bg_ctx = ctx.clone();
+
+        thread::spawn(move || {
+            let msg = match crate::runtime::post_secondary_mode(
+                &host,
+                port,
+                &token,
+                path,
+                body_json.as_deref(),
+                1200,
+            ) {
+                Ok((200, _)) => {
+                    thread::sleep(Duration::from_millis(250));
+                    if let Ok(st) = crate::runtime::fetch_secondary_status(&host, port, &token, 600) {
+                        let is_rpc = st.mode == crate::config::SecondaryMode::Rpc;
+                        if let Ok(mut g) = remote.lock() {
+                            *g = Some(st);
+                        }
+                        if let Ok(mut tg) = tele.lock()
+                            && tg.rpc_endpoint.is_some()
+                        {
+                            tg.rpc_online = Some(is_rpc);
+                        }
+                    }
+                    if primary_busy && path.starts_with("/mode/") {
+                        format!("Secondary -> {mode_label} requested. Active local chat kept running (click Reload Now to apply).")
+                    } else {
+                        format!("Secondary switched to {mode_label}.")
+                    }
+                }
+                Ok((423, _)) => "Blocked (423 Locked): Unload the active RPC model before switching Secondary mode.".to_string(),
+                Ok((code, body)) => format!("Secondary returned HTTP {code}: {}", body.trim()),
+                Err(e) => format!("Failed to reach Secondary ({host}:{port}): {e}"),
+            };
+            if let Ok(mut n) = note.lock() {
+                *n = Some(msg);
+            }
+            busy.store(false, std::sync::atomic::Ordering::Relaxed);
+            bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+        });
+    }
+
+    pub(super) fn trigger_primary_peer_model_load(&mut self, ctx: &egui::Context, alias: &str) {
+        let trimmed = alias.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let host = self.cfg.secondary_node.host.trim().to_string();
+        let port = self.cfg.secondary_node.control_port;
+        let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
+        if host.is_empty() || port == 0 || token.is_empty() {
+            return;
+        }
+        if self.lan_cmd_busy.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let busy = Arc::clone(&self.lan_cmd_busy);
+        let note = Arc::clone(&self.shared_probe_note);
+        let bg_ctx = ctx.clone();
+        thread::spawn(move || {
+            let msg = match crate::runtime::post_secondary_peer_load(&host, port, &token, &trimmed, 1200) {
+                Ok((200, _)) => format!("Requested Secondary Peer to load '{trimmed}'."),
+                Ok((code, body)) => format!("Peer load HTTP {code}: {}", body.trim()),
+                Err(e) => format!("Peer load error: {e}"),
+            };
+            if let Ok(mut n) = note.lock() {
+                *n = Some(msg);
+            }
+            busy.store(false, std::sync::atomic::Ordering::Relaxed);
+            bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+        });
+    }
+
+    pub(super) fn reload_primary_after_secondary_change(&mut self, ctx: &egui::Context, procs: &mut ProcStatus) {
+        self.lan_reload_pending = false;
+        let rpc_online_override = self
+            .current_remote_status()
+            .map(|st| st.mode == crate::config::SecondaryMode::Rpc);
+        if let Some(info) = active_backend_info()
+            && !info.routing_set_id.is_empty()
+            && let Some(set) = self
+                .cfg
+                .routing_sets
+                .iter()
+                .find(|s| s.id == info.routing_set_id)
+                .cloned()
+        {
+            let init_pid = self.active_session_initial_pid(&set.id).map(str::to_string);
+            match launch_routing_set_detailed(
+                &self.cfg,
+                &set,
+                init_pid.as_deref(),
+                rpc_online_override,
+                Arc::clone(&self.llama_console),
+                Arc::clone(&self.error_logs),
+                console_notifier(ctx.clone(), llama_vp_id()),
+            ) {
+                Ok(out) => {
+                    procs.llama = true;
+                    self.set_procs(*procs);
+                    self.loaded_label = Some(format!("Routing Set: {} [{}]", set.name, set.mode));
+                    self.record_set_rpc_session(&set, out.rpc_endpoint.as_deref());
+                    self.status_msg = format!("Reloaded '{}' with updated Secondary node state.", set.name);
+                }
+                Err(e) => self.push_error(format!("Reload failed: {e}")),
+            }
+        } else {
+            let _ = sync_live_llama_swap_yaml_with_overrides(&self.cfg, &self.session_initial_pid);
+            self.status_msg = "Synced llama-swap.yaml with updated Secondary node state.".to_string();
+        }
+    }
+
+    fn sync_lan_orchestration(&mut self, ctx: &egui::Context, procs: &mut ProcStatus) {
+        let role = self.cfg.secondary_node.role;
+
+        // 1. Primary role: sync target, fire instant lock/unlock on edge transitions, update Tray menu
+        if role == crate::config::NodeRole::Primary {
+            let host = self.cfg.secondary_node.host.trim().to_string();
+            let port = self.cfg.secondary_node.control_port;
+            let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
+            let want_lock = self.has_active_rpc_session();
+            let desired = if !host.is_empty() && port > 0 && !token.is_empty() {
+                Some(PrimaryLanTarget {
+                    host: host.clone(),
+                    control_port: port,
+                    token: token.clone(),
+                    want_rpc_lock: want_lock,
+                })
+            } else {
+                None
+            };
+
+            let prev_lock = self
+                .last_synced_lan_target
+                .as_ref()
+                .map(|t| t.want_rpc_lock)
+                .unwrap_or(false);
+            if desired != self.last_synced_lan_target {
+                if let Ok(mut g) = self.shared_lan_target.lock() {
+                    *g = desired.clone();
+                }
+                if let Some(ref d) = desired
+                    && d.want_rpc_lock != prev_lock
+                {
+                    let (h, p, tok, lk) = (d.host.clone(), d.control_port, d.token.clone(), d.want_rpc_lock);
+                    thread::spawn(move || {
+                        let _ = crate::runtime::post_secondary_rpc_lock(&h, p, &tok, lk, 10, 500);
+                    });
+                }
+                self.last_synced_lan_target = desired;
+            }
+
+            let remote = self.current_remote_status();
+            let tray_show = remote.is_some();
+            let tray_locked = want_lock || remote.as_ref().map(|r| r.rpc_locked).unwrap_or(false);
+            self.tray
+                .set_secondary_state(tray_show, tray_locked, &self.cfg.secondary_node.label);
+        } else {
+            if self.last_synced_lan_target.is_some() {
+                if let Ok(mut g) = self.shared_lan_target.lock() {
+                    *g = None;
+                }
+                self.last_synced_lan_target = None;
+            }
+            self.tray.set_secondary_state(false, false, "");
+        }
+
+        // 2. Secondary role: maintain HTTP control listener, publish live status & execute remote actions
+        if role == crate::config::NodeRole::Secondary {
+            let bind_ip = if self.cfg.secondary_node.bind_ip.trim().is_empty() {
+                "0.0.0.0".to_string()
+            } else {
+                self.cfg.secondary_node.bind_ip.trim().to_string()
+            };
+            let port = self.cfg.secondary_node.control_port;
+            let want_sig = (bind_ip.clone(), port);
+            if self.secondary_server_sig.as_ref() != Some(&want_sig) {
+                self.secondary_server = None;
+                if port > 0 {
+                    match crate::runtime::SecondaryControlServer::start(
+                        &bind_ip,
+                        port,
+                        Arc::clone(&self.secondary_state),
+                    ) {
+                        Ok(srv) => {
+                            self.secondary_server = Some(srv);
+                            self.secondary_server_sig = Some(want_sig);
+                            self.status_msg = format!("Secondary control server listening on {bind_ip}:{port}");
+                        }
+                        Err(e) => {
+                            self.secondary_server_sig = Some(want_sig);
+                            self.push_error(e);
+                        }
+                    }
+                }
+            }
+
+            // Refresh Secondary status snapshot & drain pending actions
+            let tele = self.current_telemetry();
+            let active_mode = if procs.rpc_server {
+                crate::config::SecondaryMode::Rpc
+            } else if procs.llama {
+                crate::config::SecondaryMode::Peer
+            } else {
+                crate::config::SecondaryMode::Standby
+            };
+            let available_aliases: Vec<String> = self
+                .cfg
+                .routing_sets
+                .get(self.cfg.selected_set_idx)
+                .or_else(|| self.cfg.routing_sets.first())
+                .map(|set| {
+                    set.profile_ids
+                        .iter()
+                        .filter_map(|pid| self.cfg.find_profile(pid))
+                        .map(|p| {
+                            let al = p.single.alias.trim();
+                            if !al.is_empty() {
+                                al.to_string()
+                            } else {
+                                p.swap_model_id()
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let loaded_alias = tele
+                .running_models
+                .first()
+                .map(|m| m.model.clone())
+                .unwrap_or_default();
+
+            let mut actions: Vec<crate::runtime::NodeControlAction> = Vec::new();
+            if let Ok(mut st) = self.secondary_state.lock() {
+                st.auth_token = self.cfg.secondary_node.node_auth_token.trim().to_string();
+                st.allowed_primary_ip = self.cfg.secondary_node.allowed_primary_ip.trim().to_string();
+                st.status.mode = active_mode;
+                st.status.peer_port = self.cfg.secondary_node.peer_port;
+                st.status.rpc_port = self.cfg.secondary_node.rpc_port;
+                st.status.available_aliases = available_aliases;
+                st.status.loaded_model_alias = loaded_alias;
+                if let Some(ref gpu) = tele.gpu_vram {
+                    st.status.vram_used_mib = gpu.pooled_used_mib();
+                    st.status.vram_total_mib = gpu.pooled_total_mib();
+                    st.status.shared_used_mib = gpu.shared_used_mib;
+                    st.status.shared_total_mib = gpu.shared_total_mib;
+                    st.status.gpu_name = gpu.name.clone();
+                }
+                while let Some(a) = st.pending_actions.pop_front() {
+                    actions.push(a);
+                }
+            }
+
+            for action in actions {
+                match action {
+                    crate::runtime::NodeControlAction::SetStandby => {
+                        crate::runtime::stop_secondary_worker();
+                        procs.llama = false;
+                        procs.rpc_server = false;
+                        self.loaded_label = None;
+                        self.set_procs(*procs);
+                        self.status_msg = "Secondary switched to Standby (0 MB inference VRAM).".to_string();
+                    }
+                    crate::runtime::NodeControlAction::SetRpc => {
+                        match crate::runtime::launch_rpc_server(&self.cfg) {
+                            Ok(pid) => {
+                                procs.llama = false;
+                                procs.rpc_server = true;
+                                self.loaded_label = Some(format!(
+                                    "RPC Worker (:{} PID {pid})",
+                                    self.cfg.secondary_node.rpc_port
+                                ));
+                                self.set_procs(*procs);
+                                self.status_msg = format!(
+                                    "Secondary entered RPC mode on port {} (PID {pid}).",
+                                    self.cfg.secondary_node.rpc_port
+                                );
+                            }
+                            Err(e) => self.push_error(e),
+                        }
+                    }
+                    crate::runtime::NodeControlAction::SetPeer { model } => {
+                        crate::runtime::stop_tracked_rpc_server();
+                        procs.rpc_server = false;
+                        if let Some(set) = self
+                            .cfg
+                            .routing_sets
+                            .get(self.cfg.selected_set_idx)
+                            .or_else(|| self.cfg.routing_sets.first())
+                            .cloned()
+                        {
+                            let mut peer_cfg = self.cfg.clone();
+                            peer_cfg.server_host = bind_ip.clone();
+                            peer_cfg.server_port = self.cfg.secondary_node.peer_port;
+                            let target_pid = model.as_deref().and_then(|wanted| {
+                                set.profile_ids.iter().find(|pid| {
+                                    self.cfg.find_profile(pid).is_some_and(|p| {
+                                        p.single.alias.trim().eq_ignore_ascii_case(wanted)
+                                            || p.swap_model_id().eq_ignore_ascii_case(wanted)
+                                    })
+                                })
+                            });
+                            match launch_routing_set_detailed(
+                                &peer_cfg,
+                                &set,
+                                target_pid.map(String::as_str),
+                                Some(false),
+                                Arc::clone(&self.llama_console),
+                                Arc::clone(&self.error_logs),
+                                console_notifier(ctx.clone(), llama_vp_id()),
+                            ) {
+                                Ok(_) => {
+                                    procs.llama = true;
+                                    self.loaded_label = Some(format!(
+                                        "Peer: {} (:{})",
+                                        set.name, self.cfg.secondary_node.peer_port
+                                    ));
+                                    self.set_procs(*procs);
+                                    self.status_msg = format!(
+                                        "Secondary entered Peer mode on :{} ({}).",
+                                        self.cfg.secondary_node.peer_port, set.name
+                                    );
+                                }
+                                Err(e) => self.push_error(format!("Secondary Peer launch failed: {e}")),
+                            }
+                        } else {
+                            self.push_error("Secondary Peer mode requires at least one Routing Set.".to_string());
+                        }
+                    }
+                    crate::runtime::NodeControlAction::PeerLoad { model } => {
+                        let peer_port = self.cfg.secondary_node.peer_port;
+                        let note = Arc::clone(&self.shared_probe_note);
+                        let bg_ctx = ctx.clone();
+                        thread::spawn(move || {
+                            let msg = match crate::runtime::trigger_peer_upstream_load(peer_port, &model) {
+                                Ok(code) => format!("Secondary Peer triggered load of '{model}' (HTTP {code})."),
+                                Err(e) => format!("Secondary Peer load failed for '{model}': {e}"),
+                            };
+                            if let Ok(mut n) = note.lock() {
+                                *n = Some(msg);
+                            }
+                            bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                        });
+                    }
+                }
+            }
+        } else if self.secondary_server.is_some() {
+            self.secondary_server = None;
+            self.secondary_server_sig = None;
+        }
+    }
 }
