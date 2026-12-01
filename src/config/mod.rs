@@ -1,10 +1,12 @@
 pub mod cli;
+pub mod engine_schema;
 pub mod gguf;
 pub mod help;
 pub mod routing;
 pub mod schema;
 
 pub use cli::*;
+pub use engine_schema::*;
 pub use gguf::*;
 pub use help::*;
 pub use schema::*;
@@ -1003,5 +1005,83 @@ rpc_fallback = "Auto"
         cfg.sync_saved_engines_from_families();
         assert_eq!(cfg.saved_engines.len(), 3);
         assert_eq!(cfg.saved_engines[2].label, "PolyStrata (v0.2.20-poly.6)");
+    }
+
+
+    #[test]
+    fn engine_schema_registry_covers_all_seven_engines_and_rpc_gating() {
+        assert_eq!(ALL_ENGINE_SCHEMAS.len(), 7);
+        assert!(get_engine_schema("llama_cpp").supports_rpc);
+        assert!(get_engine_schema("llama_cpp").uses_llama_cpp_inspector);
+
+        for sid in ["polystrata", "rustingstrata", "strata", "basalt", "maya", "generic_custom"] {
+            let s = get_engine_schema(sid);
+            assert_eq!(s.schema_id, sid);
+            assert!(!s.supports_rpc, "{sid} must not enable LAN RPC");
+            assert!(!s.uses_llama_cpp_inspector);
+        }
+
+        let basalt = get_engine_schema("basalt");
+        assert_eq!(basalt.model_format, EngineModelFormat::Basalt);
+        assert!(basalt.positional_model);
+        assert_eq!(basalt.serve_subcommand, Some("serve"));
+
+        let poly = get_engine_schema("polystrata");
+        assert_eq!(poly.fixed_leading_args, &["--engine", "strata-poly"]);
+        assert_eq!(poly.mtp_flag, Some("--draft-model"));
+        assert_eq!(poly.port_style, EnginePortStyle::PortOnly);
+    }
+
+    #[test]
+    fn polystrata_small_card_preset_and_probed_flag_gating() {
+        let poly = get_engine_schema("polystrata");
+        let mut opts = std::collections::BTreeMap::new();
+
+        assert!(poly.apply_preset("small_card", &mut opts));
+        assert_eq!(opts.get("kv").map(String::as_str), Some("fp8"));
+        assert_eq!(opts.get("attn_requant").map(String::as_str), Some("q5_0"));
+        assert_eq!(opts.get("loop_bf16").map(String::as_str), Some("true"));
+        assert_eq!(opts.get("tail_skip").map(String::as_str), Some("4"));
+        assert_eq!(opts.get("vram_pool").map(String::as_str), Some("true"));
+        assert_eq!(opts.get("vram_reserve_mib").map(String::as_str), Some("768"));
+
+        // Without probed flags, all options are visible and none reported unused
+        assert!(poly.unused_options_for_version(&opts, &[]).is_empty());
+
+        // Simulate older PolyStrata build missing --attn-requant and --tail-skip
+        let older_probe: Vec<String> = vec![
+            "--kv".to_string(),
+            "--loop-bf16".to_string(),
+            "--vram-pool".to_string(),
+            "--vram-reserve-mib".to_string(),
+        ];
+        let unused = poly.unused_options_for_version(&opts, &older_probe);
+        let unused_keys: Vec<&str> = unused.iter().map(|o| o.key).collect();
+        assert_eq!(unused_keys.len(), 2);
+        assert!(unused_keys.contains(&"attn_requant"));
+        assert!(unused_keys.contains(&"tail_skip"));
+
+        // Reset preset clears all overrides cleanly
+        assert!(poly.apply_preset("reset_defaults", &mut opts));
+        assert!(opts.is_empty());
+    }
+
+    #[test]
+    fn engine_schema_flag_lookup_matches_primary_and_aliases() {
+        let poly = get_engine_schema("polystrata");
+        assert_eq!(poly.find_option_by_flag("--attn-requant").map(|o| o.key), Some("attn_requant"));
+        assert_eq!(poly.find_option_by_flag("--expert-swaps").map(|o| o.key), Some("expert_swaps"));
+        assert_eq!(poly.find_option_by_flag("--tail-skip").map(|o| o.key), Some("tail_skip"));
+
+        let rs = get_engine_schema("rustingstrata");
+        assert_eq!(rs.find_option_by_flag("-t").map(|o| o.key), Some("threads"));
+        assert_eq!(rs.find_option_by_flag("--threads").map(|o| o.key), Some("threads"));
+        assert_eq!(rs.find_option_by_flag("--vram-margin").map(|o| o.key), Some("vram_margin"));
+
+        let basalt = get_engine_schema("basalt");
+        assert_eq!(basalt.find_option_by_flag("--resident-experts").map(|o| o.key), Some("resident_experts"));
+
+        let maya = get_engine_schema("maya");
+        assert_eq!(maya.find_option_by_flag("--expert-cache").map(|o| o.key), Some("expert_cache"));
     }
 }
