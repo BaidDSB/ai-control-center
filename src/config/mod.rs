@@ -1218,4 +1218,95 @@ rpc_fallback = "Auto"
         assert!(m_args.windows(2).any(|w| w == ["--host", "127.0.0.1"]));
         assert!(m_args.windows(2).any(|w| w == ["--port", "8090"]));
     }
+
+
+    #[test]
+    fn scan_models_for_extensions_filters_basalt_json_and_gguf() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ai_cc_v15_scan_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("a.gguf"), b"x").unwrap();
+        std::fs::write(tmp.join("b.basalt"), b"x").unwrap();
+        std::fs::write(tmp.join("ik2-mini-8gb.json"), b"{}").unwrap();
+        std::fs::write(tmp.join("readme.txt"), b"x").unwrap();
+
+        let root_s = tmp.to_string_lossy().to_string();
+        assert_eq!(scan_models_for_extensions(&root_s, &["basalt"]), vec!["b.basalt"]);
+        assert_eq!(
+            scan_models_for_extensions(&root_s, &["gguf", "json"]),
+            vec!["a.gguf", "ik2-mini-8gb.json"]
+        );
+        assert_eq!(scan_gguf_models(&root_s), vec!["a.gguf"]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn schema_code_text_and_cli_diff_detect_polystrata_knob_changes() {
+        let mut saved_cfg = StackConfig::default();
+        saved_cfg.models_dir = "/models".to_string();
+        saved_cfg.engine_families.push(EngineFamily {
+            id: "polystrata".to_string(),
+            name: "PolyStrata".to_string(),
+            schema_id: "polystrata".to_string(),
+            color_rgb: Some([168, 85, 247]),
+            default_env: std::collections::BTreeMap::from([(
+                "STRATA_KV_GROW".to_string(),
+                "1".to_string(),
+            )]),
+            versions: vec![EngineVersion {
+                id: "poly-v1".to_string(),
+                version_label: "v0.2.20-poly.6".to_string(),
+                dir_path: "/engines/poly".to_string(),
+                exe_name: "strata".to_string(),
+                ..EngineVersion::default()
+            }],
+        });
+
+        let mut base_prof = ModelProfile::default();
+        base_prof.engine_family_id = "polystrata".to_string();
+        base_prof.engine_version_id = "poly-v1".to_string();
+        base_prof.engine_kind = "custom".to_string();
+        base_prof.engine_exe_override = "strata".to_string();
+        base_prof.single.model_rel_path = "Inkling-2-Mini.gguf".to_string();
+        base_prof
+            .single
+            .engine_opts
+            .insert("attn_requant".to_string(), "q5_0".to_string());
+
+        let mut edited_prof = base_prof.clone();
+        edited_prof
+            .single
+            .engine_opts
+            .insert("attn_requant".to_string(), "q5_k".to_string());
+        edited_prof
+            .single
+            .engine_opts
+            .insert("tail_skip".to_string(), "4".to_string());
+
+        let code = saved_cfg.code_text_for_profile(&edited_prof, None);
+        assert!(code.contains("$env:STRATA_KV_GROW = \"1\""));
+        assert!(code.contains("--attn-requant q5_k"));
+        assert!(code.contains("--tail-skip 4"));
+
+        let diff = saved_cfg.compute_cli_diff_for_profile(
+            &edited_prof,
+            &saved_cfg,
+            &base_prof,
+            None,
+            None,
+        );
+        assert!(diff.change_count >= 2);
+        assert!(diff
+            .tokens
+            .iter()
+            .any(|(t, k)| t == "--attn-requant q5_k" && *k == DiffKind::Modified));
+        assert!(diff
+            .tokens
+            .iter()
+            .any(|(t, k)| t == "--tail-skip 4" && *k == DiffKind::Added));
+    }
 }

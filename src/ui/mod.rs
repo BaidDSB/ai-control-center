@@ -15,7 +15,7 @@ use crate::{platform, runtime, AppPatch};
 use console::{console_notifier, llama_vp_id, owu_vp_id, render_console_viewport};
 use drawer::{render_right_drawer, CodePreviewScope, RightDrawerTab};
 use eframe::egui;
-use inspector::{render_advanced_inspector, render_spec_inspector};
+use inspector::{render_advanced_inspector, render_schema_spec_inspector, render_spec_inspector};
 
 use runtime::{
     active_backend_info, init_running_state, launch_routing_set_detailed,
@@ -1171,6 +1171,7 @@ impl eframe::App for ControlCenterApp {
                 // RIGHT WORKSPACE: FULL-HEIGHT PROFILE INSPECTOR
                 let right_width = (ui.available_width() - 2.0).max(300.0);
                 let saved_engines_snap = self.cfg.saved_engines.clone();
+                let engine_families_snap = self.cfg.engine_families.clone();
                 let global_llama_dir = self.cfg.llama_dir.clone();
                 let saved_engines_for_colors = self.cfg.saved_engines.clone();
 
@@ -1521,57 +1522,113 @@ impl eframe::App for ControlCenterApp {
                                                                 .on_hover_text("Optional llama-swap checkEndpoint (leave blank for /health, or set 'none' / '/v1/models').");
                                                         });
                                                         ui.horizontal_wrapped(|ui| {
-                                                            egui::ComboBox::from_id_salt("bind_saved_engine")
-                                                                .selected_text("Bind Saved Engine...")
-                                                                .width(175.0)
+                                                            let bound_fam = engine_families_snap
+                                                                .iter()
+                                                                .find(|f| f.id == prof.engine_family_id);
+                                                            let fam_sel_txt = bound_fam
+                                                                .map(|f| f.name.as_str())
+                                                                .unwrap_or("Global Default");
+                                                            ui.label("Engine Family:");
+                                                            egui::ComboBox::from_id_salt("bind_engine_family")
+                                                                .selected_text(fam_sel_txt)
+                                                                .width(155.0)
                                                                 .show_ui(ui, |ui| {
                                                                     if ui
                                                                         .selectable_label(
-                                                                            prof.engine_dir_override.is_empty() && prof.engine_label.is_empty(),
+                                                                            prof.engine_family_id.is_empty()
+                                                                                && prof.engine_dir_override.is_empty(),
                                                                             "Use Global Default",
                                                                         )
                                                                         .clicked()
                                                                     {
+                                                                        prof.engine_family_id.clear();
+                                                                        prof.engine_version_id.clear();
                                                                         prof.engine_label.clear();
                                                                         prof.engine_kind.clear();
                                                                         prof.engine_dir_override.clear();
                                                                         prof.engine_exe_override.clear();
                                                                         trigger_save_msg = Some("Reset sub-profile to Global Default engine.".to_string());
                                                                     }
-                                                                    for eng in &saved_engines_snap {
-                                                                        let lbl = format!("{} ({})", eng.label, eng.exe_name);
-                                                                        if ui.selectable_label(false, lbl).clicked() {
-                                                                            prof.engine_label = eng.label.clone();
-                                                                            prof.engine_kind = eng.engine_kind.clone();
-                                                                            prof.engine_dir_override = eng.dir_path.clone();
-                                                                            prof.engine_exe_override = eng.exe_name.clone();
-                                                                            if eng.engine_kind == "custom"
-                                                                                && prof.single.extra_args.trim().is_empty()
-                                                                                && !eng.default_args.trim().is_empty()
-                                                                            {
-                                                                                prof.single.extra_args = eng.default_args.clone();
+                                                                    for fam in &engine_families_snap {
+                                                                        let is_sel = prof.engine_family_id == fam.id;
+                                                                        let row_lbl = format!("{} [{}]", fam.name, fam.schema_id);
+                                                                        if ui.selectable_label(is_sel, row_lbl).clicked() {
+                                                                            prof.engine_family_id = fam.id.clone();
+                                                                            let is_llama = crate::config::schema_is_llama_cpp(&fam.schema_id);
+                                                                            prof.engine_kind = if is_llama {
+                                                                                "llama_cpp".to_string()
+                                                                            } else {
+                                                                                "custom".to_string()
+                                                                            };
+                                                                            let new_schema = crate::config::get_engine_schema(&fam.schema_id);
+                                                                            if !new_schema.supports_rpc {
+                                                                                prof.single.use_rpc = false;
                                                                             }
-                                                                            trigger_save_msg = Some(format!("Bound sub-profile to engine '{}'.", eng.label));
+                                                                            if let Some(ver) = fam.versions.first() {
+                                                                                prof.engine_version_id = ver.id.clone();
+                                                                                prof.engine_label = fam.preset_label_for(ver);
+                                                                                prof.engine_dir_override = ver.dir_path.clone();
+                                                                                prof.engine_exe_override = ver.exe_name.clone();
+                                                                                if fam.schema_id == "generic_custom"
+                                                                                    && prof.single.extra_args.trim().is_empty()
+                                                                                    && !ver.default_args.trim().is_empty()
+                                                                                {
+                                                                                    prof.single.extra_args = ver.default_args.clone();
+                                                                                }
+                                                                            } else {
+                                                                                prof.engine_version_id.clear();
+                                                                                prof.engine_label = fam.name.clone();
+                                                                            }
+                                                                            if !is_llama && fam.schema_id != "generic_custom" {
+                                                                                prof.manual_flags.clear();
+                                                                            }
+                                                                            trigger_save_msg = Some(format!(
+                                                                                "Bound sub-profile to engine family '{}'.",
+                                                                                fam.name
+                                                                            ));
                                                                         }
                                                                     }
                                                                 });
 
-                                                            ui.label("Engine Label:");
-                                                            pasteable_singleline(ui, &mut prof.engine_label, 130.0, "Global Default");
+                                                            if let Some(fam) = engine_families_snap
+                                                                .iter()
+                                                                .find(|f| f.id == prof.engine_family_id)
+                                                            {
+                                                                let cur_ver_lbl = fam
+                                                                    .versions
+                                                                    .iter()
+                                                                    .find(|v| v.id == prof.engine_version_id)
+                                                                    .map(|v| v.version_label.as_str())
+                                                                    .unwrap_or("Select Version...");
+                                                                ui.label("Version:");
+                                                                egui::ComboBox::from_id_salt("bind_engine_version")
+                                                                    .selected_text(cur_ver_lbl)
+                                                                    .width(140.0)
+                                                                    .show_ui(ui, |ui| {
+                                                                        for ver in &fam.versions {
+                                                                            let is_sel = prof.engine_version_id == ver.id;
+                                                                            let probe_tag = if ver.probed_flags.is_empty() {
+                                                                                String::new()
+                                                                            } else {
+                                                                                format!(" ({} flags)", ver.probed_flags.len())
+                                                                            };
+                                                                            let vlbl = format!("{}{probe_tag}", ver.version_label);
+                                                                            if ui.selectable_label(is_sel, vlbl).clicked() {
+                                                                                prof.engine_version_id = ver.id.clone();
+                                                                                prof.engine_label = fam.preset_label_for(ver);
+                                                                                prof.engine_dir_override = ver.dir_path.clone();
+                                                                                prof.engine_exe_override = ver.exe_name.clone();
+                                                                                trigger_save_msg = Some(format!(
+                                                                                    "Switched version to '{}'.",
+                                                                                    prof.engine_label
+                                                                                ));
+                                                                            }
+                                                                        }
+                                                                    });
+                                                            }
 
-                                                            let cur_mode = if prof.effective_engine_kind() == "custom" {
-                                                                "custom"
-                                                            } else {
-                                                                "llama_cpp"
-                                                            };
-                                                            ui.label("CLI Style:");
-                                                            egui::ComboBox::from_id_salt("prof_eng_kind")
-                                                                .selected_text(cur_mode)
-                                                                .width(88.0)
-                                                                .show_ui(ui, |ui| {
-                                                                    ui.selectable_value(&mut prof.engine_kind, "llama_cpp".to_string(), "llama_cpp");
-                                                                    ui.selectable_value(&mut prof.engine_kind, "custom".to_string(), "custom");
-                                                                });
+                                                            ui.label("Label:");
+                                                            pasteable_singleline(ui, &mut prof.engine_label, 120.0, "Global Default");
                                                         });
                                                         ui.horizontal_wrapped(|ui| {
                                                             ui.label("Exe:");
@@ -1664,6 +1721,11 @@ impl eframe::App for ControlCenterApp {
                                         }
 
                                         if let Some(prof) = grp.profiles.get_mut(p_idx) {
+                                            let (active_schema, active_probed) =
+                                                crate::config::resolve_schema_and_probe_from_families(
+                                                    &engine_families_snap,
+                                                    prof,
+                                                );
                                             let sec_rpc_ep = self
                                                 .cfg
                                                 .secondary_node
@@ -1707,7 +1769,10 @@ impl eframe::App for ControlCenterApp {
                                                             mmproj: &mmproj_dir,
                                                             mtp: &mtp_dir,
                                                         };
-                                                        prof.sync_simple_from_manual_flags_with_dirs(mdirs);
+                                                        prof.sync_simple_from_manual_flags_for_schema(
+                                                            active_schema,
+                                                            mdirs,
+                                                        );
                                                     }
                                                     prof.use_manual_flags = false;
                                                 }
@@ -1728,7 +1793,7 @@ impl eframe::App for ControlCenterApp {
                                                 });
                                                 if ui.add(a_btn).clicked() {
                                                     if !prof.use_manual_flags {
-                                                        if prof.effective_engine_kind() == "custom"
+                                                        if active_schema.schema_id == "generic_custom"
                                                             && prof.single.extra_args.trim().is_empty()
                                                             && prof.manual_flags.trim().is_empty()
                                                         {
@@ -1742,7 +1807,9 @@ impl eframe::App for ControlCenterApp {
                                                                 prof.single.extra_args = eng.default_args.clone();
                                                             }
                                                         }
-                                                        let eff_rpc = if prof.single.use_rpc {
+                                                        let eff_rpc = if active_schema.supports_rpc
+                                                            && prof.single.use_rpc
+                                                        {
                                                             sec_rpc_ep
                                                                 .as_deref()
                                                                 .or_else(|| prof.single.legacy_rpc_opt())
@@ -1754,9 +1821,14 @@ impl eframe::App for ControlCenterApp {
                                                             mmproj: &mmproj_dir,
                                                             mtp: &mtp_dir,
                                                         };
-                                                        prof.manual_flags =
-                                                            prof.generate_manual_template_with_dirs(mdirs, eff_rpc);
-                                                        if prof.effective_engine_kind() == "custom" {
+                                                        prof.manual_flags = prof
+                                                            .generate_manual_template_for_schema(
+                                                                active_schema,
+                                                                mdirs,
+                                                                eff_rpc,
+                                                                &active_probed,
+                                                            );
+                                                        if active_schema.schema_id == "generic_custom" {
                                                             prof.single.extra_args = prof.manual_flags.clone();
                                                         }
                                                     }
@@ -1777,6 +1849,8 @@ impl eframe::App for ControlCenterApp {
                                                 render_advanced_inspector(
                                                     ui,
                                                     prof,
+                                                    active_schema,
+                                                    &active_probed,
                                                     edit_mode,
                                                     self.show_plain_hints,
                                                     is_light,
@@ -1795,14 +1869,22 @@ impl eframe::App for ControlCenterApp {
                                                 } else {
                                                     pal.accent
                                                 };
+                                                let summary_line = if active_schema.uses_llama_cpp_inspector {
+                                                    format!("Active Flags: {}", prof.single.short_summary())
+                                                } else {
+                                                    let opt_n = prof.single.engine_opts.len();
+                                                    format!(
+                                                        "Active Engine: {} | ctx={} | {} tuning override(s)",
+                                                        active_schema.display_name,
+                                                        prof.single.ctx_size,
+                                                        opt_n
+                                                    )
+                                                };
                                                 ui.add(
                                                     egui::Label::new(
-                                                        egui::RichText::new(format!(
-                                                            "Active Flags: {}",
-                                                            prof.single.short_summary()
-                                                        ))
-                                                        .size(11.5)
-                                                        .color(sum_col),
+                                                        egui::RichText::new(summary_line)
+                                                            .size(11.5)
+                                                            .color(sum_col),
                                                     )
                                                     .selectable(false),
                                                 );
@@ -1811,44 +1893,67 @@ impl eframe::App for ControlCenterApp {
                                                 let prev_port = prof.port;
                                                 let prev_host = prof.host.clone();
 
-                                                let rpc_fallback = self.cfg.secondary_node.rpc_fallback;
-                                                let local_vram_mib = self
-                                                    .shared_telemetry
-                                                    .lock()
-                                                    .ok()
-                                                    .and_then(|t| t.gpu_vram.as_ref().map(|g| g.pooled_total_mib()))
-                                                    .filter(|&m| m > 0);
                                                 let mut port_copy = prof.port;
-                                                render_spec_inspector(
-                                                    ui,
-                                                    &mut prof.single,
-                                                    edit_mode,
-                                                    self.show_plain_hints,
-                                                    is_light,
-                                                    pal,
-                                                    &models_dir,
-                                                    &mmproj_dir,
-                                                    &mtp_dir,
-                                                    &mut self.scanned_models,
-                                                    &mut self.scanned_mmproj,
-                                                    &mut self.scanned_mtp,
-                                                    &mut self.gguf_cache,
-                                                    &mut port_copy,
-                                                    sec_rpc_ep.as_deref(),
-                                                    rpc_fallback,
-                                                    &local_twin_candidates,
-                                                    paired_rpc_partner_name.as_deref(),
-                                                    local_vram_mib,
-                                                    "cc_single_slot",
-                                                    &mut trigger_save_msg,
-                                                );
+                                                if active_schema.uses_llama_cpp_inspector {
+                                                    let rpc_fallback = self.cfg.secondary_node.rpc_fallback;
+                                                    let local_vram_mib = self
+                                                        .shared_telemetry
+                                                        .lock()
+                                                        .ok()
+                                                        .and_then(|t| t.gpu_vram.as_ref().map(|g| g.pooled_total_mib()))
+                                                        .filter(|&m| m > 0);
+                                                    render_spec_inspector(
+                                                        ui,
+                                                        &mut prof.single,
+                                                        edit_mode,
+                                                        self.show_plain_hints,
+                                                        is_light,
+                                                        pal,
+                                                        &models_dir,
+                                                        &mmproj_dir,
+                                                        &mtp_dir,
+                                                        &mut self.scanned_models,
+                                                        &mut self.scanned_mmproj,
+                                                        &mut self.scanned_mtp,
+                                                        &mut self.gguf_cache,
+                                                        &mut port_copy,
+                                                        sec_rpc_ep.as_deref(),
+                                                        rpc_fallback,
+                                                        &local_twin_candidates,
+                                                        paired_rpc_partner_name.as_deref(),
+                                                        local_vram_mib,
+                                                        "cc_single_slot",
+                                                        &mut trigger_save_msg,
+                                                    );
+                                                } else {
+                                                    render_schema_spec_inspector(
+                                                        ui,
+                                                        &mut prof.single,
+                                                        active_schema,
+                                                        &active_probed,
+                                                        edit_mode,
+                                                        self.show_plain_hints,
+                                                        is_light,
+                                                        pal,
+                                                        &models_dir,
+                                                        &mmproj_dir,
+                                                        &mtp_dir,
+                                                        &mut self.scanned_models,
+                                                        &self.scanned_mmproj,
+                                                        &self.scanned_mtp,
+                                                        &mut self.gguf_cache,
+                                                        &mut port_copy,
+                                                        "cc_schema_slot",
+                                                        &mut trigger_save_msg,
+                                                    );
+                                                }
                                                 prof.port = port_copy;
 
                                                 if prof.single != prev_single
                                                     || prof.port != prev_port
                                                     || prof.host != prev_host
                                                 {
-                                                    if prof.effective_engine_kind() == "custom"
+                                                    if active_schema.schema_id == "generic_custom"
                                                         && prof.single.extra_args.trim().is_empty()
                                                         && prof.manual_flags.trim().is_empty()
                                                     {
@@ -1862,7 +1967,9 @@ impl eframe::App for ControlCenterApp {
                                                             prof.single.extra_args = eng.default_args.clone();
                                                         }
                                                     }
-                                                    let eff_rpc = if prof.single.use_rpc {
+                                                    let eff_rpc = if active_schema.supports_rpc
+                                                        && prof.single.use_rpc
+                                                    {
                                                         sec_rpc_ep
                                                             .as_deref()
                                                             .or_else(|| prof.single.legacy_rpc_opt())
@@ -1874,9 +1981,14 @@ impl eframe::App for ControlCenterApp {
                                                         mmproj: &mmproj_dir,
                                                         mtp: &mtp_dir,
                                                     };
-                                                    prof.manual_flags =
-                                                        prof.generate_manual_template_with_dirs(mdirs, eff_rpc);
-                                                    if prof.effective_engine_kind() == "custom" {
+                                                    prof.manual_flags = prof
+                                                        .generate_manual_template_for_schema(
+                                                            active_schema,
+                                                            mdirs,
+                                                            eff_rpc,
+                                                            &active_probed,
+                                                        );
+                                                    if active_schema.schema_id == "generic_custom" {
                                                         prof.single.extra_args = prof.manual_flags.clone();
                                                     }
                                                 }

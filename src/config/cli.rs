@@ -2506,3 +2506,163 @@ impl crate::config::StackConfig {
         prof.build_schema_args_with_dirs(schema, self.model_dirs(), port_token, &probed)
     }
 }
+pub fn resolve_schema_and_probe_from_families(
+    families: &[crate::config::EngineFamily],
+    prof: &ModelProfile,
+) -> (&'static crate::config::EngineSchema, Vec<String>) {
+    if !prof.engine_family_id.trim().is_empty()
+        && let Some(fam) = families.iter().find(|f| f.id == prof.engine_family_id)
+    {
+        let probed = fam
+            .versions
+            .iter()
+            .find(|v| v.id == prof.engine_version_id)
+            .map(|v| v.probed_flags.clone())
+            .unwrap_or_default();
+        return (crate::config::get_engine_schema(&fam.schema_id), probed);
+    }
+    let lbl = prof.engine_label.trim();
+    if !lbl.is_empty() {
+        for fam in families {
+            if let Some(ver) = fam
+                .versions
+                .iter()
+                .find(|v| fam.preset_label_for(v).eq_ignore_ascii_case(lbl))
+            {
+                return (
+                    crate::config::get_engine_schema(&fam.schema_id),
+                    ver.probed_flags.clone(),
+                );
+            }
+            if fam.name.eq_ignore_ascii_case(lbl) {
+                let probed = fam
+                    .versions
+                    .first()
+                    .map(|v| v.probed_flags.clone())
+                    .unwrap_or_default();
+                return (crate::config::get_engine_schema(&fam.schema_id), probed);
+            }
+        }
+    }
+    let sid = crate::config::infer_schema_id(
+        lbl,
+        prof.effective_engine_kind(),
+        &prof.engine_exe_override,
+    );
+    (crate::config::get_engine_schema(&sid), Vec::new())
+}
+
+impl crate::config::StackConfig {
+    pub fn code_text_for_profile(
+        &self,
+        prof: &ModelProfile,
+        resolved_rpc: Option<&str>,
+    ) -> String {
+        let mut lines = Vec::new();
+        if prof.should_disable_cuda_pinned() {
+            lines.push("$env:GGML_CUDA_NO_PINNED = \"1\"".to_string());
+        }
+        for (k, v) in self.resolve_profile_env_vars(prof) {
+            lines.push(format!("$env:{k} = \"{v}\""));
+        }
+        let port_s = prof.port.to_string();
+        let args = self.build_profile_launch_args(prof, &port_s, resolved_rpc);
+        let cmd = format!(
+            "{} {}",
+            prof.effective_engine_exe(),
+            args.into_iter()
+                .map(|a| quote_for_swap(&a))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        lines.push(cmd);
+        lines.join("\n")
+    }
+
+    pub fn compute_cli_diff_for_profile(
+        &self,
+        current: &ModelProfile,
+        saved_cfg: &crate::config::StackConfig,
+        saved: &ModelProfile,
+        cur_rpc: Option<&str>,
+        sav_rpc: Option<&str>,
+    ) -> CliDiff {
+        let mut removed = Vec::new();
+        let mut change_count = 0usize;
+
+        let env_pinned = if current.should_disable_cuda_pinned() {
+            if !saved.should_disable_cuda_pinned() {
+                change_count += 1;
+                Some(DiffKind::Added)
+            } else {
+                Some(DiffKind::Modified)
+            }
+        } else {
+            if saved.should_disable_cuda_pinned() {
+                removed.push("GGML_CUDA_NO_PINNED=1".to_string());
+                change_count += 1;
+            }
+            None
+        };
+
+        if current.engine_dir_override != saved.engine_dir_override
+            || current.engine_kind != saved.engine_kind
+            || current.engine_exe_override != saved.engine_exe_override
+            || current.engine_family_id != saved.engine_family_id
+            || current.engine_version_id != saved.engine_version_id
+            || current.use_manual_flags != saved.use_manual_flags
+            || current.use_advanced_flags != saved.use_advanced_flags
+        {
+            change_count += 1;
+        }
+
+        let cur_port = current.port.to_string();
+        let sav_port = saved.port.to_string();
+        let cur_args = self.build_profile_launch_args(current, &cur_port, cur_rpc);
+        let sav_args = saved_cfg.build_profile_launch_args(saved, &sav_port, sav_rpc);
+        let (cur_pairs, cur_map) = parse_cli_pairs(&cur_args);
+        let (sav_pairs, sav_map) = parse_cli_pairs(&sav_args);
+
+        let mut tokens = Vec::with_capacity(cur_pairs.len());
+        for (k, v) in &cur_pairs {
+            let pair_str = if v.is_empty() {
+                k.clone()
+            } else {
+                format!("{k} {v}")
+            };
+            match sav_map.get(k) {
+                None => {
+                    tokens.push((pair_str, DiffKind::Added));
+                    change_count += 1;
+                }
+                Some(old_v) if old_v != v => {
+                    tokens.push((pair_str, DiffKind::Modified));
+                    change_count += 1;
+                }
+                Some(_) => {
+                    tokens.push((pair_str, DiffKind::Unchanged));
+                }
+            }
+        }
+
+        for (k, v) in &sav_pairs {
+            if !cur_map.contains_key(k) {
+                let pair_str = if v.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{k} {v}")
+                };
+                removed.push(pair_str);
+                change_count += 1;
+            }
+        }
+
+        CliDiff {
+            exe_name: current.effective_engine_exe().to_string(),
+            env_pinned,
+            tokens,
+            removed,
+            change_count,
+        }
+    }
+}
