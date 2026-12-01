@@ -335,4 +335,23 @@ mod tests {
         let args_no_cache = build_rpc_server_args(&cfg);
         assert_eq!(args_no_cache, vec!["-H", "0.0.0.0", "-p", "50055", "--device", "CUDA0"]);
     }
+
+
+    #[test]
+    fn parse_nvidia_smi_csv_supports_multi_gpu_and_active_filter() {
+        let idle_second = "6000, 16384, GPU Primary\n64, 8192, GPU Secondary\n";
+        let info_idle = parse_nvidia_smi_csv(idle_second).expect("parse 2 gpus");
+        assert_eq!(info_idle.devices.len(), 2);
+        assert_eq!(info_idle.pooled_total_mib(), 24576);
+        assert_eq!(info_idle.pooled_used_mib(), 6064);
+        assert!(info_idle.extra_active_gpus().is_empty());
+
+        let active_second = "6000, 16384, GPU Primary\n4200, 8192, GPU Secondary\n";
+        let info_active = parse_nvidia_smi_csv(active_second).expect("parse 2 active gpus");
+        let extras = info_active.extra_active_gpus();
+        assert_eq!(extras.len(), 1);
+        assert_eq!(extras[0].index, 1);
+        assert_eq!(extras[0].used_mib, 4200);
+        assert_eq!(info_active.pooled_used_mib(), 10200);
+    }
 }

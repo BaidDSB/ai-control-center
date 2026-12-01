@@ -1667,7 +1667,7 @@ impl eframe::App for ControlCenterApp {
                                                     .shared_telemetry
                                                     .lock()
                                                     .ok()
-                                                    .and_then(|t| t.gpu_vram.as_ref().map(|g| g.total_mib))
+                                                    .and_then(|t| t.gpu_vram.as_ref().map(|g| g.pooled_total_mib()))
                                                     .filter(|&m| m > 0);
                                                 let mut port_copy = prof.port;
                                                 render_spec_inspector(

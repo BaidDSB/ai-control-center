@@ -627,12 +627,33 @@ impl ControlCenterApp {
                             } else {
                                 egui::Color32::from_rgb(52, 211, 153)
                             };
+                            let extra_gpus = gpu.extra_active_gpus();
+                            let vram_prefix = if extra_gpus.is_empty() { "VRAM" } else { "GPU0" };
                             let vram_lbl = if gpu.total_mib > 0 {
-                                format!("VRAM: {:.1}/{:.1} GB", gpu.used_gb(), gpu.total_gb())
+                                format!("{vram_prefix}: {:.1}/{:.1} GB", gpu.used_gb(), gpu.total_gb())
                             } else {
-                                format!("VRAM: {:.1} GB", gpu.used_gb())
+                                format!("{vram_prefix}: {:.1} GB", gpu.used_gb())
                             };
-                            let mut tip = if gpu.total_mib > 0 {
+                            let mut tip = if gpu.devices.len() > 1 {
+                                let mut lines = Vec::new();
+                                for d in &gpu.devices {
+                                    let status_tag = if d.index > 0 && !d.is_actively_used() {
+                                        " (idle)"
+                                    } else {
+                                        ""
+                                    };
+                                    lines.push(format!(
+                                        "GPU{} ({}) — {} / {} MiB{status_tag}",
+                                        d.index, d.name, d.used_mib, d.total_mib
+                                    ));
+                                }
+                                lines.push(format!(
+                                    "Pooled Local VRAM: {:.1} / {:.1} GB",
+                                    gpu.pooled_used_mib() as f64 / 1024.0,
+                                    gpu.pooled_total_mib() as f64 / 1024.0
+                                ));
+                                lines.join("\n")
+                            } else if gpu.total_mib > 0 {
                                 format!(
                                     "{} — Dedicated: {} / {} MiB",
                                     gpu.name, gpu.used_mib, gpu.total_mib
@@ -688,6 +709,38 @@ impl ControlCenterApp {
                                     .on_hover_text(&tip);
                                 }
                             });
+
+                            if !extra_gpus.is_empty() {
+                                for pair in extra_gpus.chunks(2) {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        for d in pair {
+                                            let r = d.usage_ratio();
+                                            let d_col = if d.total_mib > 0 && r >= 0.90 {
+                                                egui::Color32::from_rgb(239, 68, 68)
+                                            } else if d.total_mib > 0 && r >= 0.75 {
+                                                egui::Color32::from_rgb(245, 158, 11)
+                                            } else if is_light {
+                                                egui::Color32::from_rgb(14, 124, 78)
+                                            } else {
+                                                egui::Color32::from_rgb(52, 211, 153)
+                                            };
+                                            let d_lbl = if d.total_mib > 0 {
+                                                format!("GPU{}: {:.1}/{:.1} GB", d.index, d.used_gb(), d.total_gb())
+                                            } else {
+                                                format!("GPU{}: {:.1} GB", d.index, d.used_gb())
+                                            };
+                                            ui.label(
+                                                egui::RichText::new(d_lbl)
+                                                    .size(10.8)
+                                                    .strong()
+                                                    .color(d_col),
+                                            )
+                                            .on_hover_text(&tip);
+                                        }
+                                    });
+                                }
+                            }
                         }
 
                         if procs.llama && tele.swap_reachable {
