@@ -624,6 +624,194 @@ pub(crate) fn render_setup_card(
                             ui.label(egui::RichText::new(msg).size(11.0).strong().color(col));
                         }
                     });
+                    #[cfg(feature = "plus")]
+                    {
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new("LAN Orchestration (Plus)")
+                                .size(11.0)
+                                .strong()
+                                .color(pal.accent),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Node Role:")
+                                .on_hover_text("Standalone: single PC. Primary: controls a Secondary LAN node. Secondary: passive authenticated worker controlled by Primary.");
+                            let prev_role = cfg.secondary_node.role;
+                            egui::ComboBox::from_id_salt("cc_setup_node_role")
+                                .width(180.0)
+                                .selected_text(cfg.secondary_node.role.label())
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut cfg.secondary_node.role,
+                                        crate::config::NodeRole::Standalone,
+                                        crate::config::NodeRole::Standalone.label(),
+                                    );
+                                    ui.selectable_value(
+                                        &mut cfg.secondary_node.role,
+                                        crate::config::NodeRole::Primary,
+                                        crate::config::NodeRole::Primary.label(),
+                                    );
+                                    ui.selectable_value(
+                                        &mut cfg.secondary_node.role,
+                                        crate::config::NodeRole::Secondary,
+                                        crate::config::NodeRole::Secondary.label(),
+                                    );
+                                });
+                            if cfg.secondary_node.role != prev_role {
+                                sn_dirty = true;
+                                drafts.rpc_test_status = None;
+                            }
+                        });
+
+                        if cfg.secondary_node.role != crate::config::NodeRole::Standalone {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Control Port:")
+                                    .on_hover_text("Authenticated LAN HTTP control port shared between Primary and Secondary (default 11450).");
+                                if ui
+                                    .add(egui::DragValue::new(&mut cfg.secondary_node.control_port).range(1024..=65535))
+                                    .changed()
+                                {
+                                    sn_dirty = true;
+                                }
+                                if cfg.secondary_node.role == crate::config::NodeRole::Secondary {
+                                    ui.label("Bind IP:");
+                                    if pasteable_singleline(ui, &mut cfg.secondary_node.bind_ip, 95.0, "0.0.0.0").lost_focus() {
+                                        sn_dirty = true;
+                                    }
+                                }
+                            });
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Auth Token:");
+                                if pasteable_singleline(ui, &mut cfg.secondary_node.node_auth_token, 150.0, "Shared Bearer secret").lost_focus() {
+                                    sn_dirty = true;
+                                }
+                                if ui
+                                    .small_button("Generate")
+                                    .on_hover_text("Generate a fresh 32-char hex shared secret")
+                                    .clicked()
+                                {
+                                    cfg.secondary_node.node_auth_token = runtime::generate_node_auth_token();
+                                    sn_dirty = true;
+                                }
+                                if ui
+                                    .add_enabled(!cfg.secondary_node.node_auth_token.trim().is_empty(), egui::Button::new("Copy").small())
+                                    .on_hover_text("Copy Auth Token to clipboard")
+                                    .clicked()
+                                {
+                                    crate::platform::copy_to_clipboard(cfg.secondary_node.node_auth_token.trim());
+                                }
+                            });
+                        }
+
+                        if cfg.secondary_node.role == crate::config::NodeRole::Primary {
+                            ui.horizontal_wrapped(|ui| {
+                                let host_t = cfg.secondary_node.host.trim();
+                                let tok_t = cfg.secondary_node.node_auth_token.trim();
+                                let can_ctrl = !host_t.is_empty() && cfg.secondary_node.control_port > 0 && !tok_t.is_empty();
+                                if ui
+                                    .add_enabled(can_ctrl, egui::Button::new("Test Control"))
+                                    .on_hover_text("Verify authenticated GET /status against Secondary's Control Port")
+                                    .clicked()
+                                {
+                                    match runtime::fetch_secondary_status(host_t, cfg.secondary_node.control_port, tok_t, 500) {
+                                        Ok(st) => {
+                                            drafts.rpc_test_status = Some((
+                                                true,
+                                                format!("Control OK: {} ({}/{} MiB)", st.mode.label(), st.vram_used_mib, st.vram_total_mib),
+                                            ));
+                                        }
+                                        Err(e) => {
+                                            drafts.rpc_test_status = Some((false, format!("Control Err: {e}")));
+                                        }
+                                    }
+                                }
+                            });
+                        }
+
+                        if cfg.secondary_node.role == crate::config::NodeRole::Secondary {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("RPC Exe:");
+                                if pasteable_singleline(ui, &mut cfg.secondary_node.rpc_server_exe, 165.0, "ggml-rpc-server").lost_focus() {
+                                    sn_dirty = true;
+                                }
+                                if ui.small_button("Pick").clicked() {
+                                    let base = std::path::Path::new(&cfg.secondary_node.rpc_server_exe)
+                                        .parent()
+                                        .and_then(|p| p.to_str())
+                                        .unwrap_or(&cfg.llama_dir);
+                                    let mut dlg = file_dialog_in(base);
+                                    if cfg!(windows) {
+                                        dlg = dlg.add_filter("Executable", &["exe"]);
+                                    }
+                                    if let Some(p) = dlg.pick_file() {
+                                        cfg.secondary_node.rpc_server_exe = p.to_string_lossy().to_string();
+                                        sn_dirty = true;
+                                    }
+                                }
+                            });
+
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .checkbox(&mut cfg.secondary_node.rpc_enable_cache, "RPC Cache (-c)")
+                                    .on_hover_text("Passes -c to ggml-rpc-server to cache tensors across runs")
+                                    .changed()
+                                {
+                                    sn_dirty = true;
+                                }
+                                ui.label("Allow Primary IP:");
+                                if pasteable_singleline(ui, &mut cfg.secondary_node.allowed_primary_ip, 105.0, "Optional allowlist").lost_focus() {
+                                    sn_dirty = true;
+                                }
+                            });
+
+                            if ui
+                                .checkbox(&mut cfg.secondary_node.pre_rpc_cleanup_enabled, "Pre-RPC VRAM Cleanup")
+                                .on_hover_text("Before entering RPC mode, gracefully close only the configured GPU-holding process names below.")
+                                .changed()
+                            {
+                                sn_dirty = true;
+                            }
+                            if cfg.secondary_node.pre_rpc_cleanup_enabled {
+                                let draft_id = ui.make_persistent_id("cc_setup_pre_rpc_proc_draft");
+                                let mut proc_draft = ui.ctx().data_mut(|d| {
+                                    d.get_temp::<String>(draft_id).unwrap_or_default()
+                                });
+                                ui.horizontal(|ui| {
+                                    pasteable_singleline(ui, &mut proc_draft, 140.0, "e.g. obs64.exe");
+                                    if ui
+                                        .add_enabled(!proc_draft.trim().is_empty(), egui::Button::new("+ Add").small())
+                                        .clicked()
+                                    {
+                                        let entry = proc_draft.trim().to_string();
+                                        if !cfg.secondary_node.pre_rpc_close_processes.iter().any(|p| p.eq_ignore_ascii_case(&entry)) {
+                                            cfg.secondary_node.pre_rpc_close_processes.push(entry);
+                                            sn_dirty = true;
+                                        }
+                                        proc_draft.clear();
+                                    }
+                                });
+                                ui.ctx().data_mut(|d| d.insert_temp(draft_id, proc_draft));
+
+                                if !cfg.secondary_node.pre_rpc_close_processes.is_empty() {
+                                    let mut remove_idx: Option<usize> = None;
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (i, name) in cfg.secondary_node.pre_rpc_close_processes.iter().enumerate() {
+                                            if ui.small_button(format!("{name} x")).clicked() {
+                                                remove_idx = Some(i);
+                                            }
+                                        }
+                                    });
+                                    if let Some(i) = remove_idx {
+                                        cfg.secondary_node.pre_rpc_close_processes.remove(i);
+                                        sn_dirty = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if sn_dirty {
                         outcome.save_note = Some("Updated Secondary Node settings.".to_string());
                     }

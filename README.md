@@ -1,4 +1,4 @@
-# AI Control Center (v1.3)
+# AI Control Center (v1.4)
 
 A fast, native desktop control panel for running local Large Language Models (LLMs) on **Windows** and **Linux**.
 
@@ -34,7 +34,8 @@ A fast, native desktop control panel for running local Large Language Models (LL
 - **Live Color-Coded CLI / YAML / INI Diff Viewer:** Every toggle updates a real-time command and config preview (added flags in green, modified values in amber, removed flags in red) so you always see the exact arguments before launching.
 - **Direct Modern Tuning Controls:** First-class GUI controls for flags rarely exposed in mainstream desktop runners—including MoE expert offloading and expert VRAM caching, speculative/MTP decoding with dedicated `mmproj` and `MTP / Draft` folders + auto-match pickers, parallel slots (`-np`), KV cache quantization, DeltaNet context checkpoints, DRY sampling, per-process `GGML_CUDA_NO_PINNED=1`, and LAN `--rpc` GPU pooling—paired with optional plain-English hints and hover tooltips.
 - **Instant GGUF Header Inspection & Pre-Launch VRAM Estimator:** Reads model size, architecture, layer count, context length, attention KV head dimensions, and MoE expert count directly from `.gguf` headers—estimating GPU VRAM and RAM offload before launch against your detected GPU capacity.
-- **Live Dedicated + Shared GPU Telemetry & Soft Unload:** Polls live dedicated VRAM, Windows Shared GPU memory (WDDM PDH) / Linux GTT, and `llama-swap` `/running` active models in the top bar—with one-click **Soft Unload** (`/unload`) and **Swap /ui** access.
+- **Live Dedicated, Multi-GPU & Shared Telemetry + Soft Unload:** Polls live dedicated VRAM (automatically displaying extra local GPUs when actively used), Windows Shared GPU memory (WDDM PDH) / Linux GTT, and `llama-swap` `/running` active models in the top bar—with one-click **Soft Unload** (`/unload`) and **Swap /ui** access.
+- **Multi-Machine LAN Orchestration (Plus):** Pair a Primary desktop with a Secondary LAN machine over an authenticated control port to switch cleanly between **Standby**, **Peer** (with remote model loading), and **RPC** (with tracked `ggml-rpc-server` lifecycle, conditional remote VRAM/Shared telemetry, optional Pre-RPC cleanup, and two-sided active-RPC safety locks).
 - **Centralized Secondary Node, Paired `RPC <-> Local` Twins & Non-Intrusive Failover:** Configure a LAN secondary node once in **Setup** (host, RPC port, peer port, and on-demand TCP check) and set per-profile **Auto**, **Strict**, or **Paired Fallback** policies so offline nodes seamlessly switch to a linked local profile—without polling or disrupting active `ggml-rpc-server` sessions.
 - **Full `llama-swap` Peers, Concurrent Groups & Health Checks:** Configure remote `peers:` (with one-click **+ From Secondary Node**), concurrent `groups:` (`swap` / `exclusive` / `persistent`), per-profile `checkEndpoint`, and automatic same-IP **RPC + Peer collision warnings**.
 - **Everyday Productivity:** Instant sidebar search across families/profiles, path-stripped portable `.toml` profile Export/Import, and opt-in **Close to System Tray** on Windows.
@@ -43,7 +44,7 @@ A fast, native desktop control panel for running local Large Language Models (LL
 
 ## Core vs. Plus
 
-AI Control Center is available in two free editions—clearly labeled as **`AI Control Center Core v1.0`** and **`AI Control Center Plus v1.0`**:
+AI Control Center is available in two free editions—clearly labeled as **`AI Control Center Core`** and **`AI Control Center Plus`**:
 
 | Feature | **Core** | **Plus** |
 | :--- | :---: | :---: |
@@ -60,6 +61,7 @@ AI Control Center is available in two free editions—clearly labeled as **`AI C
 | **Companion Services** (clickable `ON/OFF` header pills for sidecar apps) | — | ✅ |
 | **Quick-Action Scripts** (one-click terminal buttons for updaters/tools) | — | ✅ |
 | **Optional `mcpo` MCP-to-OpenAPI proxy toggle** | — | ✅ |
+| **Multi-Machine LAN Orchestration (`Primary` / `Secondary` Standby / Peer / RPC control & remote VRAM)** | — | ✅ |
 
 - **Core:** Focused, minimal control panel for managing LLM engines, Routing Sets, and a web frontend.
 - **Plus:** Everything in Core, plus integrated controls for sidecar services, custom terminal scripts, `mcpo`, and per-model Markdown notes.
@@ -73,11 +75,11 @@ AI Control Center is available in two free editions—clearly labeled as **`AI C
 Download the archive for your OS and edition from the [Releases](https://github.com/BaidDSB/ai-control-center/releases) page:
 
 - **Windows (64-bit):**
-  - `ai-control-center-core-v1.2.0-win64.zip` (`AI Control Center Core v1.2.0.exe`)
-  - `ai-control-center-plus-v1.2.0-win64.zip` (`AI Control Center Plus v1.2.0.exe` + `help.example.md`)
+  - `ai-control-center-core-v1.4.0-win64.zip` (`AI Control Center Core v1.4.0.exe`)
+  - `ai-control-center-plus-v1.4.0-win64.zip` (`AI Control Center Plus v1.4.0.exe` + `help.example.md`)
 - **Linux (x64, Ubuntu 24.04 / `glibc 2.39`+):**
-  - `ai-control-center-core-v1.2.0-linux-x64.tar.gz` (`ai-control-center-core-v1.2.0`)
-  - `ai-control-center-plus-v1.2.0-linux-x64.tar.gz` (`ai-control-center-plus-v1.2.0` + `help.example.md`)
+  - `ai-control-center-core-v1.4.0-linux-x64.tar.gz` (`ai-control-center-core-v1.4.0`)
+  - `ai-control-center-plus-v1.4.0-linux-x64.tar.gz` (`ai-control-center-plus-v1.4.0` + `help.example.md`)
 
 Extract to any writable folder (for example `C:\LocalAI\` or `~/ai-control-center/`).
 

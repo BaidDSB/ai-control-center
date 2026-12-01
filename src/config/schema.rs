@@ -530,6 +530,71 @@ impl ProfileRpcPolicy {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum NodeRole {
+    #[default]
+    Standalone,
+    Primary,
+    Secondary,
+}
+
+impl NodeRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standalone => "Standalone (Single PC)",
+            Self::Primary => "Primary (Controller)",
+            Self::Secondary => "Secondary (LAN Worker)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SecondaryMode {
+    #[default]
+    Standby,
+    Peer,
+    Rpc,
+}
+
+impl SecondaryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standby => "standby",
+            Self::Peer => "peer",
+            Self::Rpc => "rpc",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standby" => Some(Self::Standby),
+            "peer" => Some(Self::Peer),
+            "rpc" => Some(Self::Rpc),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standby => "Standby",
+            Self::Peer => "Peer",
+            Self::Rpc => "RPC",
+        }
+    }
+}
+
+fn default_node_control_port() -> u16 {
+    11450
+}
+
+fn default_node_bind_ip() -> String {
+    "0.0.0.0".to_string()
+}
+
+fn default_node_rpc_cache() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SecondaryNodeConfig {
     #[serde(default)]
@@ -544,6 +609,24 @@ pub struct SecondaryNodeConfig {
     pub peer_port: u16,
     #[serde(default)]
     pub rpc_fallback: RpcFallbackPolicy,
+    #[serde(default)]
+    pub role: NodeRole,
+    #[serde(default = "default_node_control_port")]
+    pub control_port: u16,
+    #[serde(default)]
+    pub node_auth_token: String,
+    #[serde(default = "default_node_bind_ip")]
+    pub bind_ip: String,
+    #[serde(default)]
+    pub rpc_server_exe: String,
+    #[serde(default = "default_node_rpc_cache")]
+    pub rpc_enable_cache: bool,
+    #[serde(default)]
+    pub allowed_primary_ip: String,
+    #[serde(default)]
+    pub pre_rpc_cleanup_enabled: bool,
+    #[serde(default)]
+    pub pre_rpc_close_processes: Vec<String>,
 }
 
 impl Default for SecondaryNodeConfig {
@@ -555,11 +638,32 @@ impl Default for SecondaryNodeConfig {
             rpc_port: default_rpc_port(),
             peer_port: default_peer_port(),
             rpc_fallback: RpcFallbackPolicy::Auto,
+            role: NodeRole::Standalone,
+            control_port: default_node_control_port(),
+            node_auth_token: String::new(),
+            bind_ip: default_node_bind_ip(),
+            rpc_server_exe: String::new(),
+            rpc_enable_cache: default_node_rpc_cache(),
+            allowed_primary_ip: String::new(),
+            pre_rpc_cleanup_enabled: false,
+            pre_rpc_close_processes: Vec::new(),
         }
     }
 }
 
 impl SecondaryNodeConfig {
+    pub fn control_endpoint(&self) -> Option<String> {
+        let host = self.host.trim();
+        if host.is_empty() || self.control_port == 0 {
+            return None;
+        }
+        if host.contains(':') && !host.starts_with('[') {
+            Some(format!("[{host}]:{}", self.control_port))
+        } else {
+            Some(format!("{host}:{}", self.control_port))
+        }
+    }
+
     pub fn rpc_endpoint(&self) -> Option<String> {
         let host = self.host.trim();
         if !self.enabled || host.is_empty() || self.rpc_port == 0 {

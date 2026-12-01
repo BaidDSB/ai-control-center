@@ -11,6 +11,36 @@ pub struct RunningModelInfo {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GpuDeviceInfo {
+    pub index: usize,
+    pub used_mib: u64,
+    pub total_mib: u64,
+    pub name: String,
+}
+
+impl GpuDeviceInfo {
+    pub fn used_gb(&self) -> f64 {
+        self.used_mib as f64 / 1024.0
+    }
+
+    pub fn total_gb(&self) -> f64 {
+        self.total_mib as f64 / 1024.0
+    }
+
+    pub fn usage_ratio(&self) -> f64 {
+        if self.total_mib == 0 {
+            0.0
+        } else {
+            (self.used_mib as f64 / self.total_mib as f64).clamp(0.0, 1.0)
+        }
+    }
+
+    pub fn is_actively_used(&self) -> bool {
+        self.used_mib >= 256
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuVramInfo {
     pub used_mib: u64,
     pub total_mib: u64,
@@ -19,9 +49,34 @@ pub struct GpuVramInfo {
     pub sys_ram_used_mib: Option<u64>,
     pub sys_ram_total_mib: Option<u64>,
     pub name: String,
+    pub devices: Vec<GpuDeviceInfo>,
 }
 
 impl GpuVramInfo {
+    pub fn extra_active_gpus(&self) -> Vec<&GpuDeviceInfo> {
+        self.devices
+            .iter()
+            .skip(1)
+            .filter(|d| d.is_actively_used())
+            .collect()
+    }
+
+    pub fn pooled_used_mib(&self) -> u64 {
+        if self.devices.len() > 1 {
+            self.devices.iter().map(|d| d.used_mib).sum()
+        } else {
+            self.used_mib
+        }
+    }
+
+    pub fn pooled_total_mib(&self) -> u64 {
+        if self.devices.len() > 1 {
+            self.devices.iter().map(|d| d.total_mib).sum()
+        } else {
+            self.total_mib
+        }
+    }
+
     pub fn used_gb(&self) -> f64 {
         self.used_mib as f64 / 1024.0
     }
@@ -333,6 +388,7 @@ pub fn llama_swap_ui_url(host: &str, port: u16) -> String {
 }
 
 pub fn parse_nvidia_smi_csv(stdout: &str) -> Option<GpuVramInfo> {
+    let mut devices = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -340,27 +396,39 @@ pub fn parse_nvidia_smi_csv(stdout: &str) -> Option<GpuVramInfo> {
         }
         let parts: Vec<&str> = trimmed.split(',').map(|s| s.trim()).collect();
         if parts.len() >= 2 {
-            let used = parts[0].parse::<u64>().ok()?;
-            let total = parts[1].parse::<u64>().ok()?;
+            let Ok(used) = parts[0].parse::<u64>() else {
+                continue;
+            };
+            let Ok(total) = parts[1].parse::<u64>() else {
+                continue;
+            };
             if total == 0 {
                 continue;
             }
             let name = parts
                 .get(2)
+                .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| "NVIDIA GPU".to_string());
-            return Some(GpuVramInfo {
+            devices.push(GpuDeviceInfo {
+                index: devices.len(),
                 used_mib: used,
                 total_mib: total,
-                shared_used_mib: None,
-                shared_total_mib: None,
-                sys_ram_used_mib: None,
-                sys_ram_total_mib: None,
                 name,
             });
         }
     }
-    None
+    let first = devices.first()?.clone();
+    Some(GpuVramInfo {
+        used_mib: first.used_mib,
+        total_mib: first.total_mib,
+        shared_used_mib: None,
+        shared_total_mib: None,
+        sys_ram_used_mib: None,
+        sys_ram_total_mib: None,
+        name: first.name,
+        devices,
+    })
 }
 
 pub fn select_gpu_adapter_sample(
@@ -623,14 +691,22 @@ fn probe_linux_drm_gpu() -> Option<GpuVramInfo> {
                 .ok()
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .map(|b| b / (1024 * 1024));
+            let used_m = u / (1024 * 1024);
+            let total_m = t / (1024 * 1024);
             return Some(GpuVramInfo {
-                used_mib: u / (1024 * 1024),
-                total_mib: t / (1024 * 1024),
+                used_mib: used_m,
+                total_mib: total_m,
                 shared_used_mib: gtt_used,
                 shared_total_mib: gtt_total,
                 sys_ram_used_mib: None,
                 sys_ram_total_mib: None,
                 name: "Linux DRM GPU".to_string(),
+                devices: vec![GpuDeviceInfo {
+                    index: 0,
+                    used_mib: used_m,
+                    total_mib: total_m,
+                    name: "Linux DRM GPU".to_string(),
+                }],
             });
         }
     }
@@ -682,6 +758,12 @@ pub fn probe_local_gpu_vram() -> Option<GpuVramInfo> {
                     sys_ram_used_mib: None,
                     sys_ram_total_mib: None,
                     name: "Local GPU (WDDM)".to_string(),
+                    devices: vec![GpuDeviceInfo {
+                        index: 0,
+                        used_mib: ded_used,
+                        total_mib: 0,
+                        name: "Local GPU (WDDM)".to_string(),
+                    }],
                 });
             }
             _ => {}

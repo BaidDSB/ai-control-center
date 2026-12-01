@@ -923,4 +923,26 @@ mod tests {
         assert!(cmd.contains("--mmproj"));
         assert!(cmd.contains("mmproj-Qwen3.6.gguf"));
     }
+
+
+    #[test]
+    fn secondary_node_v14_fields_default_cleanly_from_legacy_toml() {
+        let legacy = r#"
+enabled = true
+label = "Worker Box"
+host = "10.0.0.20"
+rpc_port = 50052
+peer_port = 8080
+rpc_fallback = "Auto"
+"#;
+        let parsed: SecondaryNodeConfig = toml::from_str(legacy).expect("parse legacy secondary node");
+        assert!(parsed.enabled);
+        assert_eq!(parsed.role, NodeRole::Standalone);
+        assert_eq!(parsed.control_port, 11450);
+        assert_eq!(parsed.bind_ip, "0.0.0.0");
+        assert!(parsed.rpc_enable_cache);
+        assert!(!parsed.pre_rpc_cleanup_enabled);
+        assert!(parsed.pre_rpc_close_processes.is_empty());
+        assert_eq!(parsed.control_endpoint().as_deref(), Some("10.0.0.20:11450"));
+    }
 }

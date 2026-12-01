@@ -5,6 +5,12 @@ pub(crate) enum TrayAction {
     OpenBrowser,
     SoftUnload,
     StopAll,
+    #[cfg(feature = "plus")]
+    SecondaryStandby,
+    #[cfg(feature = "plus")]
+    SecondaryPeer,
+    #[cfg(feature = "plus")]
+    SecondaryRpc,
     Quit,
 }
 
@@ -32,6 +38,8 @@ mod imp {
     const NIF_TIP: u32 = 0x0000_0004;
 
     const MF_STRING: u32 = 0x0000_0000;
+    #[cfg(feature = "plus")]
+    const MF_GRAYED: u32 = 0x0000_0001;
     const MF_SEPARATOR: u32 = 0x0000_0800;
     const TPM_RIGHTALIGN: u32 = 0x0008;
     const TPM_BOTTOMALIGN: u32 = 0x0020;
@@ -42,6 +50,12 @@ mod imp {
     const IDM_SOFT_UNLOAD: usize = 1003;
     const IDM_STOP_ALL: usize = 1004;
     const IDM_QUIT: usize = 1005;
+    #[cfg(feature = "plus")]
+    const IDM_SEC_STANDBY: usize = 1010;
+    #[cfg(feature = "plus")]
+    const IDM_SEC_PEER: usize = 1011;
+    #[cfg(feature = "plus")]
+    const IDM_SEC_RPC: usize = 1012;
 
     const IDI_APPLICATION: usize = 32512;
     const HWND_MESSAGE: *mut c_void = (-3isize) as *mut c_void;
@@ -159,9 +173,19 @@ mod imp {
         fn Shell_NotifyIconW(dw_message: u32, lp_data: *mut NotifyIconDataW) -> i32;
     }
 
+    #[cfg(feature = "plus")]
+    #[derive(Clone, Default)]
+    struct TraySecondaryState {
+        show: bool,
+        locked: bool,
+        label: String,
+    }
+
     struct Bridge {
         actions: Arc<Mutex<Vec<TrayAction>>>,
         ctx: egui::Context,
+        #[cfg(feature = "plus")]
+        secondary: TraySecondaryState,
     }
 
     static TRAY_BRIDGE: OnceLock<Mutex<Option<Bridge>>> = OnceLock::new();
@@ -210,6 +234,35 @@ mod imp {
             AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(hmenu, MF_STRING, IDM_SOFT_UNLOAD, lbl_unload.as_ptr());
             AppendMenuW(hmenu, MF_STRING, IDM_STOP_ALL, lbl_stop.as_ptr());
+
+            #[cfg(feature = "plus")]
+            {
+                let sec_state = TRAY_BRIDGE
+                    .get()
+                    .and_then(|c| c.lock().ok())
+                    .and_then(|g| g.as_ref().map(|b| b.secondary.clone()))
+                    .unwrap_or_default();
+                if sec_state.show {
+                    let prefix = if sec_state.label.trim().is_empty() {
+                        "Secondary"
+                    } else {
+                        sec_state.label.trim()
+                    };
+                    let lock_flag = if sec_state.locked {
+                        MF_STRING | MF_GRAYED
+                    } else {
+                        MF_STRING
+                    };
+                    let lbl_sb = to_wide(&format!("{prefix}: Standby"));
+                    let lbl_pr = to_wide(&format!("{prefix}: Peer Mode"));
+                    let lbl_rp = to_wide(&format!("{prefix}: RPC Mode"));
+                    AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
+                    AppendMenuW(hmenu, lock_flag, IDM_SEC_STANDBY, lbl_sb.as_ptr());
+                    AppendMenuW(hmenu, lock_flag, IDM_SEC_PEER, lbl_pr.as_ptr());
+                    AppendMenuW(hmenu, MF_STRING, IDM_SEC_RPC, lbl_rp.as_ptr());
+                }
+            }
+
             AppendMenuW(hmenu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(hmenu, MF_STRING, IDM_QUIT, lbl_quit.as_ptr());
 
@@ -232,6 +285,12 @@ mod imp {
                 IDM_BROWSER => emit_action(TrayAction::OpenBrowser),
                 IDM_SOFT_UNLOAD => emit_action(TrayAction::SoftUnload),
                 IDM_STOP_ALL => emit_action(TrayAction::StopAll),
+                #[cfg(feature = "plus")]
+                IDM_SEC_STANDBY => emit_action(TrayAction::SecondaryStandby),
+                #[cfg(feature = "plus")]
+                IDM_SEC_PEER => emit_action(TrayAction::SecondaryPeer),
+                #[cfg(feature = "plus")]
+                IDM_SEC_RPC => emit_action(TrayAction::SecondaryRpc),
                 IDM_QUIT => emit_action(TrayAction::Quit),
                 _ => {}
             }
@@ -285,6 +344,8 @@ mod imp {
                 *guard = Some(Bridge {
                     actions: Arc::clone(&actions),
                     ctx,
+                    #[cfg(feature = "plus")]
+                    secondary: TraySecondaryState::default(),
                 });
             }
 
@@ -405,6 +466,20 @@ mod imp {
                 Vec::new()
             }
         }
+
+        #[cfg(feature = "plus")]
+        pub(crate) fn set_secondary_state(&self, show: bool, locked: bool, label: &str) {
+            if let Some(cell) = TRAY_BRIDGE.get()
+                && let Ok(mut guard) = cell.lock()
+                && let Some(bridge) = guard.as_mut()
+            {
+                bridge.secondary.show = show;
+                bridge.secondary.locked = locked;
+                if bridge.secondary.label != label {
+                    bridge.secondary.label = label.to_string();
+                }
+            }
+        }
     }
 
     impl Drop for TrayController {
@@ -439,6 +514,9 @@ mod imp {
         pub(crate) fn poll_actions(&self) -> Vec<TrayAction> {
             Vec::new()
         }
+
+        #[cfg(feature = "plus")]
+        pub(crate) fn set_secondary_state(&self, _show: bool, _locked: bool, _label: &str) {}
     }
 }
 
