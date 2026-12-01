@@ -989,7 +989,14 @@ pub(crate) fn render_schema_spec_inspector(
                         .range(2048..=1_048_576)
                         .speed(1024),
                 );
-                for &(lbl, val) in &[("16k", 16384u32), ("32k", 32768), ("64k", 65536), ("128k", 131072)] {
+                for &(lbl, val) in &[
+                    ("8k", 8192u32),
+                    ("16k", 16384),
+                    ("32k", 32768),
+                    ("64k", 65536),
+                    ("128k", 131072),
+                    ("256k", 262144),
+                ] {
                     if ui.small_button(lbl).clicked() {
                         spec.ctx_size = val;
                     }
