@@ -2,6 +2,17 @@
 
 All notable changes to **AI Control Center** are documented here.
 
+## [v1.4.0] - 2026-12-01
+
+### Added
+- **Multi-Machine LAN Orchestration (Plus):** Configure one-way **Standalone**, **Primary**, or **Secondary** node roles with a Bearer-authenticated LAN HTTP/JSON control protocol (`control_port`, default `11450`) and optional Primary IP allowlist.
+- **Secondary 3-State Mutex & PID Tracking (Plus):** Secondary enforces clean mutual exclusion across **Standby**, **Peer** (shared LAN `llama-swap` server with remote model switching via `POST /peer/load`), and **RPC** (`ggml-rpc-server` tracked in `running_state.toml` with optional opt-in Pre-RPC VRAM cleanup), plus subtle cyan/amber `[SECONDARY]` header indicators.
+- **Primary Conditional Telemetry, Active-RPC Lock & Tray Shortcuts (Plus):** Displays Secondary stacked `VRAM` / `Shared` telemetry beside local GPUs only when online, adds an interactive `[ Standby ] [ Peer ] [ RPC ]` header control pill with non-disruptive **Reload Now**, enforces a two-sided `423 Locked` active-RPC lease (with crash expiry & Force Unlock), and exposes Secondary mode shortcuts in the Windows System Tray.
+- **Local Multi-GPU Recognition & Active-Use VRAM Display:** Detects multiple local GPUs via `nvidia-smi`, surfaces `GPU1`+ alongside `GPU0` whenever secondary local GPUs are actively used (`>= 256 MiB`), shows full per-GPU + pooled VRAM hover details, and evaluates the Pre-Launch GGUF VRAM Estimator against pooled local VRAM.
+
+### Changed
+- Added GitHub Actions `concurrency` cancellation for stale tag runs and expanded the unit test suite to 52 Core / 58 Plus tests.
+
 ## [v1.3.0] - 2026-11-30
 
 ### Added
