@@ -7,6 +7,10 @@ pub(crate) struct UiPalette {
     pub canvas: egui::Color32,
     pub card_bg: egui::Color32,
     pub card_border: egui::Color32,
+    pub card_top_hl: egui::Color32,
+    pub well_bg: egui::Color32,
+    pub row_hover: egui::Color32,
+    pub shadow_color: egui::Color32,
     pub item_bg: egui::Color32,
     pub item_border: egui::Color32,
     pub item_sel_bg: egui::Color32,
@@ -21,6 +25,8 @@ pub(crate) struct UiPalette {
     pub btn_idle: egui::Color32,
     pub btn_idle_text: egui::Color32,
     pub edit_hl: egui::Color32,
+    pub is_oled: bool,
+    pub is_light: bool,
 }
 
 pub(crate) const ENGINE_COLOR_PALETTE: [[u8; 3]; 8] = [
@@ -57,103 +63,138 @@ pub(crate) fn palette_for(mode: ThemeMode, accent_rgb: [u8; 3], edit_mode: bool)
     let w = egui::Color32::WHITE;
     let em = egui::Color32::from_rgb(16, 185, 129);
     match mode {
+        // Pure OLED Black: EVERY surface stays #000000; only theme-controlled boundary outlines define hierarchy.
         ThemeMode::OledBlack if edit_mode => UiPalette {
             canvas: egui::Color32::BLACK,
-            card_bg: egui::Color32::from_rgb(14, 14, 16),
+            card_bg: egui::Color32::BLACK,
             card_border: w,
-            item_bg: egui::Color32::from_rgb(20, 20, 24),
-            item_border: egui::Color32::from_rgb(125, 125, 135),
-            item_sel_bg: egui::Color32::from_rgb(42, 44, 52),
+            card_top_hl: w,
+            well_bg: egui::Color32::BLACK,
+            row_hover: egui::Color32::BLACK,
+            shadow_color: egui::Color32::TRANSPARENT,
+            item_bg: egui::Color32::BLACK,
+            item_border: egui::Color32::from_rgb(140, 144, 156),
+            item_sel_bg: egui::Color32::BLACK,
             item_sel_border: w,
-            sub_sel_bg: egui::Color32::from_rgb(42, 44, 52),
+            sub_sel_bg: egui::Color32::BLACK,
             sub_sel_border: w,
-            code_bg: egui::Color32::from_rgb(9, 9, 11),
+            code_bg: egui::Color32::BLACK,
             text: w,
-            muted: egui::Color32::from_rgb(190, 194, 204),
+            muted: egui::Color32::from_rgb(186, 190, 202),
             accent,
             accent_text,
-            btn_idle: egui::Color32::from_rgb(32, 34, 40),
+            btn_idle: egui::Color32::BLACK,
             btn_idle_text: w,
             edit_hl: w,
+            is_oled: true,
+            is_light: false,
         },
-        ThemeMode::OledBlack => UiPalette {
-            canvas: egui::Color32::BLACK,
-            card_bg: egui::Color32::from_rgb(12, 12, 17),
-            card_border: egui::Color32::from_rgb(36, 38, 52),
-            item_bg: egui::Color32::from_rgb(18, 18, 25),
-            item_border: egui::Color32::from_rgb(36, 36, 48),
-            item_sel_bg: blend_color(egui::Color32::from_rgb(14, 16, 24), accent, 0.28),
-            item_sel_border: accent,
-            sub_sel_bg: egui::Color32::from_rgb(20, 56, 48),
-            sub_sel_border: em,
-            code_bg: egui::Color32::from_rgb(8, 9, 14),
-            text: egui::Color32::from_rgb(236, 238, 244),
-            muted: egui::Color32::from_rgb(154, 162, 178),
-            accent,
-            accent_text,
-            btn_idle: egui::Color32::from_rgb(28, 30, 42),
-            btn_idle_text: egui::Color32::from_rgb(230, 234, 242),
-            edit_hl: w,
-        },
+        ThemeMode::OledBlack => {
+            let oled_card_outline = blend_color(egui::Color32::from_rgb(46, 50, 62), accent, 0.24);
+            let oled_item_outline = blend_color(egui::Color32::from_rgb(56, 60, 74), accent, 0.16);
+            UiPalette {
+                canvas: egui::Color32::BLACK,
+                card_bg: egui::Color32::BLACK,
+                card_border: oled_card_outline,
+                card_top_hl: blend_color(oled_card_outline, accent, 0.30),
+                well_bg: egui::Color32::BLACK,
+                row_hover: egui::Color32::BLACK,
+                shadow_color: egui::Color32::TRANSPARENT,
+                item_bg: egui::Color32::BLACK,
+                item_border: oled_item_outline,
+                item_sel_bg: egui::Color32::BLACK,
+                item_sel_border: accent,
+                sub_sel_bg: egui::Color32::BLACK,
+                sub_sel_border: em,
+                code_bg: egui::Color32::BLACK,
+                text: egui::Color32::from_rgb(240, 242, 248),
+                muted: egui::Color32::from_rgb(154, 162, 178),
+                accent,
+                accent_text,
+                btn_idle: egui::Color32::BLACK,
+                btn_idle_text: egui::Color32::from_rgb(236, 240, 248),
+                edit_hl: w,
+                is_oled: true,
+                is_light: false,
+            }
+        }
         ThemeMode::Grey if edit_mode => UiPalette {
-            canvas: egui::Color32::from_rgb(30, 32, 36),
-            card_bg: egui::Color32::from_rgb(42, 44, 50),
+            canvas: egui::Color32::from_rgb(20, 22, 26),
+            card_bg: egui::Color32::from_rgb(31, 34, 40),
             card_border: w,
-            item_bg: egui::Color32::from_rgb(50, 53, 60),
-            item_border: egui::Color32::from_rgb(145, 149, 160),
-            item_sel_bg: egui::Color32::from_rgb(68, 72, 82),
+            card_top_hl: egui::Color32::from_rgb(190, 196, 210),
+            well_bg: egui::Color32::from_rgb(16, 18, 22),
+            row_hover: egui::Color32::from_rgb(42, 46, 55),
+            shadow_color: egui::Color32::from_black_alpha(72),
+            item_bg: egui::Color32::from_rgb(38, 42, 50),
+            item_border: egui::Color32::from_rgb(140, 145, 158),
+            item_sel_bg: egui::Color32::from_rgb(56, 61, 72),
             item_sel_border: w,
-            sub_sel_bg: egui::Color32::from_rgb(68, 72, 82),
+            sub_sel_bg: egui::Color32::from_rgb(56, 61, 72),
             sub_sel_border: w,
-            code_bg: egui::Color32::from_rgb(24, 26, 30),
+            code_bg: egui::Color32::from_rgb(16, 18, 22),
             text: w,
-            muted: egui::Color32::from_rgb(194, 198, 208),
+            muted: egui::Color32::from_rgb(192, 196, 208),
             accent,
             accent_text,
-            btn_idle: egui::Color32::from_rgb(58, 62, 70),
+            btn_idle: egui::Color32::from_rgb(44, 48, 57),
             btn_idle_text: w,
             edit_hl: w,
+            is_oled: false,
+            is_light: false,
         },
         ThemeMode::Grey => UiPalette {
-            canvas: egui::Color32::from_rgb(30, 33, 39),
-            card_bg: egui::Color32::from_rgb(40, 44, 52),
-            card_border: egui::Color32::from_rgb(64, 70, 82),
-            item_bg: egui::Color32::from_rgb(48, 53, 62),
-            item_border: egui::Color32::from_rgb(70, 76, 90),
-            item_sel_bg: blend_color(egui::Color32::from_rgb(44, 49, 58), accent, 0.28),
+            canvas: egui::Color32::from_rgb(20, 22, 26),
+            card_bg: egui::Color32::from_rgb(29, 32, 38),
+            card_border: egui::Color32::from_rgb(52, 57, 68),
+            card_top_hl: egui::Color32::from_rgb(47, 52, 62),
+            well_bg: egui::Color32::from_rgb(16, 18, 22),
+            row_hover: egui::Color32::from_rgb(38, 42, 51),
+            shadow_color: egui::Color32::from_black_alpha(64),
+            item_bg: egui::Color32::from_rgb(35, 39, 47),
+            item_border: egui::Color32::from_rgb(58, 64, 76),
+            item_sel_bg: blend_color(egui::Color32::from_rgb(34, 38, 46), accent, 0.22),
             item_sel_border: accent,
-            sub_sel_bg: blend_color(egui::Color32::from_rgb(40, 50, 48), em, 0.24),
+            sub_sel_bg: blend_color(egui::Color32::from_rgb(30, 40, 38), em, 0.22),
             sub_sel_border: em,
-            code_bg: egui::Color32::from_rgb(24, 27, 32),
-            text: egui::Color32::from_rgb(234, 237, 242),
-            muted: egui::Color32::from_rgb(162, 170, 184),
+            code_bg: egui::Color32::from_rgb(16, 18, 22),
+            text: egui::Color32::from_rgb(236, 239, 245),
+            muted: egui::Color32::from_rgb(156, 164, 180),
             accent,
             accent_text,
-            btn_idle: egui::Color32::from_rgb(54, 59, 70),
+            btn_idle: egui::Color32::from_rgb(42, 46, 56),
             btn_idle_text: egui::Color32::from_rgb(236, 240, 246),
             edit_hl: w,
+            is_oled: false,
+            is_light: false,
         },
-        // Warm cream Light theme anchored on #F7F1E6 (247, 241, 230)
+        // Warm Matte Light anchored on #F7F1E6 (247, 241, 230)
         ThemeMode::Light if edit_mode => {
             let ink = egui::Color32::from_rgb(32, 28, 24);
             UiPalette {
-                canvas: egui::Color32::from_rgb(234, 226, 212),
+                canvas: egui::Color32::from_rgb(237, 229, 215),
                 card_bg: egui::Color32::from_rgb(247, 241, 230),
                 card_border: ink,
+                card_top_hl: egui::Color32::from_rgb(255, 251, 242),
+                well_bg: egui::Color32::from_rgb(230, 222, 201),
+                row_hover: egui::Color32::from_rgb(236, 227, 211),
+                shadow_color: egui::Color32::from_rgba_unmultiplied(44, 34, 22, 24),
                 item_bg: egui::Color32::from_rgb(239, 232, 219),
                 item_border: egui::Color32::from_rgb(156, 147, 132),
                 item_sel_bg: egui::Color32::from_rgb(224, 215, 199),
                 item_sel_border: ink,
                 sub_sel_bg: egui::Color32::from_rgb(224, 215, 199),
                 sub_sel_border: ink,
-                code_bg: egui::Color32::from_rgb(230, 222, 207),
+                code_bg: egui::Color32::from_rgb(230, 222, 201),
                 text: ink,
                 muted: egui::Color32::from_rgb(96, 88, 77),
                 accent,
                 accent_text,
-                btn_idle: egui::Color32::from_rgb(226, 218, 203),
+                btn_idle: egui::Color32::from_rgb(230, 222, 207),
                 btn_idle_text: ink,
                 edit_hl: ink,
+                is_oled: false,
+                is_light: true,
             }
         }
         ThemeMode::Light => {
@@ -164,20 +205,26 @@ pub(crate) fn palette_for(mode: ThemeMode, accent_rgb: [u8; 3], edit_mode: bool)
                 canvas: egui::Color32::from_rgb(237, 229, 215),
                 card_bg: paper,
                 card_border: egui::Color32::from_rgb(209, 199, 183),
+                card_top_hl: egui::Color32::from_rgb(255, 251, 242),
+                well_bg: egui::Color32::from_rgb(230, 222, 201),
+                row_hover: egui::Color32::from_rgb(236, 227, 211),
+                shadow_color: egui::Color32::from_rgba_unmultiplied(44, 34, 22, 20),
                 item_bg: egui::Color32::from_rgb(241, 234, 221),
-                item_border: egui::Color32::from_rgb(216, 206, 190),
-                item_sel_bg: blend_color(paper, accent, 0.16),
+                item_border: egui::Color32::from_rgb(212, 202, 186),
+                item_sel_bg: blend_color(paper, accent, 0.14),
                 item_sel_border: accent,
-                sub_sel_bg: blend_color(paper, em_warm, 0.16),
+                sub_sel_bg: blend_color(paper, em_warm, 0.14),
                 sub_sel_border: em_warm,
-                code_bg: egui::Color32::from_rgb(232, 224, 210),
+                code_bg: egui::Color32::from_rgb(230, 222, 201),
                 text: ink,
                 muted: egui::Color32::from_rgb(106, 98, 86),
                 accent,
                 accent_text,
-                btn_idle: egui::Color32::from_rgb(230, 222, 207),
+                btn_idle: egui::Color32::from_rgb(232, 224, 209),
                 btn_idle_text: ink,
                 edit_hl: ink,
+                is_oled: false,
+                is_light: true,
             }
         }
     }
@@ -268,27 +315,50 @@ pub(crate) fn apply_app_theme(
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, idle_txt);
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(8);
 
-    let hovered_bg = blend_color(pal.btn_idle, active_accent, 0.22);
-    let hovered_txt = contrast_on(hovered_bg);
+    let hovered_bg = if pal.is_oled {
+        egui::Color32::BLACK
+    } else {
+        blend_color(pal.btn_idle, active_accent, 0.20)
+    };
+    let hovered_txt = if pal.is_oled {
+        pal.text
+    } else {
+        contrast_on(hovered_bg)
+    };
     visuals.widgets.hovered.bg_fill = hovered_bg;
     visuals.widgets.hovered.weak_bg_fill = hovered_bg;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, active_accent);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(if pal.is_oled { 1.25 } else { 1.0 }, active_accent);
     visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.5, hovered_txt);
-    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(8);
+    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
 
-    visuals.widgets.active.bg_fill = active_accent;
-    visuals.widgets.active.weak_bg_fill = active_accent;
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, active_accent);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5, active_text);
-    visuals.widgets.active.corner_radius = egui::CornerRadius::same(8);
+    if pal.is_oled {
+        visuals.widgets.active.bg_fill = egui::Color32::BLACK;
+        visuals.widgets.active.weak_bg_fill = egui::Color32::BLACK;
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, active_accent);
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5, active_accent);
+    } else {
+        visuals.widgets.active.bg_fill = active_accent;
+        visuals.widgets.active.weak_bg_fill = active_accent;
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, active_accent);
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.5, active_text);
+    }
+    visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
 
-    let open_bg = blend_color(pal.btn_idle, active_accent, 0.18);
-    let open_txt = contrast_on(open_bg);
+    let open_bg = if pal.is_oled {
+        egui::Color32::BLACK
+    } else {
+        blend_color(pal.btn_idle, active_accent, 0.16)
+    };
+    let open_txt = if pal.is_oled {
+        pal.text
+    } else {
+        contrast_on(open_bg)
+    };
     visuals.widgets.open.bg_fill = open_bg;
     visuals.widgets.open.weak_bg_fill = open_bg;
     visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, active_accent);
     visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, open_txt);
-    visuals.widgets.open.corner_radius = egui::CornerRadius::same(8);
+    visuals.widgets.open.corner_radius = egui::CornerRadius::same(6);
 
     visuals.selection.bg_fill = active_accent;
     visuals.selection.stroke = egui::Stroke::new(1.0, active_text);
@@ -433,4 +503,40 @@ pub(crate) fn file_dialog_in(dir: &str) -> rfd::FileDialog {
         dlg = dlg.set_directory(p);
     }
     dlg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oled_black_keeps_all_surfaces_pure_black() {
+        for edit in [false, true] {
+            let p = palette_for(ThemeMode::OledBlack, [59, 130, 246], edit);
+            assert!(p.is_oled);
+            assert_eq!(p.canvas, egui::Color32::BLACK);
+            assert_eq!(p.card_bg, egui::Color32::BLACK);
+            assert_eq!(p.well_bg, egui::Color32::BLACK);
+            assert_eq!(p.row_hover, egui::Color32::BLACK);
+            assert_eq!(p.item_bg, egui::Color32::BLACK);
+            assert_eq!(p.item_sel_bg, egui::Color32::BLACK);
+            assert_eq!(p.sub_sel_bg, egui::Color32::BLACK);
+            assert_eq!(p.code_bg, egui::Color32::BLACK);
+            assert_eq!(p.btn_idle, egui::Color32::BLACK);
+            assert_ne!(p.card_border, egui::Color32::BLACK);
+        }
+    }
+
+    #[test]
+    fn dark_grey_and_light_have_distinct_elevation_layers() {
+        let g = palette_for(ThemeMode::Grey, [59, 130, 246], false);
+        assert!(!g.is_oled && !g.is_light);
+        assert_ne!(g.canvas, g.card_bg);
+        assert_ne!(g.card_bg, g.well_bg);
+
+        let l = palette_for(ThemeMode::Light, [59, 130, 246], false);
+        assert!(!l.is_oled && l.is_light);
+        assert_ne!(l.canvas, l.card_bg);
+        assert_ne!(l.card_bg, l.well_bg);
+    }
 }

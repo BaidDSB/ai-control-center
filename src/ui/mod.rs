@@ -1,11 +1,13 @@
 mod console;
 mod drawer;
+mod fonts;
 mod header;
 mod inspector;
 mod setup;
 mod sidebar;
 pub(crate) mod theme;
 mod tray;
+mod widgets;
 
 use crate::config::{
     parse_help_markdown, parse_help_markdown_str, scan_gguf_models, GgufInfo, HelpMap, StackConfig,
@@ -153,6 +155,7 @@ impl ControlCenterApp {
     }
 
     fn new(ctx: egui::Context, patch: AppPatch) -> Self {
+        fonts::install_fonts(&ctx);
         let mut cfg = StackConfig::load_with_hooks(
             patch.default_config_fn,
             patch.legacy_migrator_fn,
