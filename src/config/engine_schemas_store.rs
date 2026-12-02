@@ -2,6 +2,7 @@ use super::engine_schema::{
     ALL_ENGINE_SCHEMAS, EngineModelFormat, EngineOptionKind, EngineOptionSpec, EnginePortStyle,
     EngineSchema, SCHEMA_GENERIC_CUSTOM,
 };
+#[cfg(target_os = "windows")]
 use crate::platform::CommandExtPlatform;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
