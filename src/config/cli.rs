@@ -2132,6 +2132,12 @@ impl ModelProfile {
             args.push(self.single.parallel_slots.to_string());
         }
 
+        crate::config::append_override_cli_args(
+            schema.schema_id,
+            |k| self.single.engine_opts.get(k).map(String::as_str),
+            &mut args,
+        );
+
         for sec in schema.sections {
             for opt in sec.options {
                 if !opt.is_visible_for_probed(probed_flags) {

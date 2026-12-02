@@ -1,3 +1,5 @@
+pub mod engine_overrides;
+pub use engine_overrides::{CustomEngineOption, append_override_cli_args, default_overrides_path, extra_options_for_schema, init_engine_overrides, last_overrides_status, merged_select_options, open_overrides_file_in_editor, reload_default_engine_overrides};
 pub use routing::{AdaptedLaunchPlan, LaunchAdapterFn, run_launch_adapter, set_launch_adapter};
 pub mod cli;
 pub mod engine_schema;

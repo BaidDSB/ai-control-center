@@ -1232,6 +1232,11 @@ pub(crate) fn render_schema_spec_inspector(
                                 }
                             }
                             EngineOptionKind::Select { options, default } => {
+                                let merged = crate::config::merged_select_options(
+                                    schema.schema_id,
+                                    opt.key,
+                                    options,
+                                );
                                 let mut cur = spec
                                     .engine_opts
                                     .get(opt.key)
@@ -1245,10 +1250,10 @@ pub(crate) fn render_schema_spec_inspector(
                                     opt.key,
                                 ))
                                 .selected_text(&cur)
-                                .width(130.0)
+                                .width(150.0)
                                 .show_ui(ui, |ui| {
-                                    for &choice in options {
-                                        ui.selectable_value(&mut cur, choice.to_string(), choice);
+                                    for choice in &merged {
+                                        ui.selectable_value(&mut cur, choice.clone(), choice);
                                     }
                                 });
                                 if cur != prev {
@@ -1300,12 +1305,186 @@ pub(crate) fn render_schema_spec_inspector(
             });
     }
 
+    let ext_opts = crate::config::extra_options_for_schema(schema.schema_id);
+    if !ext_opts.is_empty() {
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new("External Overrides (engine_overrides.toml)")
+            .id_salt((id_salt, schema.schema_id, "ext_overrides"))
+            .default_open(true)
+            .show(ui, |ui| {
+                for opt in &ext_opts {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(&opt.label).on_hover_text(&opt.tooltip);
+                        match opt.kind.trim().to_ascii_lowercase().as_str() {
+                            "bool" => {
+                                let def = matches!(
+                                    opt.default.trim().to_ascii_lowercase().as_str(),
+                                    "1" | "true" | "yes" | "on"
+                                );
+                                let mut on = spec
+                                    .engine_opts
+                                    .get(&opt.key)
+                                    .map(|r| {
+                                        matches!(
+                                            r.trim().to_ascii_lowercase().as_str(),
+                                            "1" | "true" | "yes" | "on"
+                                        )
+                                    })
+                                    .unwrap_or(def);
+                                if ui.checkbox(&mut on, "").on_hover_text(&opt.tooltip).changed() {
+                                    if on == def {
+                                        spec.engine_opts.remove(&opt.key);
+                                    } else {
+                                        spec.engine_opts.insert(
+                                            opt.key.clone(),
+                                            if on { "true" } else { "false" }.to_string(),
+                                        );
+                                    }
+                                }
+                            }
+                            "int" => {
+                                let def = opt.default.trim().parse::<i64>().unwrap_or(0);
+                                let mut cur = spec
+                                    .engine_opts
+                                    .get(&opt.key)
+                                    .and_then(|s| s.trim().parse::<i64>().ok())
+                                    .unwrap_or(def);
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut cur)
+                                            .range((opt.min as i64)..=(opt.max as i64)),
+                                    )
+                                    .on_hover_text(&opt.tooltip)
+                                    .changed()
+                                {
+                                    if cur == def {
+                                        spec.engine_opts.remove(&opt.key);
+                                    } else {
+                                        spec.engine_opts.insert(opt.key.clone(), cur.to_string());
+                                    }
+                                }
+                            }
+                            "float" => {
+                                let def = opt.default.trim().parse::<f32>().unwrap_or(0.0);
+                                let mut cur = spec
+                                    .engine_opts
+                                    .get(&opt.key)
+                                    .and_then(|s| s.trim().parse::<f32>().ok())
+                                    .unwrap_or(def);
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut cur)
+                                            .speed(opt.step)
+                                            .range((opt.min as f32)..=(opt.max as f32)),
+                                    )
+                                    .on_hover_text(&opt.tooltip)
+                                    .changed()
+                                {
+                                    if (cur - def).abs() < 1e-4 {
+                                        spec.engine_opts.remove(&opt.key);
+                                    } else {
+                                        spec.engine_opts
+                                            .insert(opt.key.clone(), format!("{cur:.2}"));
+                                    }
+                                }
+                            }
+                            "select" => {
+                                let mut cur = spec
+                                    .engine_opts
+                                    .get(&opt.key)
+                                    .cloned()
+                                    .unwrap_or_else(|| opt.default.clone());
+                                let prev = cur.clone();
+                                egui::ComboBox::from_id_salt((
+                                    id_salt,
+                                    schema.schema_id,
+                                    "ext",
+                                    &opt.key,
+                                ))
+                                .selected_text(&cur)
+                                .width(150.0)
+                                .show_ui(ui, |ui| {
+                                    for choice in &opt.options {
+                                        ui.selectable_value(&mut cur, choice.clone(), choice);
+                                    }
+                                });
+                                if cur != prev {
+                                    if cur.eq_ignore_ascii_case(&opt.default) {
+                                        spec.engine_opts.remove(&opt.key);
+                                    } else {
+                                        spec.engine_opts.insert(opt.key.clone(), cur);
+                                    }
+                                }
+                            }
+                            _ => {
+                                let mut cur = spec
+                                    .engine_opts
+                                    .get(&opt.key)
+                                    .cloned()
+                                    .unwrap_or_else(|| opt.default.clone());
+                                if pasteable_singleline(ui, &mut cur, 195.0, &opt.placeholder)
+                                    .on_hover_text(&opt.tooltip)
+                                    .changed()
+                                {
+                                    if cur.trim() == opt.default.trim() {
+                                        spec.engine_opts.remove(&opt.key);
+                                    } else {
+                                        spec.engine_opts.insert(opt.key.clone(), cur);
+                                    }
+                                }
+                            }
+                        }
+                        if show_hints && !opt.hint_tag.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&opt.hint_tag)
+                                    .size(10.0)
+                                    .strong()
+                                    .color(pal.muted),
+                            );
+                        }
+                    });
+                    if show_hints && !opt.tooltip.is_empty() {
+                        ui.label(
+                            egui::RichText::new(&opt.tooltip)
+                                .size(10.0)
+                                .color(pal.muted),
+                        );
+                    }
+                }
+            });
+    }
+
     // Extra / Custom Flags passthrough
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.label("Extra Flags:")
             .on_hover_text("Optional extra CLI flags appended verbatim to the generated engine command.");
         pasteable_singleline(ui, &mut spec.extra_args, 330.0, "--any-extra-flag value");
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .small_button("Edit engine_overrides.toml")
+            .on_hover_text(format!(
+                "Open {} to add new dropdown values or custom flags without recompiling.",
+                crate::config::default_overrides_path().display()
+            ))
+            .clicked()
+        {
+            crate::config::open_overrides_file_in_editor();
+        }
+        if ui
+            .small_button("Reload Overrides")
+            .on_hover_text("Re-read engine_overrides.toml immediately (no restart needed).")
+            .clicked()
+        {
+            crate::config::reload_default_engine_overrides();
+        }
+        let ov_status = crate::config::last_overrides_status();
+        if !ov_status.is_empty() {
+            ui.label(egui::RichText::new(ov_status).size(10.5).color(pal.muted));
+        }
     });
 }
 
