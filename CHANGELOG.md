@@ -13,9 +13,8 @@ All notable changes to **AI Control Center** are documented here.
 - **Unified Live-Reloadable `engine_schemas.toml`:** Auto-generates an external `engine_schemas.toml` beside `control_center_config_v3.toml` serving as the runtime source of truth for all 7 engine families (`llama_cpp`, `polystrata`, `rustingstrata`, `strata`, `basalt`, `maya`, `generic_custom`)—including dropdown choices, presets, flags, and extra sections—with in-app **Edit `engine_schemas.toml`**, **Reload Schemas** (no restart/recompile), and **Reset Defaults** (`.toml.bak` backup) controls.
 
 ### Changed
-- Replaced the flat profile engine dropdown in Edit Mode with paired **Engine Family** and **Version** pickers, and added `8k`–`256k` quick context presets plus expanded PolyStrata KV (`q4_0`, `k8v4`, `int8k`), Attn Requant (`q6_k`, `q8_0`), and numeric Thinking Effort labels.
+- Replaced the flat profile engine dropdown in Edit Mode with paired **Engine Family** and **Version** pickers, and added `8k`-`256k` quick context presets plus expanded PolyStrata KV (`q4_0`, `k8v4`, `int8k`), Attn Requant (`q6_k`, `q8_0`), and numeric Thinking Effort labels.
 - Expanded the unit test suite to 63 Core / 69 Plus tests covering schema auto-migration, `--help`/`--version` flag parsing, PolyStrata preset & probe gating, multi-engine CLI generation, two-way sync, format-aware scanning, live CLI diffs, and `engine_schemas.toml` round-tripping.
-
 ## [v1.4.0] - 2026-12-01
 
 ### Added
