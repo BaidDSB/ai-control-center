@@ -2566,6 +2566,28 @@ impl crate::config::StackConfig {
             lines.push(format!("$env:{k} = \"{v}\""));
         }
         let port_s = prof.port.to_string();
+        let (schema, _) = self.resolve_profile_engine_schema_and_probe(prof);
+        if let Ok(Some(plan)) =
+            crate::config::run_launch_adapter(self, prof, schema, &port_s, false, false)
+        {
+            if let Some(note) = plan.note {
+                lines.push(format!("# {note}"));
+            }
+            for (k, v) in plan.envs {
+                lines.push(format!("$env:{k} = \"{v}\""));
+            }
+            let cmd = format!(
+                "{} {}",
+                quote_for_swap(&plan.exe.to_string_lossy()),
+                plan.args
+                    .into_iter()
+                    .map(|a| quote_for_swap(&a))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            lines.push(cmd);
+            return lines.join("\n");
+        }
         let args = self.build_profile_launch_args(prof, &port_s, resolved_rpc);
         let cmd = format!(
             "{} {}",

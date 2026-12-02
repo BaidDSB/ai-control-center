@@ -1,6 +1,55 @@
+use super::engine_schema::EngineSchema;
 use super::schema::{EnginePreset, ModelDirs, ModelProfile, RoutingSet, StackConfig};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Debug)]
+pub struct AdaptedLaunchPlan {
+    pub exe: PathBuf,
+    pub work_dir: PathBuf,
+    pub args: Vec<String>,
+    pub envs: Vec<(String, String)>,
+    pub check_endpoint: Option<&'static str>,
+    pub note: Option<String>,
+}
+
+pub type LaunchAdapterFn = fn(
+    cfg: &StackConfig,
+    prof: &ModelProfile,
+    schema: &EngineSchema,
+    port_token: &str,
+    for_swap: bool,
+    prepare_files: bool,
+) -> Result<Option<AdaptedLaunchPlan>, String>;
+
+static LAUNCH_ADAPTER: OnceLock<Mutex<Option<LaunchAdapterFn>>> = OnceLock::new();
+
+pub fn set_launch_adapter(adapter: Option<LaunchAdapterFn>) {
+    let lock = LAUNCH_ADAPTER.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        *guard = adapter;
+    }
+}
+
+pub fn run_launch_adapter(
+    cfg: &StackConfig,
+    prof: &ModelProfile,
+    schema: &EngineSchema,
+    port_token: &str,
+    for_swap: bool,
+    prepare_files: bool,
+) -> Result<Option<AdaptedLaunchPlan>, String> {
+    let adapter = LAUNCH_ADAPTER
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|g| *g);
+    match adapter {
+        Some(f) => f(cfg, prof, schema, port_token, for_swap, prepare_files),
+        None => Ok(None),
+    }
+}
 
 impl ModelProfile {
     fn ensure_swap_port_in_args(args: &mut Vec<String>, host: &str) {
@@ -425,6 +474,30 @@ impl StackConfig {
     ) -> (String, Vec<String>, &'static str) {
         let (schema, probed) = self.resolve_profile_engine_schema_and_probe(prof);
         let extra_env = self.resolve_profile_env_vars(prof);
+
+        if let Ok(Some(plan)) = run_launch_adapter(self, prof, schema, "${PORT}", true, false) {
+            let mut env_vars: Vec<String> = plan
+                .envs
+                .into_iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            for (k, v) in extra_env {
+                let prefix = format!("{k}=");
+                if !env_vars.iter().any(|e| e.starts_with(&prefix)) {
+                    env_vars.push(format!("{k}={v}"));
+                }
+            }
+            if prof.should_disable_cuda_pinned() {
+                env_vars.push("GGML_CUDA_NO_PINNED=1".to_string());
+            }
+            let mut parts = Vec::with_capacity(plan.args.len() + 1);
+            parts.push(quote_for_swap(&plan.exe.to_string_lossy()));
+            for a in plan.args {
+                parts.push(quote_for_swap(&a));
+            }
+            let default_ep = plan.check_endpoint.unwrap_or("");
+            return (parts.join(" "), env_vars, default_ep);
+        }
 
         if schema.uses_llama_cpp_inspector || schema.schema_id == "generic_custom" {
             let (cmd, mut env_vars) = prof.build_swap_cmd_and_env_with_dirs(

@@ -1,3 +1,4 @@
+pub use routing::{AdaptedLaunchPlan, LaunchAdapterFn, run_launch_adapter, set_launch_adapter};
 pub mod cli;
 pub mod engine_schema;
 pub mod gguf;

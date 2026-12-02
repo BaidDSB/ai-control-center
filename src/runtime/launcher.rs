@@ -197,12 +197,10 @@ pub fn sync_live_llama_swap_yaml_with_overrides(
     let (rpc_reachable, _, _) = resolve_set_rpc_for_launch(cfg, &linked, forced_rpc)?;
     for p in &linked {
         let (eff_p, resolved_rpc, _) = cfg.resolve_slot_profile(p, rpc_reachable);
-        let (cmd_check, _) = eff_p.build_swap_cmd_and_env_with_dirs(
-            cfg.model_dirs(),
-            &cfg.llama_dir,
-            &cfg.saved_engines,
-            resolved_rpc.as_deref(),
-        );
+        let (schema, _) = cfg.resolve_profile_engine_schema_and_probe(eff_p);
+        let _ = crate::config::run_launch_adapter(cfg, eff_p, schema, "${PORT}", true, true)?;
+        let (cmd_check, _, _) =
+            cfg.build_swap_cmd_and_env_for_profile(eff_p, resolved_rpc.as_deref());
         if !cmd_check.contains("${PORT}") {
             return Err(format!("profile '{}' is missing {{port}}/{{addr}}", eff_p.name));
         }
@@ -389,14 +387,6 @@ pub fn launch_single_profile_detailed(
     let engine_kind = eff_profile.effective_engine_kind();
     let engine_dir = eff_profile.effective_engine_dir(&cfg.llama_dir);
     let engine_exe = eff_profile.effective_engine_exe();
-    let exe = Path::new(engine_dir).join(engine_exe);
-
-    if !exe.exists() {
-        return Err(format!(
-            "Engine executable '{engine_exe}' not found at {}",
-            exe.display()
-        ));
-    }
     let model_path = Path::new(&cfg.models_dir).join(&eff_profile.single.model_rel_path);
     if !model_path.exists() {
         return Err(format!("Model file not found: {}", model_path.display()));
@@ -424,6 +414,33 @@ pub fn launch_single_profile_detailed(
         }
     }
 
+    let port_s = eff_profile.port.to_string();
+    let (schema, _) = cfg.resolve_profile_engine_schema_and_probe(eff_profile);
+    let adapted =
+        crate::config::run_launch_adapter(cfg, eff_profile, schema, &port_s, false, true)?;
+
+    let (exe, work_dir, args, adapter_envs, adapter_note) = if let Some(plan) = adapted {
+        (plan.exe, plan.work_dir, plan.args, plan.envs, plan.note)
+    } else {
+        (
+            Path::new(engine_dir).join(engine_exe),
+            Path::new(engine_dir).to_path_buf(),
+            cfg.build_profile_launch_args(eff_profile, &port_s, resolved_rpc.as_deref()),
+            Vec::new(),
+            None,
+        )
+    };
+
+    if !exe.exists() {
+        return Err(format!(
+            "Engine executable '{}' not found at {}",
+            exe.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(engine_exe),
+            exe.display()
+        ));
+    }
+
     let stopped_prev = stop_tracked_backend();
     let probe_host = normalize_probe_host(&cfg.server_host);
     if stopped_prev {
@@ -436,10 +453,11 @@ pub fn launch_single_profile_detailed(
         ));
     }
 
-    let port_s = eff_profile.port.to_string();
-    let args = cfg.build_profile_launch_args(eff_profile, &port_s, resolved_rpc.as_deref());
     let disable_pinned = eff_profile.should_disable_cuda_pinned();
     let mut headers = vec![format!("[ENGINE] {engine_kind} -> {}", exe.display())];
+    if let Some(note) = &adapter_note {
+        headers.push(note.clone());
+    }
     if let Some(note) = &rpc_note {
         headers.push(note.clone());
     }
@@ -449,11 +467,21 @@ pub fn launch_single_profile_detailed(
         headers.push("[ENV] GGML_CUDA_NO_PINNED=1".to_string());
         envs.push(("GGML_CUDA_NO_PINNED", "1"));
     }
-    for (k, v) in &extra_env_owned {
+    for (k, v) in &adapter_envs {
         headers.push(format!("[ENV] {k}={v}"));
         envs.push((k.as_str(), v.as_str()));
     }
-    headers.push(format!("[LAUNCH] {engine_exe} {}", args.join(" ")));
+    for (k, v) in &extra_env_owned {
+        if !envs.iter().any(|(ek, _)| ek == k) {
+            headers.push(format!("[ENV] {k}={v}"));
+            envs.push((k.as_str(), v.as_str()));
+        }
+    }
+    let launch_exe_name = exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(engine_exe);
+    headers.push(format!("[LAUNCH] {launch_exe_name} {}", args.join(" ")));
 
     let label = cfg
         .find_profile_with_group(&eff_profile.id)
@@ -469,7 +497,7 @@ pub fn launch_single_profile_detailed(
 
     spawn_monitored(
         &exe,
-        Path::new(engine_dir),
+        &work_dir,
         &args,
         &envs,
         cfg.use_external_cmd_windows,
@@ -703,14 +731,18 @@ pub fn launch_routing_set_detailed(
     if !swap_exe.exists() {
         return Err(format!("{swap_name} not found at {}", swap_exe.display()));
     }
+    let mut adapter_notes: Vec<String> = Vec::new();
     for p in &linked {
         let (eff_p, resolved_rpc, _) = cfg.resolve_slot_profile(p, rpc_reachable);
-        let (cmd_check, _) = eff_p.build_swap_cmd_and_env_with_dirs(
-            cfg.model_dirs(),
-            &cfg.llama_dir,
-            &cfg.saved_engines,
-            resolved_rpc.as_deref(),
-        );
+        let (schema, _) = cfg.resolve_profile_engine_schema_and_probe(eff_p);
+        if let Some(plan) =
+            crate::config::run_launch_adapter(cfg, eff_p, schema, "${PORT}", true, true)?
+            && let Some(note) = plan.note
+        {
+            adapter_notes.push(note);
+        }
+        let (cmd_check, _, _) =
+            cfg.build_swap_cmd_and_env_for_profile(eff_p, resolved_rpc.as_deref());
         if !cmd_check.contains("${PORT}") {
             return Err(format!(
                 "Profile '{}' uses a custom engine with no launch flags. Set Custom Flags on the profile (or Default Args on the engine) including {{model}} and {{port}}/{{addr}} (e.g. serve --model {{model}} --ctx {{ctx}} --addr {{addr}}).",
@@ -738,6 +770,9 @@ pub fn launch_routing_set_detailed(
         listen,
         eff_init_prof.swap_model_id()
     )];
+    for note in adapter_notes {
+        headers.push(note);
+    }
     if let Some(note) = &rpc_note {
         headers.push(note.clone());
     }
