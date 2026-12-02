@@ -400,14 +400,43 @@ static POLYSTRATA_TUNING_OPTS: &[EngineOptionSpec] = &[
 
 static POLYSTRATA_KV_SPEC_OPTS: &[EngineOptionSpec] = &[
     EngineOptionSpec {
+        key: "reasoning_effort",
+        label: "Thinking Effort",
+        tooltip: "Inkling 2 Mini thinking level written to config (`none`=0, `minimal`=0.1, `low`=0.2, `medium`=0.4, `0.7`, `high`=0.9, `xhigh`=0.99).",
+        hint_tag: "[Quality]",
+        cli_flag: "--reasoning-effort",
+        aliases: &[],
+        kind: EngineOptionKind::Select {
+            options: &["default", "none", "minimal", "low", "medium", "0.7", "high", "xhigh"],
+            default: "default",
+        },
+        required_probed_flag: None,
+    },
+    EngineOptionSpec {
+        key: "loopcd_hidden",
+        label: "LoopCD-Hidden",
+        tooltip: "Optional LoopCD-Hidden extrapolation at loop exit (`0.00` = off; e.g. `0.20` on UD-Q2_K_XL or low thinking effort).",
+        hint_tag: "[Quality]",
+        cli_flag: "--loopcd-hidden",
+        aliases: &[],
+        kind: EngineOptionKind::FloatRange {
+            min: 0.0,
+            max: 1.0,
+            step: 0.05,
+            default: 0.0,
+            omit_default: true,
+        },
+        required_probed_flag: None,
+    },
+    EngineOptionSpec {
         key: "kv",
         label: "KV Cache Type",
-        tooltip: "KV cache precision (`fp8` / `int8` saves VRAM for extra cached experts).",
+        tooltip: "KV cache precision (`fp8` / `q8_0` saves ~50% KV VRAM at 128k-256k context).",
         hint_tag: "[VRAM]",
         cli_flag: "--kv",
         aliases: &[],
         kind: EngineOptionKind::Select {
-            options: &["default", "fp8", "int8", "fp16"],
+            options: &["default", "fp8", "q8_0", "int8", "fp16"],
             default: "default",
         },
         required_probed_flag: Some("--kv"),
