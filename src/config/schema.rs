@@ -101,6 +101,180 @@ impl EnginePreset {
     }
 }
 
+pub const KNOWN_ENGINE_SCHEMAS: &[(&str, &str)] = &[
+    ("llama_cpp", "llama.cpp (Mainline / TurboQuant / ik_llama)"),
+    ("polystrata", "PolyStrata (strata-poly)"),
+    ("rustingstrata", "RustingStrata"),
+    ("strata", "Strata (Niko1221)"),
+    ("basalt", "Basalt (Blackwell sm_120)"),
+    ("maya", "Project Maya (maya / maya-ik2)"),
+    ("generic_custom", "Generic / Custom CLI"),
+];
+
+pub fn schema_display_name(schema_id: &str) -> &'static str {
+    KNOWN_ENGINE_SCHEMAS
+        .iter()
+        .find(|(id, _)| *id == schema_id)
+        .map(|(_, name)| *name)
+        .unwrap_or("Generic / Custom CLI")
+}
+
+pub fn default_llama_schema_id() -> String {
+    "llama_cpp".to_string()
+}
+
+pub fn infer_schema_id(label: &str, engine_kind: &str, exe_name: &str) -> String {
+    let probe = format!("{} {}", label.to_lowercase(), exe_name.to_lowercase());
+    if probe.contains("polystrata") || probe.contains("strata-poly") || probe.contains("poly_strata") {
+        "polystrata".to_string()
+    } else if probe.contains("rusting") {
+        "rustingstrata".to_string()
+    } else if probe.contains("basalt") {
+        "basalt".to_string()
+    } else if probe.contains("maya") || probe.contains("ik2") {
+        "maya".to_string()
+    } else if probe.contains("strata") {
+        "strata".to_string()
+    } else if engine_kind == "llama_cpp"
+        || probe.contains("llama")
+        || probe.contains("turboquant")
+        || probe.contains("ik_llama")
+    {
+        "llama_cpp".to_string()
+    } else {
+        "generic_custom".to_string()
+    }
+}
+
+pub fn default_exe_for_schema(schema_id: &str) -> String {
+    match schema_id {
+        "llama_cpp" => crate::platform::default_exe_name("llama-server"),
+        "rustingstrata" => crate::platform::default_exe_name("rustingstrata"),
+        "polystrata" | "strata" => crate::platform::default_exe_name("strata"),
+        "basalt" => crate::platform::default_exe_name("basalt"),
+        "maya" => {
+            if cfg!(windows) {
+                "START-MAYA.bat".to_string()
+            } else {
+                "maya.sh".to_string()
+            }
+        }
+        _ => crate::platform::default_exe_name("server"),
+    }
+}
+
+pub fn default_args_for_schema(schema_id: &str) -> &'static str {
+    match schema_id {
+        "llama_cpp" => "",
+        "rustingstrata" => "serve --model {model} --gpu --ctx {ctx} --addr {addr}",
+        "polystrata" => "--engine strata-poly --model {model} --max-context {ctx} --port {port}",
+        "strata" => "--engine strata --model {model} --context {ctx} --port {port}",
+        "basalt" => "serve {model} --max-context {ctx} --port {port}",
+        "maya" => "--model {model} --host {host} --port {port}",
+        _ => "serve --model {model} --ctx {ctx} --addr {addr}",
+    }
+}
+
+pub fn schema_is_llama_cpp(schema_id: &str) -> bool {
+    schema_id.trim().eq_ignore_ascii_case("llama_cpp")
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineVersion {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub version_label: String,
+    #[serde(default)]
+    pub dir_path: String,
+    #[serde(default = "default_llama_exe")]
+    pub exe_name: String,
+    #[serde(default)]
+    pub default_args: String,
+    #[serde(default)]
+    pub color_rgb_override: Option<[u8; 3]>,
+    #[serde(default)]
+    pub env_vars: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub detected_version: String,
+    #[serde(default)]
+    pub probed_flags: Vec<String>,
+}
+
+impl Default for EngineVersion {
+    fn default() -> Self {
+        Self {
+            id: "default".to_string(),
+            version_label: "Default".to_string(),
+            dir_path: String::new(),
+            exe_name: default_llama_exe(),
+            default_args: String::new(),
+            color_rgb_override: None,
+            env_vars: std::collections::BTreeMap::new(),
+            detected_version: String::new(),
+            probed_flags: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineFamily {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_llama_schema_id")]
+    pub schema_id: String,
+    #[serde(default)]
+    pub color_rgb: Option<[u8; 3]>,
+    #[serde(default)]
+    pub default_env: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub versions: Vec<EngineVersion>,
+}
+
+impl EngineFamily {
+    pub fn preset_label_for(&self, ver: &EngineVersion) -> String {
+        let fam = self.name.trim();
+        let vlbl = ver.version_label.trim();
+        if vlbl.is_empty()
+            || vlbl.eq_ignore_ascii_case("default")
+            || vlbl.eq_ignore_ascii_case(fam)
+        {
+            fam.to_string()
+        } else if fam.is_empty() || vlbl.to_lowercase().contains(&fam.to_lowercase()) {
+            vlbl.to_string()
+        } else {
+            format!("{fam} ({vlbl})")
+        }
+    }
+
+    pub fn effective_color_for(&self, ver: &EngineVersion) -> Option<[u8; 3]> {
+        ver.color_rgb_override.or(self.color_rgb)
+    }
+
+    pub fn default_llama_cpp(llama_exe: &str) -> Self {
+        Self {
+            id: "llama-cpp".to_string(),
+            name: "llama.cpp".to_string(),
+            schema_id: "llama_cpp".to_string(),
+            color_rgb: Some([59, 130, 246]),
+            default_env: std::collections::BTreeMap::new(),
+            versions: vec![EngineVersion {
+                id: "llama-cpp-default".to_string(),
+                version_label: "Default".to_string(),
+                dir_path: String::new(),
+                exe_name: llama_exe.to_string(),
+                default_args: String::new(),
+                color_rgb_override: None,
+                env_vars: std::collections::BTreeMap::new(),
+                detected_version: String::new(),
+                probed_flags: Vec::new(),
+            }],
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ModelSpec {
     pub slot_name: String,
@@ -188,6 +362,8 @@ pub struct ModelSpec {
     #[serde(default)]
     pub rpc_fallback_profile_id: String,
     pub extra_args: String,
+    #[serde(default)]
+    pub engine_opts: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for ModelSpec {
@@ -254,6 +430,7 @@ impl Default for ModelSpec {
             rpc_policy: None,
             rpc_fallback_profile_id: String::new(),
             extra_args: String::new(),
+            engine_opts: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -280,6 +457,10 @@ pub struct ModelProfile {
     pub engine_dir_override: String,
     #[serde(default)]
     pub engine_exe_override: String,
+    #[serde(default)]
+    pub engine_family_id: String,
+    #[serde(default)]
+    pub engine_version_id: String,
     #[serde(default = "default_host")]
     pub host: String,
     #[serde(default = "default_port")]
@@ -310,6 +491,8 @@ impl Default for ModelProfile {
             engine_kind: String::new(),
             engine_dir_override: String::new(),
             engine_exe_override: String::new(),
+            engine_family_id: String::new(),
+            engine_version_id: String::new(),
             host: "127.0.0.1".to_string(),
             port: 8080,
             use_manual_flags: false,
@@ -711,6 +894,8 @@ pub struct StackConfig {
     pub help_md_path: String,
     #[serde(default)]
     pub saved_engines: Vec<EnginePreset>,
+    #[serde(default)]
+    pub engine_families: Vec<EngineFamily>,
     pub models_dir: String,
     #[serde(default)]
     pub mmproj_dir: String,
@@ -1165,6 +1350,7 @@ impl StackConfig {
                     }
                     cfg.migrate_legacy_rpc_to_secondary_node();
                     if let Some(post) = post_load_fn { post(&mut cfg); }
+                    cfg.ensure_engine_families_migrated();
                     return cfg;
                 }
             } else {
@@ -1189,6 +1375,7 @@ impl StackConfig {
                 }
                 migrated.migrate_legacy_rpc_to_secondary_node();
                 if let Some(post) = post_load_fn { post(&mut migrated); }
+                migrated.ensure_engine_families_migrated();
                 let _ = migrated.save();
                 return migrated;
             }
@@ -1203,6 +1390,7 @@ impl StackConfig {
             def.accent_rgb = acc;
         }
         if let Some(post) = post_load_fn { post(&mut def); }
+        def.ensure_engine_families_migrated();
         let _ = def.save();
         def
     }
@@ -1248,10 +1436,11 @@ impl Default for StackConfig {
                 label: "llama.cpp".to_string(),
                 engine_kind: "llama_cpp".to_string(),
                 dir_path: String::new(),
-                exe_name: llama_exe,
+                exe_name: llama_exe.clone(),
                 color_rgb: Some([59, 130, 246]),
                 default_args: String::new(),
             }],
+            engine_families: vec![EngineFamily::default_llama_cpp(&llama_exe)],
             models_dir: String::new(),
             mmproj_dir: String::new(),
             mtp_dir: String::new(),
@@ -1405,6 +1594,8 @@ fn migrate_from_v2(raw: &str) -> Result<StackConfig, String> {
                 engine_kind: p.engine_kind.clone(),
                 engine_dir_override: migrate_engine_path(&p.engine_dir_override),
                 engine_exe_override: p.engine_exe_override.clone(),
+                engine_family_id: String::new(),
+                engine_version_id: String::new(),
                 host: p.host.clone(),
                 port: p.port,
                 use_manual_flags: false,
@@ -1513,4 +1704,182 @@ pub fn profile_matches_search(group_title: &str, group_subtitle: &str, prof: &Mo
         || prof.single.alias.to_ascii_lowercase().contains(&q)
         || prof.single.model_rel_path.to_ascii_lowercase().contains(&q)
         || prof.engine_badge_name().to_ascii_lowercase().contains(&q)
+}
+
+impl StackConfig {
+    pub fn ensure_engine_families_migrated(&mut self) {
+        if self.engine_families.is_empty() {
+            if self.saved_engines.is_empty() {
+                let llama_exe = crate::platform::default_exe_name("llama-server");
+                self.engine_families
+                    .push(EngineFamily::default_llama_cpp(&llama_exe));
+            } else {
+                for (idx, preset) in self.saved_engines.iter().enumerate() {
+                    let lbl = preset.label.trim();
+                    let name = if lbl.is_empty() {
+                        format!("Engine {}", idx + 1)
+                    } else {
+                        lbl.to_string()
+                    };
+                    let schema_id =
+                        infer_schema_id(&name, &preset.engine_kind, &preset.exe_name);
+                    let mut fam_id = slugify(&name);
+                    if fam_id.is_empty() {
+                        fam_id = format!("engine-{}", idx + 1);
+                    }
+                    let base_id = fam_id.clone();
+                    let mut suffix = 2usize;
+                    while self.engine_families.iter().any(|f| f.id == fam_id) {
+                        fam_id = format!("{base_id}-{suffix}");
+                        suffix += 1;
+                    }
+                    let ver_id = format!("{fam_id}-v1");
+                    self.engine_families.push(EngineFamily {
+                        id: fam_id,
+                        name,
+                        schema_id,
+                        color_rgb: preset.color_rgb,
+                        default_env: std::collections::BTreeMap::new(),
+                        versions: vec![EngineVersion {
+                            id: ver_id,
+                            version_label: "Default".to_string(),
+                            dir_path: preset.dir_path.clone(),
+                            exe_name: preset.exe_name.clone(),
+                            default_args: preset.default_args.clone(),
+                            color_rgb_override: None,
+                            env_vars: std::collections::BTreeMap::new(),
+                            detected_version: String::new(),
+                            probed_flags: Vec::new(),
+                        }],
+                    });
+                }
+            }
+        }
+
+        // Link unbound profiles to migrated (engine_family_id, engine_version_id)
+        let lookup: Vec<(String, String, String, String, String)> = self
+            .engine_families
+            .iter()
+            .flat_map(|f| {
+                f.versions.iter().map(move |v| {
+                    (
+                        f.id.clone(),
+                        v.id.clone(),
+                        f.preset_label_for(v),
+                        v.dir_path.clone(),
+                        v.exe_name.clone(),
+                    )
+                })
+            })
+            .collect();
+
+        for grp in &mut self.groups {
+            for prof in &mut grp.profiles {
+                if !prof.engine_family_id.trim().is_empty()
+                    && !prof.engine_version_id.trim().is_empty()
+                {
+                    continue;
+                }
+                let plbl = prof.engine_label.trim();
+                let found = lookup
+                    .iter()
+                    .find(|(_, _, lbl, _, _)| !plbl.is_empty() && lbl.eq_ignore_ascii_case(plbl))
+                    .or_else(|| {
+                        let pdir = prof.engine_dir_override.trim();
+                        let pexe = prof.engine_exe_override.trim();
+                        if pdir.is_empty() {
+                            None
+                        } else {
+                            lookup.iter().find(|(_, _, _, dir, exe)| {
+                                dir.eq_ignore_ascii_case(pdir)
+                                    && (pexe.is_empty() || exe.eq_ignore_ascii_case(pexe))
+                            })
+                        }
+                    });
+                if let Some((fid, vid, _, _, _)) = found {
+                    prof.engine_family_id = fid.clone();
+                    prof.engine_version_id = vid.clone();
+                }
+            }
+        }
+    }
+
+    pub fn sync_saved_engines_from_families(&mut self) {
+        let mut rebuilt: Vec<EnginePreset> = Vec::new();
+        for fam in &self.engine_families {
+            let kind = if schema_is_llama_cpp(&fam.schema_id) {
+                "llama_cpp".to_string()
+            } else {
+                "custom".to_string()
+            };
+            for ver in &fam.versions {
+                let lbl = fam.preset_label_for(ver);
+                rebuilt.push(EnginePreset {
+                    label: lbl.clone(),
+                    engine_kind: kind.clone(),
+                    dir_path: ver.dir_path.clone(),
+                    exe_name: ver.exe_name.clone(),
+                    color_rgb: fam.effective_color_for(ver),
+                    default_args: ver.default_args.clone(),
+                });
+                for grp in &mut self.groups {
+                    for prof in &mut grp.profiles {
+                        if prof.engine_family_id == fam.id && prof.engine_version_id == ver.id {
+                            prof.engine_label = lbl.clone();
+                            prof.engine_kind = kind.clone();
+                            prof.engine_dir_override = ver.dir_path.clone();
+                            prof.engine_exe_override = ver.exe_name.clone();
+                        }
+                    }
+                }
+            }
+        }
+        self.saved_engines = rebuilt;
+    }
+
+    pub fn find_engine_version(
+        &self,
+        family_id: &str,
+        version_id: &str,
+    ) -> Option<(&EngineFamily, &EngineVersion)> {
+        let fam = self.engine_families.iter().find(|f| f.id == family_id)?;
+        let ver = fam.versions.iter().find(|v| v.id == version_id)?;
+        Some((fam, ver))
+    }
+
+    pub fn find_engine_version_mut(
+        &mut self,
+        family_id: &str,
+        version_id: &str,
+    ) -> Option<&mut EngineVersion> {
+        self.engine_families
+            .iter_mut()
+            .find(|f| f.id == family_id)
+            .and_then(|f| f.versions.iter_mut().find(|v| v.id == version_id))
+    }
+
+    pub fn resolve_profile_engine_schema_id(&self, prof: &ModelProfile) -> String {
+        if !prof.engine_family_id.trim().is_empty()
+            && let Some(fam) = self
+                .engine_families
+                .iter()
+                .find(|f| f.id == prof.engine_family_id)
+        {
+            return fam.schema_id.clone();
+        }
+        let lbl = prof.engine_label.trim();
+        if !lbl.is_empty() {
+            for fam in &self.engine_families {
+                if fam.name.eq_ignore_ascii_case(lbl)
+                    || fam
+                        .versions
+                        .iter()
+                        .any(|v| fam.preset_label_for(v).eq_ignore_ascii_case(lbl))
+                {
+                    return fam.schema_id.clone();
+                }
+            }
+        }
+        infer_schema_id(lbl, prof.effective_engine_kind(), &prof.engine_exe_override)
+    }
 }

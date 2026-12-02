@@ -1,8 +1,5 @@
 use super::theme::{engine_badge_color_for, UiPalette};
-use crate::config::{
-    compute_cli_diff_with_dirs, guess_help_key, DiffKind, HelpMap, ModelProfile, StackConfig,
-    ThemeMode,
-};
+use crate::config::{guess_help_key, DiffKind, HelpMap, ModelProfile, StackConfig, ThemeMode};
 use crate::runtime;
 use eframe::egui;
 
@@ -26,18 +23,16 @@ pub(crate) struct DrawerOutcome {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_diff_layout_job(
+    cfg: &StackConfig,
     current: &ModelProfile,
+    saved_cfg: &StackConfig,
     saved: &ModelProfile,
-    cur_dirs: crate::config::ModelDirs<'_>,
-    sav_dirs: crate::config::ModelDirs<'_>,
     cur_rpc: Option<&str>,
     sav_rpc: Option<&str>,
     theme_mode: ThemeMode,
 ) -> (egui::text::LayoutJob, Vec<String>, usize) {
     use egui::{Color32, FontId, TextFormat};
-    let diff = compute_cli_diff_with_dirs(
-        current, saved, cur_dirs, sav_dirs, cur_rpc, sav_rpc,
-    );
+    let diff = cfg.compute_cli_diff_for_profile(current, saved_cfg, saved, cur_rpc, sav_rpc);
     let mut job = egui::text::LayoutJob::default();
 
     let (base_col, add_col, mod_col, dim_col) = if theme_mode == ThemeMode::Light {
@@ -449,15 +444,15 @@ pub(crate) fn render_right_drawer(
                                     let sav_rpc = saved_cfg.effective_rpc_for_profile(&saved_prof.single, None);
                                     let (diff_job, removed_items, change_count) =
                                         build_diff_layout_job(
+                                            cfg,
                                             &prof,
+                                            saved_cfg,
                                             saved_prof,
-                                            cfg.model_dirs(),
-                                            saved_cfg.model_dirs(),
                                             cur_rpc.as_deref(),
                                             sav_rpc.as_deref(),
                                             cfg.theme_mode,
                                         );
-                                    let full_code = prof.code_text_with_dirs(cfg.model_dirs(), cur_rpc.as_deref());
+                                    let full_code = cfg.code_text_for_profile(&prof, cur_rpc.as_deref());
 
                                     ui.horizontal_wrapped(|ui| {
                                         if change_count > 0 {

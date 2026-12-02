@@ -3,7 +3,7 @@ pub mod platform;
 pub mod runtime;
 pub mod ui;
 
-use config::{LegacyMigratorFn, StackConfig};
+use config::{LaunchAdapterFn, LegacyMigratorFn, StackConfig};
 
 /// Overlay hook allowing a private crate (Tier 3: Personal) to inject defaults,
 /// branding, hardware hints, embedded fallback help.md, and custom icon bytes
@@ -19,6 +19,7 @@ pub struct AppPatch {
     pub legacy_migrator_fn: Option<LegacyMigratorFn>,
     pub embedded_help_md: Option<&'static str>,
     pub embedded_icon_bytes: Option<&'static [u8]>,
+    pub launch_adapter_fn: Option<LaunchAdapterFn>,
 }
 
 impl AppPatch {

@@ -2,7 +2,7 @@ use super::sidebar::{SidebarDrafts, SidebarOutcome};
 use super::theme::{
     default_engine_rgb, file_dialog_in, pasteable_singleline, UiPalette, ENGINE_COLOR_PALETTE,
 };
-use crate::config::{self, scan_gguf_models, EnginePreset, GgufInfo, RpcFallbackPolicy, StackConfig};
+use crate::config::{self, scan_gguf_models, GgufInfo, RpcFallbackPolicy, StackConfig};
 use crate::runtime;
 use crate::platform;
 use eframe::egui;
@@ -227,127 +227,341 @@ pub(crate) fn render_setup_card(
 
                 ui.separator();
                 ui.label(
-                    egui::RichText::new("SAVED ENGINES LIBRARY")
+                    egui::RichText::new("ENGINE FAMILIES & VERSIONS")
                         .size(10.5)
                         .strong()
                         .color(pal.edit_hl),
                 );
+                ui.label(
+                    egui::RichText::new("Group builds by family (llama.cpp, PolyStrata, RustingStrata, Strata, Basalt, Maya) and add versions below.")
+                        .size(9.5)
+                        .color(pal.muted),
+                );
+
+                // Drain completed background --help / --version probes
+                for res in crate::runtime::drain_engine_probe_outcomes() {
+                    if let Some(err) = res.error {
+                        outcome.save_note = Some(format!("Probe failed: {err}"));
+                    } else if let Some(ver) = cfg.find_engine_version_mut(&res.family_id, &res.version_id) {
+                        let flag_n = res.probed_flags.len();
+                        ver.detected_version = res.detected_version.clone();
+                        ver.probed_flags = res.probed_flags;
+                        let ver_tag = if res.detected_version.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", res.detected_version)
+                        };
+                        outcome.save_note = Some(format!(
+                            "Probed '{}' — {flag_n} CLI flags cached{ver_tag}.",
+                            ver.version_label
+                        ));
+                    }
+                }
+
                 let fallback_dir = cfg.llama_dir.clone();
-                let mut del_eng_idx: Option<usize> = None;
-                for (eidx, eng) in cfg.saved_engines.iter_mut().enumerate() {
+                let mut families_dirty = false;
+                let mut del_fam_idx: Option<usize> = None;
+
+                for (fidx, fam) in cfg.engine_families.iter_mut().enumerate() {
                     egui::Frame::new()
                         .fill(pal.item_bg)
                         .stroke(egui::Stroke::new(1.0, pal.item_border))
                         .corner_radius(egui::CornerRadius::same(6))
                         .inner_margin(egui::Margin::same(6))
                         .show(ui, |ui| {
+                            // Family header row: color, name, schema, delete
                             ui.horizontal(|ui| {
-                                let mut rgb = eng.color_rgb.unwrap_or_else(|| default_engine_rgb(&eng.label));
-                                if ui.color_edit_button_srgb(&mut rgb).on_hover_text("Pick engine badge color").changed() {
-                                    eng.color_rgb = Some(rgb);
-                                    outcome.save_note = Some(format!("Updated color for '{}'.", eng.label));
+                                let mut rgb = fam.color_rgb.unwrap_or_else(|| default_engine_rgb(&fam.name));
+                                if ui
+                                    .color_edit_button_srgb(&mut rgb)
+                                    .on_hover_text("Family badge color")
+                                    .changed()
+                                {
+                                    fam.color_rgb = Some(rgb);
+                                    families_dirty = true;
+                                    outcome.save_note = Some(format!("Updated color for '{}'.", fam.name));
                                 }
-                                pasteable_singleline(ui, &mut eng.label, 145.0, "Engine name...");
-                                if ui.small_button("X").clicked() {
-                                    del_eng_idx = Some(eidx);
+                                if pasteable_singleline(ui, &mut fam.name, 145.0, "Family name...").lost_focus() {
+                                    families_dirty = true;
+                                }
+                                if ui.small_button("X").on_hover_text("Delete Engine Family").clicked() {
+                                    del_fam_idx = Some(fidx);
                                 }
                             });
                             ui.horizontal(|ui| {
-                                let cm = if eng.engine_kind == "custom" { "custom" } else { "llama_cpp" };
-                                egui::ComboBox::from_id_salt(("eng_mode", eidx))
-                                    .selected_text(cm)
-                                    .width(78.0)
+                                ui.label(egui::RichText::new("Schema:").size(10.0).color(pal.muted));
+                                let cur_schema_lbl = crate::config::schema_display_name(&fam.schema_id);
+                                egui::ComboBox::from_id_salt(("eng_fam_schema", fidx))
+                                    .selected_text(cur_schema_lbl)
+                                    .width(160.0)
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut eng.engine_kind, "llama_cpp".to_string(), "llama_cpp");
-                                        ui.selectable_value(&mut eng.engine_kind, "custom".to_string(), "custom");
+                                        for (sid, sname) in crate::config::KNOWN_ENGINE_SCHEMAS {
+                                            if ui
+                                                .selectable_value(&mut fam.schema_id, (*sid).to_string(), *sname)
+                                                .clicked()
+                                            {
+                                                families_dirty = true;
+                                                outcome.save_note = Some(format!(
+                                                    "Set '{}' schema to {}.",
+                                                    fam.name, sname
+                                                ));
+                                            }
+                                        }
                                     });
-                                pasteable_singleline(ui, &mut eng.exe_name, 88.0, "exe...");
-                                if ui.small_button(".exe").clicked() {
-                                    let start = if eng.dir_path.trim().is_empty() {
-                                        fallback_dir.as_str()
-                                    } else {
-                                        eng.dir_path.as_str()
-                                    };
-                                    let mut dlg = file_dialog_in(start);
-                                    if cfg!(windows) {
-                                        dlg = dlg.add_filter("Executable", &["exe"]);
-                                    }
-                                    if let Some(p) = dlg.pick_file() {
-                                        if let Some(par) = p.parent() {
-                                            eng.dir_path = par.to_string_lossy().to_string();
-                                        }
-                                        if let Some(fname) = p.file_name() {
-                                            eng.exe_name = fname.to_string_lossy().to_string();
-                                        }
-                                        outcome.save_note = Some(format!("Updated engine '{}'.", eng.label));
-                                    }
-                                }
                             });
-                            ui.horizontal(|ui| {
-                                pasteable_singleline(ui, &mut eng.dir_path, 178.0, "Folder...");
-                                if ui.small_button("...").clicked() {
-                                    let start = if eng.dir_path.trim().is_empty() {
-                                        fallback_dir.as_str()
-                                    } else {
-                                        eng.dir_path.as_str()
-                                    };
-                                    let dlg = file_dialog_in(start);
-                                    if let Some(p) = dlg.pick_folder() {
-                                        eng.dir_path = p.to_string_lossy().to_string();
-                                        outcome.save_note = Some(format!("Updated folder for '{}'.", eng.label));
-                                    }
+
+                            let fam_id_copy = fam.id.clone();
+                            let fam_schema_copy = fam.schema_id.clone();
+                            let ver_count = fam.versions.len();
+                            egui::CollapsingHeader::new(
+                                egui::RichText::new(format!(
+                                    "Versions ({ver_count})"
+                                ))
+                                .size(10.5)
+                                .strong(),
+                            )
+                            .id_salt(("eng_fam_vers", &fam_id_copy))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                let mut del_ver_idx: Option<usize> = None;
+                                for (vidx, ver) in fam.versions.iter_mut().enumerate() {
+                                    egui::Frame::new()
+                                        .fill(pal.code_bg)
+                                        .stroke(egui::Stroke::new(1.0, pal.item_border))
+                                        .corner_radius(egui::CornerRadius::same(4))
+                                        .inner_margin(egui::Margin::same(5))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                if pasteable_singleline(ui, &mut ver.version_label, 102.0, "Version...")
+                                                    .lost_focus()
+                                                {
+                                                    families_dirty = true;
+                                                }
+                                                let probing = crate::runtime::is_engine_probe_in_flight(&ver.id);
+                                                let probe_lbl = if probing { "Probing..." } else { "Probe" };
+                                                let probe_tip = if ver.probed_flags.is_empty() {
+                                                    "Run `<exe> --help` & `--version` in background to detect supported flags."
+                                                        .to_string()
+                                                } else {
+                                                    let sample: Vec<&str> = ver
+                                                        .probed_flags
+                                                        .iter()
+                                                        .take(24)
+                                                        .map(String::as_str)
+                                                        .collect();
+                                                    let ver_line = if ver.detected_version.is_empty() {
+                                                        String::new()
+                                                    } else {
+                                                        format!("Version: {}\n", ver.detected_version)
+                                                    };
+                                                    format!(
+                                                        "{ver_line}{} flags cached:\n{}",
+                                                        ver.probed_flags.len(),
+                                                        sample.join("  ")
+                                                    )
+                                                };
+                                                if ui
+                                                    .add_enabled(!probing, egui::Button::new(egui::RichText::new(probe_lbl).size(10.0)))
+                                                    .on_hover_text(probe_tip)
+                                                    .clicked()
+                                                {
+                                                    let bg_ctx = ui.ctx().clone();
+                                                    let notify: crate::runtime::UiNotifier = std::sync::Arc::new(move |_| {
+                                                        bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                                    });
+                                                    crate::runtime::trigger_engine_probe_async(
+                                                        fam_id_copy.clone(),
+                                                        ver.id.clone(),
+                                                        ver.dir_path.clone(),
+                                                        ver.exe_name.clone(),
+                                                        notify,
+                                                    );
+                                                }
+                                                if ver_count > 1
+                                                    && ui.small_button("X").on_hover_text("Remove version").clicked()
+                                                {
+                                                    del_ver_idx = Some(vidx);
+                                                }
+                                            });
+                                            ui.horizontal(|ui| {
+                                                if pasteable_singleline(ui, &mut ver.exe_name, 146.0, "exe...").lost_focus() {
+                                                    families_dirty = true;
+                                                }
+                                                if ui.small_button(".exe").clicked() {
+                                                    let start = if ver.dir_path.trim().is_empty() {
+                                                        fallback_dir.as_str()
+                                                    } else {
+                                                        ver.dir_path.as_str()
+                                                    };
+                                                    let mut dlg = file_dialog_in(start);
+                                                    if cfg!(windows) {
+                                                        dlg = dlg.add_filter("Executable / Script", &["exe", "bat", "cmd"]);
+                                                    }
+                                                    if let Some(p) = dlg.pick_file() {
+                                                        if let Some(par) = p.parent() {
+                                                            ver.dir_path = par.to_string_lossy().to_string();
+                                                        }
+                                                        if let Some(fname) = p.file_name() {
+                                                            ver.exe_name = fname.to_string_lossy().to_string();
+                                                        }
+                                                        families_dirty = true;
+                                                        outcome.save_note = Some(format!(
+                                                            "Updated binary for '{}'.",
+                                                            ver.version_label
+                                                        ));
+                                                    }
+                                                }
+                                            });
+                                            ui.horizontal(|ui| {
+                                                if pasteable_singleline(ui, &mut ver.dir_path, 160.0, "Folder...").lost_focus() {
+                                                    families_dirty = true;
+                                                }
+                                                if ui.small_button("...").clicked() {
+                                                    let start = if ver.dir_path.trim().is_empty() {
+                                                        fallback_dir.as_str()
+                                                    } else {
+                                                        ver.dir_path.as_str()
+                                                    };
+                                                    if let Some(p) = file_dialog_in(start).pick_folder() {
+                                                        ver.dir_path = p.to_string_lossy().to_string();
+                                                        families_dirty = true;
+                                                        outcome.save_note = Some(format!(
+                                                            "Updated folder for '{}'.",
+                                                            ver.version_label
+                                                        ));
+                                                    }
+                                                }
+                                            });
+                                            if !crate::config::schema_is_llama_cpp(&fam_schema_copy) {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new("Args:").size(10.0).color(pal.muted));
+                                                    let ph = crate::config::default_args_for_schema(&fam_schema_copy);
+                                                    if pasteable_singleline(ui, &mut ver.default_args, 152.0, ph)
+                                                        .lost_focus()
+                                                    {
+                                                        families_dirty = true;
+                                                    }
+                                                });
+                                            }
+                                            if !ver.probed_flags.is_empty() || !ver.detected_version.is_empty() {
+                                                let meta = if ver.detected_version.is_empty() {
+                                                    format!("{} flags cached", ver.probed_flags.len())
+                                                } else {
+                                                    format!(
+                                                        "{} flags | {}",
+                                                        ver.probed_flags.len(),
+                                                        ver.detected_version
+                                                    )
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(meta)
+                                                        .size(9.5)
+                                                        .color(egui::Color32::from_rgb(52, 211, 153)),
+                                                );
+                                            }
+                                        });
+                                    ui.add_space(2.0);
                                 }
-                            });
-                            if eng.engine_kind == "custom" {
+                                if let Some(dvi) = del_ver_idx {
+                                    let removed = fam.versions.remove(dvi);
+                                    families_dirty = true;
+                                    outcome.save_note = Some(format!(
+                                        "Removed version '{}' from '{}'.",
+                                        removed.version_label, fam.name
+                                    ));
+                                }
+
+                                // Quick + Add Version inside this family
+                                let draft_id = ui.make_persistent_id(("cc_add_ver_lbl", &fam_id_copy));
+                                let mut new_ver_lbl: String = ui
+                                    .ctx()
+                                    .data_mut(|d| d.get_temp::<String>(draft_id).unwrap_or_default());
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("Args:").size(10.0).color(pal.muted));
-                                    if pasteable_singleline(
-                                        ui,
-                                        &mut eng.default_args,
-                                        165.0,
-                                        "serve --model {model} --ctx {ctx} --addr {addr}",
-                                    )
-                                    .lost_focus()
-                                    {
-                                        outcome.save_note = Some(format!("Updated default args for '{}'.", eng.label));
+                                    pasteable_singleline(ui, &mut new_ver_lbl, 128.0, "New version (e.g. b5300)...");
+                                    if ui.small_button("+ Ver").clicked() && !new_ver_lbl.trim().is_empty() {
+                                        let vlbl = new_ver_lbl.trim().to_string();
+                                        let mut vid = crate::config::slugify(&format!("{fam_id_copy}-{vlbl}"));
+                                        let base = vid.clone();
+                                        let mut n = 2usize;
+                                        while fam.versions.iter().any(|v| v.id == vid) {
+                                            vid = format!("{base}-{n}");
+                                            n += 1;
+                                        }
+                                        let template = fam.versions.last().cloned();
+                                        fam.versions.push(crate::config::EngineVersion {
+                                            id: vid,
+                                            version_label: vlbl.clone(),
+                                            dir_path: template
+                                                .as_ref()
+                                                .map(|t| t.dir_path.clone())
+                                                .unwrap_or_default(),
+                                            exe_name: template
+                                                .as_ref()
+                                                .map(|t| t.exe_name.clone())
+                                                .unwrap_or_else(|| crate::config::default_exe_for_schema(&fam_schema_copy)),
+                                            default_args: template
+                                                .as_ref()
+                                                .map(|t| t.default_args.clone())
+                                                .unwrap_or_else(|| crate::config::default_args_for_schema(&fam_schema_copy).to_string()),
+                                            color_rgb_override: None,
+                                            env_vars: std::collections::BTreeMap::new(),
+                                            detected_version: String::new(),
+                                            probed_flags: Vec::new(),
+                                        });
+                                        new_ver_lbl.clear();
+                                        families_dirty = true;
+                                        outcome.save_note = Some(format!(
+                                            "Added version '{vlbl}' to '{}'.",
+                                            fam.name
+                                        ));
                                     }
                                 });
-                            }
+                                ui.ctx().data_mut(|d| d.insert_temp(draft_id, new_ver_lbl));
+                            });
                         });
                     ui.add_space(3.0);
                 }
-                if let Some(di) = del_eng_idx {
-                    let removed = cfg.saved_engines.remove(di);
-                    outcome.save_note = Some(format!("Removed saved engine '{}'.", removed.label));
+
+                if let Some(dfi) = del_fam_idx {
+                    let removed = cfg.engine_families.remove(dfi);
+                    families_dirty = true;
+                    outcome.save_note = Some(format!("Removed engine family '{}'.", removed.name));
                 }
 
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("Add New Engine:").size(10.5).strong());
+                ui.label(egui::RichText::new("Add New Engine Family:").size(10.5).strong());
+                if drafts.new_engine_kind == "custom" || drafts.new_engine_kind.trim().is_empty() {
+                    drafts.new_engine_kind = "llama_cpp".to_string();
+                }
                 ui.horizontal(|ui| {
                     ui.color_edit_button_srgb(&mut drafts.new_engine_color)
-                        .on_hover_text("Pick color for this engine");
-                    pasteable_singleline(ui, &mut drafts.new_engine_label, 182.0, "Engine name...");
+                        .on_hover_text("Pick color for this engine family");
+                    pasteable_singleline(ui, &mut drafts.new_engine_label, 182.0, "Family name (e.g. PolyStrata)...");
                 });
                 ui.horizontal(|ui| {
-                    let cm = if drafts.new_engine_kind == "custom" { "custom" } else { "llama_cpp" };
-                    egui::ComboBox::from_id_salt("new_eng_kind")
-                        .selected_text(cm)
-                        .width(78.0)
+                    let cur_new_schema = crate::config::schema_display_name(&drafts.new_engine_kind);
+                    egui::ComboBox::from_id_salt("new_eng_schema")
+                        .selected_text(cur_new_schema)
+                        .width(172.0)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut drafts.new_engine_kind, "llama_cpp".to_string(), "llama_cpp");
-                            if ui
-                                .selectable_value(&mut drafts.new_engine_kind, "custom".to_string(), "custom")
-                                .clicked()
-                                && drafts.new_engine_args.trim().is_empty()
-                            {
-                                drafts.new_engine_args = "serve --model {model} --ctx {ctx} --addr {addr}".to_string();
+                            for (sid, sname) in crate::config::KNOWN_ENGINE_SCHEMAS {
+                                if ui
+                                    .selectable_value(&mut drafts.new_engine_kind, (*sid).to_string(), *sname)
+                                    .clicked()
+                                {
+                                    drafts.new_engine_exe = crate::config::default_exe_for_schema(sid);
+                                    drafts.new_engine_args =
+                                        crate::config::default_args_for_schema(sid).to_string();
+                                }
                             }
                         });
-                    pasteable_singleline(ui, &mut drafts.new_engine_exe, 88.0, "exe...");
+                });
+                ui.horizontal(|ui| {
+                    pasteable_singleline(ui, &mut drafts.new_engine_exe, 152.0, "exe...");
                     if ui.small_button(".exe").clicked() {
                         let mut dlg = FileDialog::new();
                         if cfg!(windows) {
-                            dlg = dlg.add_filter("Executable", &["exe"]);
+                            dlg = dlg.add_filter("Executable / Script", &["exe", "bat", "cmd"]);
                         }
                         if let Some(p) = dlg.pick_file() {
                             if let Some(par) = p.parent() {
@@ -357,61 +571,87 @@ pub(crate) fn render_setup_card(
                                 drafts.new_engine_exe = fname.to_string_lossy().to_string();
                             }
                             if drafts.new_engine_label.trim().is_empty()
-                                && let Some(stem) = p.file_stem() {
-                                    drafts.new_engine_label = stem.to_string_lossy().to_string();
-                                }
+                                && let Some(stem) = p.file_stem()
+                            {
+                                drafts.new_engine_label = stem.to_string_lossy().to_string();
+                            }
                         }
                     }
                 });
-                if drafts.new_engine_kind == "custom" {
+                if !crate::config::schema_is_llama_cpp(&drafts.new_engine_kind) {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Args:").size(10.0).color(pal.muted));
-                        pasteable_singleline(
-                            ui,
-                            &mut drafts.new_engine_args,
-                            175.0,
-                            "serve --model {model} --ctx {ctx} --addr {addr}",
-                        );
+                        let ph = crate::config::default_args_for_schema(&drafts.new_engine_kind);
+                        pasteable_singleline(ui, &mut drafts.new_engine_args, 175.0, ph);
                     });
                 }
                 ui.horizontal(|ui| {
-                    pasteable_singleline(ui, &mut drafts.new_engine_dir, 140.0, "Folder...");
+                    pasteable_singleline(ui, &mut drafts.new_engine_dir, 134.0, "Folder...");
                     if ui.small_button("...").clicked()
-                        && let Some(p) = FileDialog::new().pick_folder() {
-                            drafts.new_engine_dir = p.to_string_lossy().to_string();
-                        }
-                    if ui.small_button("+ Save").clicked()
+                        && let Some(p) = FileDialog::new().pick_folder()
+                    {
+                        drafts.new_engine_dir = p.to_string_lossy().to_string();
+                    }
+                    if ui.small_button("+ Add Family").clicked()
                         && !drafts.new_engine_label.trim().is_empty()
                         && !drafts.new_engine_dir.trim().is_empty()
                     {
                         let lbl = drafts.new_engine_label.trim().to_string();
+                        let schema_id = drafts.new_engine_kind.clone();
                         let exe_n = if drafts.new_engine_exe.trim().is_empty() {
-                            platform::default_exe_name("llama-server")
+                            crate::config::default_exe_for_schema(&schema_id)
                         } else {
                             drafts.new_engine_exe.trim().to_string()
                         };
-                        let def_args = if drafts.new_engine_kind == "custom" {
-                            drafts.new_engine_args.trim().to_string()
-                        } else {
+                        let def_args = if crate::config::schema_is_llama_cpp(&schema_id) {
                             String::new()
+                        } else {
+                            drafts.new_engine_args.trim().to_string()
                         };
-                        cfg.saved_engines.push(EnginePreset {
-                            label: lbl.clone(),
-                            engine_kind: drafts.new_engine_kind.clone(),
-                            dir_path: drafts.new_engine_dir.trim().to_string(),
-                            exe_name: exe_n,
+                        let mut fam_id = crate::config::slugify(&lbl);
+                        if fam_id.is_empty() {
+                            fam_id = format!("engine-{}", cfg.engine_families.len() + 1);
+                        }
+                        let base = fam_id.clone();
+                        let mut n = 2usize;
+                        while cfg.engine_families.iter().any(|f| f.id == fam_id) {
+                            fam_id = format!("{base}-{n}");
+                            n += 1;
+                        }
+                        let ver_id = format!("{fam_id}-v1");
+                        cfg.engine_families.push(crate::config::EngineFamily {
+                            id: fam_id,
+                            name: lbl.clone(),
+                            schema_id,
                             color_rgb: Some(drafts.new_engine_color),
-                            default_args: def_args,
+                            default_env: std::collections::BTreeMap::new(),
+                            versions: vec![crate::config::EngineVersion {
+                                id: ver_id,
+                                version_label: "Default".to_string(),
+                                dir_path: drafts.new_engine_dir.trim().to_string(),
+                                exe_name: exe_n,
+                                default_args: def_args,
+                                color_rgb_override: None,
+                                env_vars: std::collections::BTreeMap::new(),
+                                detected_version: String::new(),
+                                probed_flags: Vec::new(),
+                            }],
                         });
-                        let next_idx = cfg.saved_engines.len() % ENGINE_COLOR_PALETTE.len();
+                        families_dirty = true;
+                        let next_idx = cfg.engine_families.len() % ENGINE_COLOR_PALETTE.len();
                         drafts.new_engine_color = ENGINE_COLOR_PALETTE[next_idx];
                         drafts.new_engine_label.clear();
                         drafts.new_engine_dir.clear();
                         drafts.new_engine_args.clear();
+                        drafts.new_engine_kind = "llama_cpp".to_string();
                         drafts.new_engine_exe = platform::default_exe_name("llama-server");
-                        outcome.save_note = Some(format!("Saved engine '{lbl}'."));
+                        outcome.save_note = Some(format!("Added engine family '{lbl}'."));
                     }
                 });
+
+                if families_dirty {
+                    cfg.sync_saved_engines_from_families();
+                }
 
                 ui.separator();
                 ui.label("Models Folder (.gguf):");

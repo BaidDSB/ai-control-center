@@ -1,10 +1,15 @@
+pub mod engine_schemas_store;
+pub use engine_schemas_store::{ENGINE_SCHEMAS_FILENAME, EngineSchemasFile, LiveEngineOption, LiveEnginePreset, LiveEngineSchema, LiveEngineSection, LlamaCppSchemaConfig, append_llama_cpp_schema_section_args, default_engine_schemas_path, get_live_engine_schema, get_live_llama_cpp_schema, init_engine_schemas, last_engine_schemas_status, open_engine_schemas_in_editor, reload_default_engine_schemas, reset_default_engine_schemas};
+pub use routing::{AdaptedLaunchPlan, LaunchAdapterFn, run_launch_adapter, set_launch_adapter};
 pub mod cli;
+pub mod engine_schema;
 pub mod gguf;
 pub mod help;
 pub mod routing;
 pub mod schema;
 
 pub use cli::*;
+pub use engine_schema::*;
 pub use gguf::*;
 pub use help::*;
 pub use schema::*;
@@ -944,5 +949,367 @@ rpc_fallback = "Auto"
         assert!(!parsed.pre_rpc_cleanup_enabled);
         assert!(parsed.pre_rpc_close_processes.is_empty());
         assert_eq!(parsed.control_endpoint().as_deref(), Some("10.0.0.20:11450"));
+    }
+
+
+    #[test]
+    fn infer_schema_id_recognizes_all_v15_engines() {
+        assert_eq!(infer_schema_id("llama.cpp", "llama_cpp", "llama-server.exe"), "llama_cpp");
+        assert_eq!(infer_schema_id("TurboQuant", "llama_cpp", "llama-server.exe"), "llama_cpp");
+        assert_eq!(infer_schema_id("PolyStrata", "custom", "strata.exe"), "polystrata");
+        assert_eq!(infer_schema_id("RustingStrata", "custom", "rustingstrata.exe"), "rustingstrata");
+        assert_eq!(infer_schema_id("Strata", "custom", "strata.exe"), "strata");
+        assert_eq!(infer_schema_id("Basalt", "custom", "basalt"), "basalt");
+        assert_eq!(infer_schema_id("Project Maya", "custom", "START-MAYA.bat"), "maya");
+        assert_eq!(infer_schema_id("My Custom Runner", "custom", "runner"), "generic_custom");
+    }
+
+    #[test]
+    fn engine_families_auto_migrate_from_saved_engines_and_preserve_bindings() {
+        let mut cfg = StackConfig::default();
+        cfg.engine_families.clear();
+        cfg.saved_engines = vec![
+            EnginePreset {
+                label: "llama.cpp".to_string(),
+                engine_kind: "llama_cpp".to_string(),
+                dir_path: "/engines/llama".to_string(),
+                exe_name: "llama-server".to_string(),
+                color_rgb: Some([59, 130, 246]),
+                default_args: String::new(),
+            },
+            EnginePreset {
+                label: "PolyStrata".to_string(),
+                engine_kind: "custom".to_string(),
+                dir_path: "/engines/polystrata".to_string(),
+                exe_name: "strata".to_string(),
+                color_rgb: Some([168, 85, 247]),
+                default_args: "--engine strata-poly --model {model} --port {port}".to_string(),
+            },
+        ];
+        cfg.groups[0].profiles[0].engine_label = "PolyStrata".to_string();
+        cfg.groups[0].profiles[0].engine_kind = "custom".to_string();
+
+        cfg.ensure_engine_families_migrated();
+        assert_eq!(cfg.engine_families.len(), 2);
+        assert_eq!(cfg.engine_families[0].schema_id, "llama_cpp");
+        assert_eq!(cfg.engine_families[1].schema_id, "polystrata");
+        assert_eq!(cfg.groups[0].profiles[0].engine_family_id, cfg.engine_families[1].id);
+        assert_eq!(cfg.groups[0].profiles[0].engine_version_id, cfg.engine_families[1].versions[0].id);
+        assert_eq!(cfg.resolve_profile_engine_schema_id(&cfg.groups[0].profiles[0]), "polystrata");
+
+        cfg.engine_families[1].versions.push(EngineVersion {
+            id: "polystrata-v2".to_string(),
+            version_label: "v0.2.20-poly.6".to_string(),
+            dir_path: "/engines/polystrata-new".to_string(),
+            exe_name: "strata".to_string(),
+            default_args: default_args_for_schema("polystrata").to_string(),
+            ..EngineVersion::default()
+        });
+        cfg.sync_saved_engines_from_families();
+        assert_eq!(cfg.saved_engines.len(), 3);
+        assert_eq!(cfg.saved_engines[2].label, "PolyStrata (v0.2.20-poly.6)");
+    }
+
+
+    #[test]
+    fn engine_schema_registry_covers_all_seven_engines_and_rpc_gating() {
+        assert_eq!(ALL_ENGINE_SCHEMAS.len(), 7);
+        assert!(get_engine_schema("llama_cpp").supports_rpc);
+        assert!(get_engine_schema("llama_cpp").uses_llama_cpp_inspector);
+
+        for sid in ["polystrata", "rustingstrata", "strata", "basalt", "maya", "generic_custom"] {
+            let s = get_engine_schema(sid);
+            assert_eq!(s.schema_id, sid);
+            assert!(!s.supports_rpc, "{sid} must not enable LAN RPC");
+            assert!(!s.uses_llama_cpp_inspector);
+        }
+
+        let basalt = get_engine_schema("basalt");
+        assert_eq!(basalt.model_format, EngineModelFormat::Basalt);
+        assert!(basalt.positional_model);
+        assert_eq!(basalt.serve_subcommand, Some("serve"));
+
+        let poly = get_engine_schema("polystrata");
+        assert_eq!(poly.fixed_leading_args, &["--engine", "strata-poly"]);
+        assert_eq!(poly.mtp_flag, Some("--draft-model"));
+        assert_eq!(poly.port_style, EnginePortStyle::PortOnly);
+    }
+
+    #[test]
+    fn polystrata_small_card_preset_and_probed_flag_gating() {
+        let poly = get_engine_schema("polystrata");
+        let mut opts = std::collections::BTreeMap::new();
+
+        assert!(poly.apply_preset("small_card", &mut opts));
+        assert_eq!(opts.get("kv").map(String::as_str), Some("fp8"));
+        assert_eq!(opts.get("attn_requant").map(String::as_str), Some("q5_0"));
+        assert_eq!(opts.get("loop_bf16").map(String::as_str), Some("true"));
+        assert_eq!(opts.get("tail_skip").map(String::as_str), Some("4"));
+        assert_eq!(opts.get("vram_pool").map(String::as_str), Some("true"));
+        assert_eq!(opts.get("vram_reserve_mib").map(String::as_str), Some("768"));
+
+        // Without probed flags, all options are visible and none reported unused
+        assert!(poly.unused_options_for_version(&opts, &[]).is_empty());
+
+        // Simulate older PolyStrata build missing --attn-requant and --tail-skip
+        let older_probe: Vec<String> = vec![
+            "--kv".to_string(),
+            "--loop-bf16".to_string(),
+            "--vram-pool".to_string(),
+            "--vram-reserve-mib".to_string(),
+        ];
+        let unused = poly.unused_options_for_version(&opts, &older_probe);
+        let unused_keys: Vec<&str> = unused.iter().map(|o| o.key).collect();
+        assert_eq!(unused_keys.len(), 2);
+        assert!(unused_keys.contains(&"attn_requant"));
+        assert!(unused_keys.contains(&"tail_skip"));
+
+        // Reset preset clears all overrides cleanly
+        assert!(poly.apply_preset("reset_defaults", &mut opts));
+        assert!(opts.is_empty());
+    }
+
+    #[test]
+    fn engine_schema_flag_lookup_matches_primary_and_aliases() {
+        let poly = get_engine_schema("polystrata");
+        assert_eq!(poly.find_option_by_flag("--attn-requant").map(|o| o.key), Some("attn_requant"));
+        assert_eq!(poly.find_option_by_flag("--expert-swaps").map(|o| o.key), Some("expert_swaps"));
+        assert_eq!(poly.find_option_by_flag("--tail-skip").map(|o| o.key), Some("tail_skip"));
+
+        let rs = get_engine_schema("rustingstrata");
+        assert_eq!(rs.find_option_by_flag("-t").map(|o| o.key), Some("threads"));
+        assert_eq!(rs.find_option_by_flag("--threads").map(|o| o.key), Some("threads"));
+        assert_eq!(rs.find_option_by_flag("--vram-margin").map(|o| o.key), Some("vram_margin"));
+
+        let basalt = get_engine_schema("basalt");
+        assert_eq!(basalt.find_option_by_flag("--resident-experts").map(|o| o.key), Some("resident_experts"));
+
+        let maya = get_engine_schema("maya");
+        assert_eq!(maya.find_option_by_flag("--expert-cache").map(|o| o.key), Some("expert_cache"));
+    }
+
+
+    #[test]
+    fn polystrata_schema_cli_two_way_sync_and_swap_yaml() {
+        let mut cfg = StackConfig::default();
+        cfg.models_dir = "/models".to_string();
+        cfg.engine_families.push(EngineFamily {
+            id: "polystrata".to_string(),
+            name: "PolyStrata".to_string(),
+            schema_id: "polystrata".to_string(),
+            color_rgb: Some([168, 85, 247]),
+            default_env: std::collections::BTreeMap::from([(
+                "STRATA_KV_GROW".to_string(),
+                "1".to_string(),
+            )]),
+            versions: vec![EngineVersion {
+                id: "polystrata-v1".to_string(),
+                version_label: "v0.2.20-poly.6".to_string(),
+                dir_path: "/engines/poly".to_string(),
+                exe_name: "strata".to_string(),
+                default_args: default_args_for_schema("polystrata").to_string(),
+                ..EngineVersion::default()
+            }],
+        });
+
+        let mut prof = ModelProfile::default();
+        prof.id = "ink2-poly".to_string();
+        prof.engine_label = "PolyStrata (v0.2.20-poly.6)".to_string();
+        prof.engine_kind = "custom".to_string();
+        prof.engine_family_id = "polystrata".to_string();
+        prof.engine_version_id = "polystrata-v1".to_string();
+        prof.engine_dir_override = "/engines/poly".to_string();
+        prof.engine_exe_override = "strata".to_string();
+        prof.single.model_rel_path = "Inkling-2-Mini-UD-Q3_K_XL.gguf".to_string();
+        prof.single.alias = "Inkling-2-Mini".to_string();
+        prof.single.ctx_size = 65536;
+
+        let poly = get_engine_schema("polystrata");
+        assert!(poly.apply_preset("small_card", &mut prof.single.engine_opts));
+        prof.single
+            .engine_opts
+            .insert("expert_swaps".to_string(), "0".to_string());
+
+        let generated = prof.generate_manual_template_for_schema(poly, cfg.model_dirs(), None, &[]);
+        assert!(generated.contains("--engine strata-poly"));
+        assert!(generated.contains("--model {model}"));
+        assert!(generated.contains("--max-context {ctx}"));
+        assert!(generated.contains("--attn-requant q5_0"));
+        assert!(generated.contains("--loop-bf16"));
+        assert!(generated.contains("--expert-swaps 0"));
+        assert!(generated.contains("--tail-skip 4"));
+        assert!(generated.contains("--vram-pool"));
+        assert!(generated.contains("--vram-reserve-mib 768"));
+        assert!(generated.contains("--kv fp8"));
+        assert!(generated.contains("--port {port}"));
+
+        // Two-way reverse sync from edited manual_flags
+        prof.manual_flags = format!("{generated} --custom-poly-flag 42");
+        prof.sync_simple_from_manual_flags_for_schema(poly, cfg.model_dirs());
+        assert_eq!(prof.single.engine_opts.get("attn_requant").map(String::as_str), Some("q5_0"));
+        assert_eq!(prof.single.engine_opts.get("expert_swaps").map(String::as_str), Some("0"));
+        assert_eq!(prof.single.engine_opts.get("tail_skip").map(String::as_str), Some("4"));
+        assert_eq!(prof.single.engine_opts.get("loop_bf16").map(String::as_str), Some("true"));
+        assert_eq!(prof.single.extra_args, "--custom-poly-flag 42");
+
+        // llama-swap.yaml integration: ${PORT}, checkEndpoint /v1/models, and family env var
+        cfg.groups[0].profiles.push(prof);
+        let set = RoutingSet {
+            id: "poly-set".to_string(),
+            name: "Poly Set".to_string(),
+            description: String::new(),
+            mode: "llama_swap".to_string(),
+            no_models_autoload: false,
+            profile_ids: vec!["ink2-poly".to_string()],
+            peers: Vec::new(),
+            concurrent_groups: Vec::new(),
+        };
+        let yaml = cfg.build_routing_set_yaml(&set);
+        assert!(yaml.contains("checkEndpoint: \"/v1/models\""));
+        assert!(yaml.contains("'STRATA_KV_GROW=1'"));
+        assert!(yaml.contains("--port ${PORT}"));
+        assert!(yaml.contains("--attn-requant q5_0"));
+        assert!(yaml.contains("--tail-skip 4"));
+    }
+
+    #[test]
+    fn basalt_and_maya_schema_cli_builders_match_expected_layouts() {
+        let dirs = ModelDirs::from_models_only("/models");
+
+        // Basalt: `serve <positional .basalt> --max-context ... --port ...`
+        let mut basalt_prof = ModelProfile::default();
+        basalt_prof.single.model_rel_path = "qwen36.basalt".to_string();
+        basalt_prof.single.ctx_size = 131072;
+        basalt_prof
+            .single
+            .engine_opts
+            .insert("kv".to_string(), "int8".to_string());
+        basalt_prof
+            .single
+            .engine_opts
+            .insert("relaxed_drafting".to_string(), "true".to_string());
+        let b_args = basalt_prof.build_schema_args_with_dirs(
+            get_engine_schema("basalt"),
+            dirs,
+            "8080",
+            &[],
+        );
+        let expected_basalt = std::path::Path::new("/models")
+            .join("qwen36.basalt")
+            .to_string_lossy()
+            .to_string();
+        assert_eq!(b_args[0], "serve");
+        assert_eq!(b_args[1], expected_basalt);
+        assert!(b_args.windows(2).any(|w| w == ["--kv", "int8"]));
+        assert!(b_args.contains(&"--relaxed-drafting".to_string()));
+        assert!(b_args.windows(2).any(|w| w == ["--port", "8080"]));
+
+        // Project Maya: `--model ... --config ik2-mini-8gb.json --host ... --port ...`
+        let mut maya_prof = ModelProfile::default();
+        maya_prof.single.model_rel_path = "Inkling-2-Mini-UD-Q4_K_XL.gguf".to_string();
+        maya_prof
+            .single
+            .engine_opts
+            .insert("config".to_string(), "ik2-mini-8gb.json".to_string());
+        let m_args = maya_prof.build_schema_args_with_dirs(
+            get_engine_schema("maya"),
+            dirs,
+            "8090",
+            &[],
+        );
+        assert!(m_args.windows(2).any(|w| w == ["--config", "ik2-mini-8gb.json"]));
+        assert!(m_args.windows(2).any(|w| w == ["--host", "127.0.0.1"]));
+        assert!(m_args.windows(2).any(|w| w == ["--port", "8090"]));
+    }
+
+
+    #[test]
+    fn scan_models_for_extensions_filters_basalt_json_and_gguf() {
+        let tmp = std::env::temp_dir().join(format!(
+            "ai_cc_v15_scan_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("a.gguf"), b"x").unwrap();
+        std::fs::write(tmp.join("b.basalt"), b"x").unwrap();
+        std::fs::write(tmp.join("ik2-mini-8gb.json"), b"{}").unwrap();
+        std::fs::write(tmp.join("readme.txt"), b"x").unwrap();
+
+        let root_s = tmp.to_string_lossy().to_string();
+        assert_eq!(scan_models_for_extensions(&root_s, &["basalt"]), vec!["b.basalt"]);
+        assert_eq!(
+            scan_models_for_extensions(&root_s, &["gguf", "json"]),
+            vec!["a.gguf", "ik2-mini-8gb.json"]
+        );
+        assert_eq!(scan_gguf_models(&root_s), vec!["a.gguf"]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn schema_code_text_and_cli_diff_detect_polystrata_knob_changes() {
+        let mut saved_cfg = StackConfig::default();
+        saved_cfg.models_dir = "/models".to_string();
+        saved_cfg.engine_families.push(EngineFamily {
+            id: "polystrata".to_string(),
+            name: "PolyStrata".to_string(),
+            schema_id: "polystrata".to_string(),
+            color_rgb: Some([168, 85, 247]),
+            default_env: std::collections::BTreeMap::from([(
+                "STRATA_KV_GROW".to_string(),
+                "1".to_string(),
+            )]),
+            versions: vec![EngineVersion {
+                id: "poly-v1".to_string(),
+                version_label: "v0.2.20-poly.6".to_string(),
+                dir_path: "/engines/poly".to_string(),
+                exe_name: "strata".to_string(),
+                ..EngineVersion::default()
+            }],
+        });
+
+        let mut base_prof = ModelProfile::default();
+        base_prof.engine_family_id = "polystrata".to_string();
+        base_prof.engine_version_id = "poly-v1".to_string();
+        base_prof.engine_kind = "custom".to_string();
+        base_prof.engine_exe_override = "strata".to_string();
+        base_prof.single.model_rel_path = "Inkling-2-Mini.gguf".to_string();
+        base_prof
+            .single
+            .engine_opts
+            .insert("attn_requant".to_string(), "q5_0".to_string());
+
+        let mut edited_prof = base_prof.clone();
+        edited_prof
+            .single
+            .engine_opts
+            .insert("attn_requant".to_string(), "q5_k".to_string());
+        edited_prof
+            .single
+            .engine_opts
+            .insert("tail_skip".to_string(), "4".to_string());
+
+        let code = saved_cfg.code_text_for_profile(&edited_prof, None);
+        assert!(code.contains("$env:STRATA_KV_GROW = \"1\""));
+        assert!(code.contains("--attn-requant q5_k"));
+        assert!(code.contains("--tail-skip 4"));
+
+        let diff = saved_cfg.compute_cli_diff_for_profile(
+            &edited_prof,
+            &saved_cfg,
+            &base_prof,
+            None,
+            None,
+        );
+        assert!(diff.change_count >= 2);
+        assert!(diff
+            .tokens
+            .iter()
+            .any(|(t, k)| t == "--attn-requant q5_k" && *k == DiffKind::Modified));
+        assert!(diff
+            .tokens
+            .iter()
+            .any(|(t, k)| t == "--tail-skip 4" && *k == DiffKind::Added));
     }
 }

@@ -207,10 +207,12 @@ pub fn probe_gguf_header(models_dir: &str, rel_path: &str) -> GgufInfo {
     info
 }
 
-pub fn scan_gguf_models(root: &str) -> Vec<String> {
+pub fn scan_models_for_extensions(root: &str, exts: &[&str]) -> Vec<String> {
     let base = Path::new(root);
     let mut found = Vec::new();
-    if !base.exists() { return found; }
+    if !base.exists() || exts.is_empty() {
+        return found;
+    }
     let mut stack = vec![base.to_path_buf()];
     while let Some(dir) = stack.pop() {
         if let Ok(entries) = fs::read_dir(&dir) {
@@ -219,15 +221,20 @@ pub fn scan_gguf_models(root: &str) -> Vec<String> {
                 if p.is_dir() {
                     stack.push(p);
                 } else if let Some(ext) = p.extension()
-                    && ext.eq_ignore_ascii_case("gguf")
-                        && let Ok(rel) = p.strip_prefix(base) {
-                            found.push(rel.to_string_lossy().to_string());
-                        }
+                    && exts.iter().any(|wanted| ext.eq_ignore_ascii_case(wanted))
+                    && let Ok(rel) = p.strip_prefix(base)
+                {
+                    found.push(rel.to_string_lossy().to_string());
+                }
             }
         }
     }
     found.sort();
     found
+}
+
+pub fn scan_gguf_models(root: &str) -> Vec<String> {
+    scan_models_for_extensions(root, &["gguf"])
 }
 
 fn aux_match_tokens(path_str: &str) -> Vec<String> {

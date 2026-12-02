@@ -1,6 +1,7 @@
 use super::theme::{file_dialog_in, pasteable_singleline, pill_switch, plain_help_row, UiPalette};
 use crate::config::{
-    estimate_profile_vram, probe_gguf_header, scan_gguf_models, suggest_matching_aux_gguf,
+    estimate_profile_vram, probe_gguf_header, scan_gguf_models, scan_models_for_extensions,
+    suggest_matching_aux_gguf, EngineModelFormat, EngineOptionSpec, EngineSchema, LiveEngineOption, LiveEngineSection,
     GgufInfo, ModelDirs, ModelProfile, ModelSpec, ProfileRpcPolicy, RpcFallbackPolicy,
 };
 use crate::runtime;
@@ -242,11 +243,13 @@ pub(crate) fn render_spec_inspector(
             ui.horizontal_wrapped(|ui| {
                 let ngl_tip = "GPU Layers (-ngl): How many transformer blocks sit in GPU VRAM.\nUP: Faster tok/s, uses more VRAM.\nDOWN: Frees VRAM for bigger context.";
                 ui.label("GPU Layers (-ngl):").on_hover_text(ngl_tip);
+                let llama_cfg = crate::config::get_live_llama_cpp_schema();
                 egui::ComboBox::from_id_salt((id_salt, "ngl"))
                     .selected_text(&spec.ngl_mode)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut spec.ngl_mode, "auto".to_string(), "auto");
-                        ui.selectable_value(&mut spec.ngl_mode, "custom".to_string(), "custom");
+                        for choice in &llama_cfg.ngl_modes {
+                            ui.selectable_value(&mut spec.ngl_mode, choice.clone(), choice);
+                        }
                     });
                 if spec.ngl_mode == "custom" {
                     ui.add(egui::DragValue::new(&mut spec.ngl_layers).range(0..=999))
@@ -258,9 +261,14 @@ pub(crate) fn render_spec_inspector(
                 egui::ComboBox::from_id_salt((id_salt, "fit"))
                     .selected_text(&spec.fit_mode)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut spec.fit_mode, "default".to_string(), "default");
-                        ui.selectable_value(&mut spec.fit_mode, "on".to_string(), "on (Protect VRAM)");
-                        ui.selectable_value(&mut spec.fit_mode, "off".to_string(), "off (Strict)");
+                        for choice in &llama_cfg.fit_modes {
+                            let lbl = match choice.as_str() {
+                                "on" => "on (Protect VRAM)",
+                                "off" => "off (Strict)",
+                                other => other,
+                            };
+                            ui.selectable_value(&mut spec.fit_mode, choice.clone(), lbl);
+                        }
                     });
                 if spec.fit_mode == "on" {
                     ui.label("Margin (MiB):").on_hover_text(fit_tip);
@@ -475,7 +483,7 @@ pub(crate) fn render_spec_inspector(
                     .selected_text(format!("Preset ({})", spec.ctx_size))
                     .width(120.0)
                     .show_ui(ui, |ui| {
-                        for c in [8192, 16384, 32768, 65536, 131072, 262144] {
+                        for &c in &crate::config::get_live_llama_cpp_schema().ctx_presets {
                             ui.selectable_value(&mut spec.ctx_size, c, c.to_string());
                         }
                     });
@@ -488,8 +496,8 @@ pub(crate) fn render_spec_inspector(
                     .selected_text(&spec.cache_type_k)
                     .width(78.0)
                     .show_ui(ui, |ui| {
-                        for k in ["f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "iq4_nl", "turbo4", "turbo3", "turbo2"] {
-                            ui.selectable_value(&mut spec.cache_type_k, k.to_string(), k);
+                        for k in &crate::config::get_live_llama_cpp_schema().kv_cache_types {
+                            ui.selectable_value(&mut spec.cache_type_k, k.clone(), k);
                         }
                     });
                 ui.label("KV V (-ctv):").on_hover_text(kv_tip);
@@ -497,8 +505,8 @@ pub(crate) fn render_spec_inspector(
                     .selected_text(&spec.cache_type_v)
                     .width(78.0)
                     .show_ui(ui, |ui| {
-                        for v in ["f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "iq4_nl", "turbo4", "turbo3", "turbo2"] {
-                            ui.selectable_value(&mut spec.cache_type_v, v.to_string(), v);
+                        for v in &crate::config::get_live_llama_cpp_schema().kv_cache_types {
+                            ui.selectable_value(&mut spec.cache_type_v, v.clone(), v);
                         }
                     });
             });
@@ -535,9 +543,15 @@ pub(crate) fn render_spec_inspector(
                     egui::ComboBox::from_id_salt((id_salt, "rfam"))
                         .selected_text(&spec.reasoning_family)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut spec.reasoning_family, "none".to_string(), "none (Instruct)");
-                            ui.selectable_value(&mut spec.reasoning_family, "binary".to_string(), "binary (on/off)");
-                            ui.selectable_value(&mut spec.reasoning_family, "effort3".to_string(), "effort3 (low/med/xhigh)");
+                            for choice in &crate::config::get_live_llama_cpp_schema().reasoning_families {
+                                let lbl = match choice.as_str() {
+                                    "none" => "none (Instruct)",
+                                    "binary" => "binary (on/off)",
+                                    "effort3" => "effort3 (low/med/xhigh)",
+                                    other => other,
+                                };
+                                ui.selectable_value(&mut spec.reasoning_family, choice.clone(), lbl);
+                            }
                         });
                 }
 
@@ -547,10 +561,16 @@ pub(crate) fn render_spec_inspector(
                         egui::ComboBox::from_id_salt((id_salt, "eff3"))
                             .selected_text(&spec.reasoning_mode)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut spec.reasoning_mode, "xhigh".to_string(), "xhigh (Deepest)");
-                                ui.selectable_value(&mut spec.reasoning_mode, "medium".to_string(), "medium (Balanced)");
-                                ui.selectable_value(&mut spec.reasoning_mode, "low".to_string(), "low (Fast)");
-                                ui.selectable_value(&mut spec.reasoning_mode, "off".to_string(), "off (No Thinking)");
+                                for choice in &crate::config::get_live_llama_cpp_schema().reasoning_efforts {
+                                    let lbl = match choice.as_str() {
+                                        "xhigh" => "xhigh (Deepest)",
+                                        "medium" => "medium (Balanced)",
+                                        "low" => "low (Fast)",
+                                        "off" => "off (No Thinking)",
+                                        other => other,
+                                    };
+                                    ui.selectable_value(&mut spec.reasoning_mode, choice.clone(), lbl);
+                                }
                             });
                     }
                     "binary" => {
@@ -558,8 +578,14 @@ pub(crate) fn render_spec_inspector(
                         egui::ComboBox::from_id_salt((id_salt, "bin"))
                             .selected_text(&spec.reasoning_mode)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut spec.reasoning_mode, "on".to_string(), "on (Step-by-Step Think)");
-                                ui.selectable_value(&mut spec.reasoning_mode, "off".to_string(), "off (Instant Direct Reply)");
+                                for choice in &crate::config::get_live_llama_cpp_schema().reasoning_binary {
+                                    let lbl = match choice.as_str() {
+                                        "on" => "on (Step-by-Step Think)",
+                                        "off" => "off (Instant Direct Reply)",
+                                        other => other,
+                                    };
+                                    ui.selectable_value(&mut spec.reasoning_mode, choice.clone(), lbl);
+                                }
                             });
                     }
                     _ => {
@@ -573,8 +599,8 @@ pub(crate) fn render_spec_inspector(
                         .selected_text(&spec.reasoning_format)
                         .width(85.0)
                         .show_ui(ui, |ui| {
-                            for rf in ["deepseek", "default", "none"] {
-                                ui.selectable_value(&mut spec.reasoning_format, rf.to_string(), rf);
+                            for rf in &crate::config::get_live_llama_cpp_schema().reasoning_formats {
+                                ui.selectable_value(&mut spec.reasoning_format, rf.clone(), rf);
                             }
                         });
                     ui.checkbox(&mut spec.reasoning_preserve, "Preserve Think");
@@ -589,10 +615,13 @@ pub(crate) fn render_spec_inspector(
                     .selected_text(&cur_spec)
                     .width(115.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut cur_spec, "off".to_string(), "off");
-                        ui.selectable_value(&mut cur_spec, "draft-mtp".to_string(), "draft-mtp (MTP)");
-                        ui.selectable_value(&mut cur_spec, "ngram-simple".to_string(), "ngram-simple");
-                        ui.selectable_value(&mut cur_spec, "ngram-mod".to_string(), "ngram-mod");
+                        for choice in &crate::config::get_live_llama_cpp_schema().spec_types {
+                            let lbl = match choice.as_str() {
+                                "draft-mtp" => "draft-mtp (MTP)",
+                                other => other,
+                            };
+                            ui.selectable_value(&mut cur_spec, choice.clone(), lbl);
+                        }
                     });
                 if cur_spec != prev_spec {
                     spec.set_spec_type(&cur_spec);
@@ -693,8 +722,8 @@ pub(crate) fn render_spec_inspector(
                     .selected_text(&spec.flash_attn)
                     .width(62.0)
                     .show_ui(ui, |ui| {
-                        for f in ["on", "off", "auto"] {
-                            ui.selectable_value(&mut spec.flash_attn, f.to_string(), f);
+                        for f in &crate::config::get_live_llama_cpp_schema().flash_attn {
+                            ui.selectable_value(&mut spec.flash_attn, f.clone(), f);
                         }
                     });
                 ui.label("Load Mode (-lm):");
@@ -702,8 +731,8 @@ pub(crate) fn render_spec_inspector(
                     .selected_text(&spec.load_mode)
                     .width(68.0)
                     .show_ui(ui, |ui| {
-                        for m in ["auto", "none", "mmap", "mlock", "dio"] {
-                            ui.selectable_value(&mut spec.load_mode, m.to_string(), m);
+                        for m in &crate::config::get_live_llama_cpp_schema().load_modes {
+                            ui.selectable_value(&mut spec.load_mode, m.clone(), m);
                         }
                     });
                 ui.label("Batch / uBatch:");
@@ -798,12 +827,595 @@ pub(crate) fn render_spec_inspector(
                 });
             }
         });
+
+    let llama_cfg = crate::config::get_live_llama_cpp_schema();
+    if !llama_cfg.sections.is_empty() {
+        render_live_sections(
+            ui,
+            spec,
+            "llama_cpp",
+            &llama_cfg.sections,
+            &[],
+            edit_mode,
+            show_hints,
+            is_light,
+            pal,
+            id_salt,
+        );
+    }
+    render_engine_schemas_footer(ui, pal);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_live_sections(
+    ui: &mut egui::Ui,
+    spec: &mut ModelSpec,
+    schema_id: &str,
+    sections: &[LiveEngineSection],
+    probed_flags: &[String],
+    edit_mode: bool,
+    show_hints: bool,
+    is_light: bool,
+    pal: UiPalette,
+    id_salt: &str,
+) {
+    let (c_vram, c_speed, c_qual, c_ram) = hint_tag_colors(is_light);
+    for (sidx, sec) in sections.iter().enumerate() {
+        let visible_opts: Vec<&LiveEngineOption> = sec
+            .options
+            .iter()
+            .filter(|o| o.is_visible_for_probed(probed_flags))
+            .collect();
+        if visible_opts.is_empty() {
+            continue;
+        }
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(&sec.title)
+            .id_salt((id_salt, schema_id, "sec", sidx))
+            .default_open(sec.default_open)
+            .show(ui, |ui| {
+                for opt in visible_opts {
+                    let tag_col = match opt.hint_tag.as_str() {
+                        "[VRAM]" => c_vram,
+                        "[Speed]" => c_speed,
+                        "[Quality]" => c_qual,
+                        _ => c_ram,
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        let lbl_resp = ui.label(format!("{} ({}):", opt.label, opt.cli_flag));
+                        if !opt.tooltip.is_empty() {
+                            lbl_resp.on_hover_text(&opt.tooltip);
+                        }
+                        match opt.kind_norm().to_ascii_lowercase().as_str() {
+                            "bool" => {
+                                let default = opt.default_bool();
+                                let mut cur = spec
+                                    .engine_opts
+                                    .get(&opt.key)
+                                    .map(|s| EngineOptionSpec::parse_bool(s, default))
+                                    .unwrap_or(default);
+                                let prev = cur;
+                                pill_switch(
+                                    ui,
+                                    &mut cur,
+                                    "ON",
+                                    "OFF",
+                                    edit_mode,
+                                    pal,
+                                    &opt.tooltip,
+                                );
+                                if cur != prev {
+                                    if cur == default {
+                                        spec.engine_opts.remove(&opt.key);
+                                    } else {
+                                        spec.engine_opts.insert(
+                                            opt.key.clone(),
+                                            if cur { "true" } else { "false" }.to_string(),
+                                        );
+                                    }
+                                }
+                            }
+                            "int" => {
+                                let default = opt.default_i32();
+                                let min = opt.min.unwrap_or(-1.0) as i32;
+                                let max = opt.max.unwrap_or(16384.0) as i32;
+                                let mut cur = spec
+                                    .engine_opts
+                                    .get(&opt.key)
+                                    .and_then(|s| s.trim().parse::<i32>().ok())
+                                    .unwrap_or(default);
+                                if ui
+                                    .add(egui::DragValue::new(&mut cur).range(min..=max))
+                                    .on_hover_text(&opt.tooltip)
+                                    .changed()
+                                {
+                                    if cur == default {
+                                        spec.engine_opts.remove(&opt.key);
+                                    } else {
+                                        spec.engine_opts.insert(opt.key.clone(), cur.to_string());
+                                    }
+                                }
+                            }
+                            "float" => {
+                                let default = opt.default_f32();
+                                let min = opt.min.unwrap_or(0.0) as f32;
+                                let max = opt.max.unwrap_or(1.0) as f32;
+                                let step = opt.step.unwrap_or(0.05);
+                                let mut cur = spec
+                                    .engine_opts
+                                    .get(&opt.key)
+                                    .and_then(|s| s.trim().parse::<f32>().ok())
+                                    .unwrap_or(default);
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut cur)
+                                            .speed(step)
+                                            .range(min..=max),
+                                    )
+                                    .on_hover_text(&opt.tooltip)
+                                    .changed()
+                                {
+                                    if (cur - default).abs() < 1e-4 {
+                                        spec.engine_opts.remove(&opt.key);
+                                    } else {
+                                        spec.engine_opts
+                                            .insert(opt.key.clone(), format!("{cur:.2}"));
+                                    }
+                                }
+                            }
+                            "select" => {
+                                let mut cur = spec
+                                    .engine_opts
+                                    .get(&opt.key)
+                                    .cloned()
+                                    .unwrap_or_else(|| opt.default.clone());
+                                let prev = cur.clone();
+                                egui::ComboBox::from_id_salt((
+                                    id_salt,
+                                    schema_id,
+                                    "opt",
+                                    &opt.key,
+                                ))
+                                .selected_text(&cur)
+                                .width(155.0)
+                                .show_ui(ui, |ui| {
+                                    for choice in &opt.options {
+                                        ui.selectable_value(&mut cur, choice.clone(), choice);
+                                    }
+                                });
+                                if cur != prev {
+                                    if cur.eq_ignore_ascii_case(opt.default.trim()) {
+                                        spec.engine_opts.remove(&opt.key);
+                                    } else {
+                                        spec.engine_opts.insert(opt.key.clone(), cur);
+                                    }
+                                }
+                            }
+                            _ => {
+                                let mut cur = spec
+                                    .engine_opts
+                                    .get(&opt.key)
+                                    .cloned()
+                                    .unwrap_or_else(|| opt.default.clone());
+                                if pasteable_singleline(ui, &mut cur, 195.0, &opt.placeholder)
+                                    .on_hover_text(&opt.tooltip)
+                                    .changed()
+                                {
+                                    if cur.trim() == opt.default.trim() {
+                                        spec.engine_opts.remove(&opt.key);
+                                    } else {
+                                        spec.engine_opts.insert(opt.key.clone(), cur);
+                                    }
+                                }
+                            }
+                        }
+                        if show_hints && !opt.hint_tag.is_empty() {
+                            ui.label(
+                                egui::RichText::new(&opt.hint_tag)
+                                    .size(10.0)
+                                    .strong()
+                                    .color(tag_col),
+                            );
+                        }
+                    });
+                    if show_hints && !opt.tooltip.is_empty() {
+                        ui.label(
+                            egui::RichText::new(&opt.tooltip)
+                                .size(10.0)
+                                .color(pal.muted),
+                        );
+                    }
+                }
+            });
+    }
+}
+
+fn render_engine_schemas_footer(ui: &mut egui::Ui, pal: UiPalette) {
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .small_button("Edit engine_schemas.toml")
+            .on_hover_text(format!(
+                "Open {} to edit/add any flag, dropdown option, or preset without recompiling.",
+                crate::config::default_engine_schemas_path().display()
+            ))
+            .clicked()
+        {
+            crate::config::open_engine_schemas_in_editor();
+        }
+        if ui
+            .small_button("Reload Schemas")
+            .on_hover_text("Re-read engine_schemas.toml live (no restart needed).")
+            .clicked()
+        {
+            crate::config::reload_default_engine_schemas();
+        }
+        if ui
+            .small_button("Reset Defaults")
+            .on_hover_text("Regenerate engine_schemas.toml from built-in defaults (backs up current file to .toml.bak).")
+            .clicked()
+        {
+            crate::config::reset_default_engine_schemas();
+        }
+        let st = crate::config::last_engine_schemas_status();
+        if !st.is_empty() {
+            ui.label(egui::RichText::new(st).size(10.5).color(pal.muted));
+        }
+    });
+}
+
+fn cached_models_for_format(
+    ui: &egui::Ui,
+    models_dir: &str,
+    format: EngineModelFormat,
+    scanned_gguf: &[String],
+    force_rescan: bool,
+) -> Vec<String> {
+    if format == EngineModelFormat::Gguf {
+        return scanned_gguf.to_vec();
+    }
+    let cache_id = ui.make_persistent_id(("cc_fmt_scan_cache", models_dir, format.label()));
+    if !force_rescan
+        && let Some(cached) = ui.ctx().data(|d| d.get_temp::<Vec<String>>(cache_id))
+    {
+        return cached;
+    }
+    let scanned = scan_models_for_extensions(models_dir, format.extensions());
+    ui.ctx().data_mut(|d| d.insert_temp(cache_id, scanned.clone()));
+    scanned
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_schema_spec_inspector(
+    ui: &mut egui::Ui,
+    spec: &mut ModelSpec,
+    schema: &EngineSchema,
+    probed_flags: &[String],
+    edit_mode: bool,
+    show_hints: bool,
+    is_light: bool,
+    pal: UiPalette,
+    models_dir: &str,
+    mmproj_dir: &str,
+    mtp_dir: &str,
+    scanned_models: &mut Vec<String>,
+    scanned_mmproj: &[String],
+    scanned_mtp: &[String],
+    gguf_cache: &mut HashMap<String, GgufInfo>,
+    port_val: &mut u16,
+    id_salt: &str,
+    trigger_save_msg: &mut Option<String>,
+) {
+    let live = crate::config::get_live_engine_schema(schema.schema_id);
+    let warn_col = if is_light {
+        egui::Color32::from_rgb(168, 98, 8)
+    } else {
+        egui::Color32::from_rgb(251, 191, 36)
+    };
+    let ok_col = if is_light {
+        egui::Color32::from_rgb(14, 124, 78)
+    } else {
+        egui::Color32::from_rgb(52, 211, 153)
+    };
+
+    // Schema capability & probe banner (loaded from engine_schemas.toml)
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(format!("Engine Schema: {}", live.display_name))
+                .size(11.0)
+                .strong()
+                .color(pal.accent),
+        );
+        if !live.supports_rpc {
+            ui.label(
+                egui::RichText::new("| LAN RPC: Local Only")
+                    .size(10.5)
+                    .color(pal.muted),
+            )
+            .on_hover_text("This engine does not support llama.cpp LAN ggml-rpc; RPC controls are hidden.");
+        }
+        if !probed_flags.is_empty() {
+            ui.label(
+                egui::RichText::new(format!("| Probed: {} flags", probed_flags.len()))
+                    .size(10.5)
+                    .color(ok_col),
+            );
+        }
+    });
+
+    // Version-mismatch warning when switching to a probed build lacking previously saved options
+    let unused = live.unused_options_for_version(&spec.engine_opts, probed_flags);
+    if !unused.is_empty() {
+        let names: Vec<&str> = unused.iter().map(|o| o.cli_flag.as_str()).collect();
+        ui.label(
+            egui::RichText::new(format!(
+                "Note: {} saved option(s) unused by this probed version ({}) — values preserved if you switch back.",
+                unused.len(),
+                names.join(", ")
+            ))
+            .size(10.5)
+            .color(warn_col),
+        );
+    }
+
+    // One-click presets (loaded from engine_schemas.toml)
+    if !live.presets.is_empty() {
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Presets:").size(11.0).strong().color(pal.muted));
+            for preset in &live.presets {
+                let is_reset = preset.reset_others;
+                let btn = if is_reset {
+                    egui::Button::new(egui::RichText::new(&preset.label).size(11.0))
+                } else {
+                    egui::Button::new(
+                        egui::RichText::new(&preset.label)
+                            .size(11.0)
+                            .strong()
+                            .color(pal.accent_text),
+                    )
+                    .fill(pal.accent)
+                };
+                if ui.add(btn).on_hover_text(&preset.tooltip).clicked() {
+                    live.apply_preset(&preset.id, &mut spec.engine_opts);
+                    *trigger_save_msg = Some(format!("Applied preset '{}'.", preset.label));
+                }
+            }
+        });
+    }
+
+    ui.add_space(4.0);
+
+    // Format-aware Model File picker
+    let mut model_choices =
+        cached_models_for_format(ui, models_dir, live.model_format, scanned_models, false);
+    if edit_mode {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("Model ({}):", live.model_format.label()));
+            let prev_model = spec.model_rel_path.clone();
+            egui::ComboBox::from_id_salt((id_salt, "schema_model_combo", schema.schema_id))
+                .width(305.0)
+                .selected_text(&spec.model_rel_path)
+                .show_ui(ui, |ui| {
+                    for m in &model_choices {
+                        ui.selectable_value(&mut spec.model_rel_path, m.clone(), m);
+                    }
+                });
+            if spec.model_rel_path != prev_model {
+                *trigger_save_msg = Some(format!("Updated model file to '{}'.", spec.model_rel_path));
+            }
+            if ui.button("Rescan").clicked() {
+                *scanned_models = scan_gguf_models(models_dir);
+                model_choices = cached_models_for_format(
+                    ui,
+                    models_dir,
+                    schema.model_format,
+                    scanned_models,
+                    true,
+                );
+                let _ = &model_choices;
+                gguf_cache.clear();
+            }
+            if ui.button("Pick...").clicked()
+                && let Some(p) = file_dialog_in(models_dir)
+                    .add_filter(schema.model_format.label(), schema.model_format.extensions())
+                    .pick_file()
+            {
+                spec.model_rel_path = p
+                    .strip_prefix(models_dir)
+                    .map(|r| r.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                gguf_cache.remove(&format!("{models_dir}::{}", spec.model_rel_path));
+                *trigger_save_msg = Some(format!("Linked model '{}'.", spec.model_rel_path));
+            }
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut spec.use_alias, "OWU Alias:")
+                .on_hover_text("Sets the model ID exposed in Open WebUI & llama-swap routing.");
+            pasteable_singleline(ui, &mut spec.alias, 185.0, "");
+            ui.label("Direct Port:");
+            ui.add(egui::DragValue::new(port_val).range(1024..=65535))
+                .on_hover_text("Local TCP port for direct launch (Routing Sets inject ${PORT} automatically).");
+        });
+    } else {
+        ui.label(egui::RichText::new(format!("Model: {}", spec.model_rel_path)).strong());
+    }
+
+    // Core Context & Parallel row (only when supported by schema)
+    if !schema.ctx_flag.is_empty() || schema.parallel_flag.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            if !schema.ctx_flag.is_empty() {
+                ui.label(format!("Context ({}):", schema.ctx_flag));
+                ui.add(
+                    egui::DragValue::new(&mut spec.ctx_size)
+                        .range(2048..=1_048_576)
+                        .speed(1024),
+                );
+                for &(lbl, val) in &[
+                    ("8k", 8192u32),
+                    ("16k", 16384),
+                    ("32k", 32768),
+                    ("64k", 65536),
+                    ("128k", 131072),
+                    ("256k", 262144),
+                ] {
+                    if ui.small_button(lbl).clicked() {
+                        spec.ctx_size = val;
+                    }
+                }
+            }
+            if let Some(p_flag) = schema.parallel_flag {
+                ui.label(format!("Parallel ({p_flag}):"));
+                ui.add(egui::DragValue::new(&mut spec.parallel_slots).range(1..=16));
+            }
+        });
+    }
+
+    // Optional mmproj row (when schema supports mmproj_flag)
+    if let Some(mm_flag) = schema.mmproj_flag {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(&mut spec.use_mmproj, format!("Use mmproj ({mm_flag})"))
+                .changed()
+                && spec.use_mmproj
+                && spec.mmproj_rel_path.trim().is_empty()
+                && let Some(auto_pick) =
+                    suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
+            {
+                spec.mmproj_rel_path = auto_pick;
+            }
+            if spec.use_mmproj {
+                let eff_mm_dir = if mmproj_dir.trim().is_empty() {
+                    models_dir
+                } else {
+                    mmproj_dir
+                };
+                let sel_txt = if spec.mmproj_rel_path.trim().is_empty() {
+                    "(Select mmproj .gguf...)"
+                } else {
+                    spec.mmproj_rel_path.as_str()
+                };
+                egui::ComboBox::from_id_salt((id_salt, "schema_mmproj_combo"))
+                    .width(250.0)
+                    .selected_text(sel_txt)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut spec.mmproj_rel_path, String::new(), "(None)");
+                        for m in scanned_mmproj.iter() {
+                            ui.selectable_value(&mut spec.mmproj_rel_path, m.clone(), m);
+                        }
+                    });
+                if ui.button("Auto").clicked()
+                    && let Some(auto_pick) =
+                        suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
+                {
+                    spec.mmproj_rel_path = auto_pick;
+                }
+                if ui.button("Pick...").clicked()
+                    && let Some(p) = file_dialog_in(eff_mm_dir)
+                        .add_filter("GGUF", &["gguf", "GGUF"])
+                        .pick_file()
+                {
+                    spec.mmproj_rel_path = p
+                        .strip_prefix(eff_mm_dir)
+                        .or_else(|_| p.strip_prefix(models_dir))
+                        .map(|r| r.to_string_lossy().to_string())
+                        .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                }
+            }
+        });
+    }
+
+    // Optional Draft / MTP model picker (e.g., PolyStrata --draft-model for DSpark, RustingStrata --mtp-model)
+    if let Some(mtp_flag) = schema.mtp_flag {
+        ui.horizontal_wrapped(|ui| {
+            let mut draft_on = spec.is_mtp_draft_enabled();
+            let draft_lbl = if mtp_flag == "--draft-model" {
+                format!("Draft Model ({mtp_flag})")
+            } else {
+                format!("MTP / Draft ({mtp_flag})")
+            };
+            if ui.checkbox(&mut draft_on, draft_lbl).changed() {
+                spec.use_mtp_draft_model = Some(draft_on);
+                if draft_on
+                    && spec.mtp_draft_model_rel.trim().is_empty()
+                    && let Some(auto_pick) =
+                        suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mtp, false)
+                {
+                    spec.mtp_draft_model_rel = auto_pick;
+                }
+            }
+            if draft_on {
+                let eff_mtp_dir = if mtp_dir.trim().is_empty() {
+                    models_dir
+                } else {
+                    mtp_dir
+                };
+                let sel_txt = if spec.mtp_draft_model_rel.trim().is_empty() {
+                    "(Select draft/MTP .gguf...)"
+                } else {
+                    spec.mtp_draft_model_rel.as_str()
+                };
+                egui::ComboBox::from_id_salt((id_salt, "schema_mtp_combo"))
+                    .width(250.0)
+                    .selected_text(sel_txt)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut spec.mtp_draft_model_rel, String::new(), "(None)");
+                        for m in scanned_mtp.iter() {
+                            ui.selectable_value(&mut spec.mtp_draft_model_rel, m.clone(), m);
+                        }
+                    });
+                if ui.button("Auto").clicked()
+                    && let Some(auto_pick) =
+                        suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mtp, false)
+                {
+                    spec.mtp_draft_model_rel = auto_pick;
+                }
+                if ui.button("Pick...").clicked()
+                    && let Some(p) = file_dialog_in(eff_mtp_dir)
+                        .add_filter("GGUF", &["gguf", "GGUF"])
+                        .pick_file()
+                {
+                    spec.mtp_draft_model_rel = p
+                        .strip_prefix(eff_mtp_dir)
+                        .or_else(|_| p.strip_prefix(models_dir))
+                        .map(|r| r.to_string_lossy().to_string())
+                        .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                }
+            }
+        });
+    }
+
+    // Dynamic Engine Schema Sections (100% from engine_schemas.toml)
+    render_live_sections(
+        ui,
+        spec,
+        &live.schema_id,
+        &live.sections,
+        probed_flags,
+        edit_mode,
+        show_hints,
+        is_light,
+        pal,
+        id_salt,
+    );
+
+    // Extra / Custom Flags passthrough
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Extra Flags:")
+            .on_hover_text("Optional extra CLI flags appended verbatim to the generated engine command.");
+        pasteable_singleline(ui, &mut spec.extra_args, 330.0, "--any-extra-flag value");
+    });
+
+    render_engine_schemas_footer(ui, pal);
+}
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_advanced_inspector(
     ui: &mut egui::Ui,
     prof: &mut ModelProfile,
+    schema: &EngineSchema,
+    probed_flags: &[String],
     edit_mode: bool,
     show_hints: bool,
     is_light: bool,
@@ -884,26 +1496,27 @@ pub(crate) fn render_advanced_inspector(
         || prof.single.alias != prev_top.2
         || prof.single.ctx_size != prev_top.3
         || prof.port != prev_top.4;
-    if top_changed && prof.effective_engine_kind() != "custom" {
+    if top_changed && schema.schema_id != "generic_custom" {
         let new_model = prof.single.model_rel_path.clone();
         let new_use_alias = prof.single.use_alias;
         let new_alias = prof.single.alias.clone();
         let new_ctx = prof.single.ctx_size;
         let new_port = prof.port;
         if !prof.manual_flags.trim().is_empty() {
-            prof.sync_simple_from_manual_flags_with_dirs(mdirs);
+            prof.sync_simple_from_manual_flags_for_schema(schema, mdirs);
         }
         prof.single.model_rel_path = new_model;
         prof.single.use_alias = new_use_alias;
         prof.single.alias = new_alias;
         prof.single.ctx_size = new_ctx;
         prof.port = new_port;
-        let eff_rpc = if prof.single.use_rpc {
+        let eff_rpc = if schema.supports_rpc && prof.single.use_rpc {
             sec_rpc_ep.or_else(|| prof.single.legacy_rpc_opt())
         } else {
             None
         };
-        prof.manual_flags = prof.generate_manual_template_with_dirs(mdirs, eff_rpc);
+        prof.manual_flags =
+            prof.generate_manual_template_for_schema(schema, mdirs, eff_rpc, probed_flags);
     }
 
     let cache_key = format!("{models_dir}::{}", prof.single.model_rel_path);
@@ -954,7 +1567,7 @@ pub(crate) fn render_advanced_inspector(
                     prof.manual_flags.push(' ');
                 }
                 prof.manual_flags.push_str(trimmed);
-                prof.sync_simple_from_manual_flags_with_dirs(mdirs);
+                prof.sync_simple_from_manual_flags_for_schema(schema, mdirs);
             }
         }
         if !prof.manual_flags.is_empty() && ui.button("Clear").clicked() {
@@ -1001,10 +1614,14 @@ pub(crate) fn render_advanced_inspector(
                 if prof.manual_flags.trim().is_empty() {
                     prof.single.extra_args.clear();
                 } else {
-                    prof.sync_simple_from_manual_flags_with_dirs(mdirs);
+                    prof.sync_simple_from_manual_flags_for_schema(schema, mdirs);
                 }
             }
         });
+
+    if !schema.uses_llama_cpp_inspector {
+        return;
+    }
 
     ui.add_space(8.0);
     let prev_samp = (

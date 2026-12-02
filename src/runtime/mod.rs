@@ -398,4 +398,34 @@ mod tests {
         );
         srv.stop();
     }
+
+
+    #[test]
+    fn parse_probed_cli_flags_and_version_line_handles_llama_and_polystrata_help() {
+        let sample = "\
+  -m, --model FNAME                 model path
+  -ngl, --n-gpu-layers N            layers on GPU
+      --attn-requant=MODE           q5_0 or q5_k
+      --tail-skip N                 skip tail experts
+      --expert-swaps N              max swaps per token (0 = disable)
+      --loop-bf16                   keep looped layers in bf16
+      --vram-reserve-mib N          headroom in MiB
+  -1                                ignore negative numbers
+";
+        let flags = parse_probed_cli_flags(sample);
+        assert!(flags.contains(&"-m".to_string()));
+        assert!(flags.contains(&"--model".to_string()));
+        assert!(flags.contains(&"-ngl".to_string()));
+        assert!(flags.contains(&"--attn-requant".to_string()));
+        assert!(flags.contains(&"--tail-skip".to_string()));
+        assert!(flags.contains(&"--expert-swaps".to_string()));
+        assert!(flags.contains(&"--loop-bf16".to_string()));
+        assert!(flags.contains(&"--vram-reserve-mib".to_string()));
+        assert!(!flags.contains(&"-1".to_string()));
+
+        assert_eq!(
+            parse_probed_version_line("\n\x1b[32mstrata-poly 0.2.20-poly.6\x1b[0m\nbuild info"),
+            "strata-poly 0.2.20-poly.6"
+        );
+    }
 }
