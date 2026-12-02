@@ -2104,7 +2104,7 @@ fn effective_app_title<'a>(cfg: &'a StackConfig, patch: &'a AppPatch) -> &'a str
 
 pub fn run_app(patch: AppPatch) -> eframe::Result<()> {
     crate::config::set_launch_adapter(patch.launch_adapter_fn);
-    crate::config::init_engine_overrides();
+    crate::config::init_engine_schemas();
     let cfg = StackConfig::load_with_hooks(
         patch.default_config_fn,
         patch.legacy_migrator_fn,

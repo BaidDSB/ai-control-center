@@ -1,6 +1,8 @@
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EnginePortStyle {
     /// `--host <host> --port <port>` (llama.cpp, Project Maya)
     HostAndPort,
@@ -10,7 +12,8 @@ pub enum EnginePortStyle {
     PortOnly,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EngineModelFormat {
     Gguf,
     Basalt,
@@ -310,7 +313,7 @@ static POLYSTRATA_TUNING_OPTS: &[EngineOptionSpec] = &[
         cli_flag: "--attn-requant",
         aliases: &[],
         kind: EngineOptionKind::Select {
-            options: &["off", "q5_0", "q5_k"],
+            options: &["off", "q6_k", "q5_k", "q5_0", "q8_0"],
             default: "off",
         },
         required_probed_flag: Some("--attn-requant"),
@@ -445,7 +448,7 @@ static POLYSTRATA_KV_SPEC_OPTS: &[EngineOptionSpec] = &[
         cli_flag: "--kv",
         aliases: &[],
         kind: EngineOptionKind::Select {
-            options: &["default", "fp8", "q8_0", "int8", "fp16"],
+            options: &["default", "fp8", "q8_0", "q4_0", "k8v4", "int8", "int8k", "fp16"],
             default: "default",
         },
         required_probed_flag: Some("--kv"),

@@ -363,6 +363,11 @@ impl ModelSpec {
         if self.verbosity >= 0 { args.extend(["-lv".to_string(), self.verbosity.to_string()]); }
         if self.server_timeout > 0 { args.extend(["--timeout".to_string(), self.server_timeout.to_string()]); }
 
+        crate::config::append_llama_cpp_schema_section_args(
+            |k| self.engine_opts.get(k).map(String::as_str),
+            &mut args,
+        );
+
         args.extend(["--host".to_string(), host.trim().to_string(), "--port".to_string(), port_token.to_string()]);
         for extra in split_cli_tokens(&self.extra_args) {
             args.push(extra);
@@ -2062,12 +2067,15 @@ impl ModelProfile {
         port_token: &str,
         probed_flags: &[String],
     ) -> Vec<String> {
+        let live = crate::config::get_live_engine_schema(schema.schema_id);
         let mut args: Vec<String> = Vec::new();
-        if let Some(sub) = schema.serve_subcommand {
+        if let Some(sub) = live.serve_subcommand.as_deref().filter(|s| !s.trim().is_empty()) {
             args.push(sub.to_string());
         }
-        for &tok in schema.fixed_leading_args {
-            args.push(tok.to_string());
+        for tok in &live.fixed_leading_args {
+            if !tok.trim().is_empty() {
+                args.push(tok.clone());
+            }
         }
 
         let full_model = if self.single.model_rel_path.trim().is_empty() {
@@ -2082,20 +2090,20 @@ impl ModelProfile {
         };
 
         if !full_model.is_empty() {
-            if schema.positional_model {
+            if live.positional_model {
                 args.push(full_model);
-            } else if !schema.model_flag.is_empty() {
-                args.push(schema.model_flag.to_string());
+            } else if !live.model_flag.trim().is_empty() {
+                args.push(live.model_flag.clone());
                 args.push(full_model);
             }
         }
 
-        if !schema.ctx_flag.is_empty() && self.single.ctx_size > 0 {
-            args.push(schema.ctx_flag.to_string());
+        if !live.ctx_flag.trim().is_empty() && self.single.ctx_size > 0 {
+            args.push(live.ctx_flag.clone());
             args.push(self.single.ctx_size.to_string());
         }
 
-        if let Some(mm_flag) = schema.mmproj_flag
+        if let Some(mm_flag) = live.mmproj_flag.as_deref().filter(|s| !s.trim().is_empty())
             && self.single.use_mmproj
             && !self.single.mmproj_rel_path.trim().is_empty()
         {
@@ -2110,7 +2118,7 @@ impl ModelProfile {
             args.push(mm_path);
         }
 
-        if let Some(mtp_flag) = schema.mtp_flag
+        if let Some(mtp_flag) = live.mtp_flag.as_deref().filter(|s| !s.trim().is_empty())
             && self.single.is_mtp_draft_enabled()
             && !self.single.mtp_draft_model_rel.trim().is_empty()
         {
@@ -2125,79 +2133,20 @@ impl ModelProfile {
             args.push(mtp_path);
         }
 
-        if let Some(p_flag) = schema.parallel_flag
+        if let Some(p_flag) = live.parallel_flag.as_deref().filter(|s| !s.trim().is_empty())
             && self.single.parallel_slots > 1
         {
             args.push(p_flag.to_string());
             args.push(self.single.parallel_slots.to_string());
         }
 
-        crate::config::append_override_cli_args(
-            schema.schema_id,
-            |k| self.single.engine_opts.get(k).map(String::as_str),
-            &mut args,
-        );
-
-        for sec in schema.sections {
-            for opt in sec.options {
+        for sec in &live.sections {
+            for opt in &sec.options {
                 if !opt.is_visible_for_probed(probed_flags) {
                     continue;
                 }
-                let raw = self.single.engine_opts.get(opt.key).map(String::as_str);
-                match opt.kind {
-                    crate::config::EngineOptionKind::BoolFlag { default } => {
-                        let enabled = raw
-                            .map(|r| crate::config::EngineOptionSpec::parse_bool(r, default))
-                            .unwrap_or(default);
-                        if enabled {
-                            args.push(opt.cli_flag.to_string());
-                        }
-                    }
-                    crate::config::EngineOptionKind::IntRange {
-                        default,
-                        omit_default,
-                        ..
-                    } => {
-                        if let Some(r) = raw
-                            && let Ok(v) = r.trim().parse::<i32>()
-                            && (!omit_default || v != default)
-                        {
-                            args.push(opt.cli_flag.to_string());
-                            args.push(v.to_string());
-                        }
-                    }
-                    crate::config::EngineOptionKind::FloatRange {
-                        default,
-                        omit_default,
-                        ..
-                    } => {
-                        if let Some(r) = raw
-                            && let Ok(v) = r.trim().parse::<f32>()
-                            && (!omit_default || (v - default).abs() >= 1e-4)
-                        {
-                            args.push(opt.cli_flag.to_string());
-                            args.push(format!("{v:.2}"));
-                        }
-                    }
-                    crate::config::EngineOptionKind::Select { default, .. } => {
-                        if let Some(r) = raw {
-                            let val = r.trim();
-                            if !val.is_empty() && !val.eq_ignore_ascii_case(default) {
-                                args.push(opt.cli_flag.to_string());
-                                args.push(val.to_string());
-                            }
-                        }
-                    }
-                    crate::config::EngineOptionKind::Text { default, .. } => {
-                        if let Some(r) = raw {
-                            let val = r.trim();
-                            if !val.is_empty() && val != default {
-                                args.push(opt.cli_flag.to_string());
-                                args.push(val.to_string());
-                            }
-                        }
-                    }
-                }
+                let raw = self.single.engine_opts.get(&opt.key).map(String::as_str);
+                opt.push_cli_args(raw, &mut args);
             }
         }
 
@@ -2206,7 +2155,7 @@ impl ModelProfile {
         } else {
             self.host.trim()
         };
-        match schema.port_style {
+        match live.port_style {
             crate::config::EnginePortStyle::HostAndPort => {
                 args.push("--host".to_string());
                 args.push(host_s.to_string());
@@ -2238,7 +2187,8 @@ impl ModelProfile {
         resolved_rpc: Option<&str>,
         probed_flags: &[String],
     ) -> String {
-        if schema.uses_llama_cpp_inspector || schema.schema_id == "generic_custom" {
+        let live = crate::config::get_live_engine_schema(schema.schema_id);
+        if live.uses_llama_cpp_inspector || live.schema_id == "generic_custom" {
             return self.generate_manual_template_with_dirs(dirs, resolved_rpc);
         }
         let mut args = self.build_schema_args_with_dirs(schema, dirs, "{port}", probed_flags);
@@ -2256,7 +2206,7 @@ impl ModelProfile {
         while i < args.len() {
             if !full_model.is_empty() && args[i] == full_model {
                 args[i] = "{model}".to_string();
-            } else if !schema.ctx_flag.is_empty() && args[i] == schema.ctx_flag && i + 1 < args.len() {
+            } else if !live.ctx_flag.is_empty() && args[i] == live.ctx_flag && i + 1 < args.len() {
                 args[i + 1] = "{ctx}".to_string();
                 i += 1;
             } else if args[i] == "--host" && i + 1 < args.len() {
@@ -2279,7 +2229,8 @@ impl ModelProfile {
         schema: &crate::config::EngineSchema,
         dirs: ModelDirs<'_>,
     ) {
-        if schema.uses_llama_cpp_inspector || schema.schema_id == "generic_custom" {
+        let live = crate::config::get_live_engine_schema(schema.schema_id);
+        if live.uses_llama_cpp_inspector || live.schema_id == "generic_custom" {
             self.sync_simple_from_manual_flags_with_dirs(dirs);
             return;
         }
@@ -2293,12 +2244,12 @@ impl ModelProfile {
         self.single.engine_opts.clear();
 
         // Any BoolFlag with default=true must explicitly record "false" unless present in manual_flags
-        for sec in schema.sections {
-            for opt in sec.options {
-                if let crate::config::EngineOptionKind::BoolFlag { default: true } = opt.kind {
+        for sec in &live.sections {
+            for opt in &sec.options {
+                if opt.is_bool() && opt.default_bool() {
                     self.single
                         .engine_opts
-                        .insert(opt.key.to_string(), "false".to_string());
+                        .insert(opt.key.clone(), "false".to_string());
                 }
             }
         }
@@ -2306,24 +2257,23 @@ impl ModelProfile {
         let mut unknown: Vec<String> = Vec::new();
         let mut i = 0;
 
-        // Skip leading serve subcommand & fixed leading args
-        if let Some(sub) = schema.serve_subcommand
+        if let Some(sub) = live.serve_subcommand.as_deref()
             && i < tokens.len()
             && tokens[i].eq_ignore_ascii_case(sub)
         {
             i += 1;
         }
-        if !schema.fixed_leading_args.is_empty()
-            && i + schema.fixed_leading_args.len() <= tokens.len()
-            && schema
+        if !live.fixed_leading_args.is_empty()
+            && i + live.fixed_leading_args.len() <= tokens.len()
+            && live
                 .fixed_leading_args
                 .iter()
                 .enumerate()
                 .all(|(k, expected)| tokens[i + k] == *expected)
         {
-            i += schema.fixed_leading_args.len();
+            i += live.fixed_leading_args.len();
         }
-        if schema.positional_model && i < tokens.len() && !tokens[i].starts_with('-') {
+        if live.positional_model && i < tokens.len() && !tokens[i].starts_with('-') {
             let val = tokens[i].as_str();
             if val != "{model}" {
                 self.single.model_rel_path = strip_aux_prefix(val, dirs.models, dirs.models);
@@ -2342,7 +2292,7 @@ impl ModelProfile {
                     (tok, None)
                 };
 
-            if !schema.model_flag.is_empty() && flag == schema.model_flag {
+            if !live.model_flag.is_empty() && flag == live.model_flag {
                 if let Some((val, step)) = val_opt {
                     if val != "{model}" {
                         self.single.model_rel_path = strip_aux_prefix(&val, dirs.models, dirs.models);
@@ -2353,7 +2303,7 @@ impl ModelProfile {
                 }
                 continue;
             }
-            if !schema.ctx_flag.is_empty() && flag == schema.ctx_flag {
+            if !live.ctx_flag.is_empty() && flag == live.ctx_flag {
                 if let Some((val, step)) = val_opt {
                     if let Ok(c) = val.parse::<u32>()
                         && c > 0
@@ -2391,7 +2341,7 @@ impl ModelProfile {
                 }
                 continue;
             }
-            if schema.mmproj_flag == Some(flag) {
+            if live.mmproj_flag.as_deref() == Some(flag) {
                 if let Some((val, step)) = val_opt {
                     self.single.use_mmproj = true;
                     if val != "{mmproj}" {
@@ -2404,7 +2354,7 @@ impl ModelProfile {
                 }
                 continue;
             }
-            if schema.mtp_flag == Some(flag) {
+            if live.mtp_flag.as_deref() == Some(flag) {
                 if let Some((val, step)) = val_opt {
                     self.single.use_mtp_draft_model = Some(true);
                     if val != "{mtp}" && val != "{draft}" {
@@ -2417,7 +2367,7 @@ impl ModelProfile {
                 }
                 continue;
             }
-            if schema.parallel_flag == Some(flag) {
+            if live.parallel_flag.as_deref() == Some(flag) {
                 if let Some((val, step)) = val_opt {
                     if let Ok(n) = val.parse::<u32>()
                         && n > 0
@@ -2431,22 +2381,17 @@ impl ModelProfile {
                 continue;
             }
 
-            if let Some(opt) = schema.find_option_by_flag(flag) {
-                match opt.kind {
-                    crate::config::EngineOptionKind::BoolFlag { .. } => {
-                        self.single
-                            .engine_opts
-                            .insert(opt.key.to_string(), "true".to_string());
-                        i += 1;
-                    }
-                    _ => {
-                        if let Some((val, step)) = val_opt {
-                            self.single.engine_opts.insert(opt.key.to_string(), val);
-                            i += step;
-                        } else {
-                            i += 1;
-                        }
-                    }
+            if let Some(opt) = live.find_option_by_flag(flag) {
+                if opt.is_bool() {
+                    self.single
+                        .engine_opts
+                        .insert(opt.key.clone(), "true".to_string());
+                    i += 1;
+                } else if let Some((val, step)) = val_opt {
+                    self.single.engine_opts.insert(opt.key.clone(), val);
+                    i += step;
+                } else {
+                    i += 1;
                 }
                 continue;
             }
@@ -2458,7 +2403,6 @@ impl ModelProfile {
         self.single.extra_args = unknown.join(" ");
     }
 }
-
 impl crate::config::StackConfig {
     pub fn resolve_profile_engine_schema_and_probe(
         &self,

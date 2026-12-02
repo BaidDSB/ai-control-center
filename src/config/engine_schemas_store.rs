@@ -1,0 +1,733 @@
+use super::engine_schema::{
+    ALL_ENGINE_SCHEMAS, EngineModelFormat, EngineOptionKind, EngineOptionSpec, EnginePortStyle,
+    EngineSchema, SCHEMA_GENERIC_CUSTOM,
+};
+use crate::platform::CommandExtPlatform;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{OnceLock, RwLock};
+
+pub const ENGINE_SCHEMAS_FILENAME: &str = "engine_schemas.toml";
+
+const FILE_HEADER_COMMENT: &str = "# AI Control Center — Unified Engine Schemas (Core / Plus / Personal)\n\
+# Single source of truth for all Simple Mode dropdowns, flags, presets, and CLI builders.\n\
+# Edit any engine (`llama_cpp`, `polystrata`, `rustingstrata`, `strata`, `basalt`, `maya`,\n\
+# `generic_custom`), save this file, and click \"Reload Schemas\" in the app (no restart needed).\n\n";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineSchemasFile {
+    pub schema_version: u32,
+    pub llama_cpp: LlamaCppSchemaConfig,
+    pub engines: BTreeMap<String, LiveEngineSchema>,
+}
+
+impl Default for EngineSchemasFile {
+    fn default() -> Self {
+        Self::built_in_default()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlamaCppSchemaConfig {
+    pub ctx_presets: Vec<u32>,
+    pub kv_cache_types: Vec<String>,
+    pub flash_attn: Vec<String>,
+    pub load_modes: Vec<String>,
+    pub ngl_modes: Vec<String>,
+    pub fit_modes: Vec<String>,
+    pub reasoning_families: Vec<String>,
+    pub reasoning_efforts: Vec<String>,
+    pub reasoning_binary: Vec<String>,
+    pub reasoning_formats: Vec<String>,
+    pub spec_types: Vec<String>,
+    /// Additional Simple Mode sections rendered inside the llama.cpp inspector.
+    pub sections: Vec<LiveEngineSection>,
+}
+
+impl Default for LlamaCppSchemaConfig {
+    fn default() -> Self {
+        Self {
+            ctx_presets: vec![8192, 16384, 32768, 65536, 131072, 262144],
+            kv_cache_types: vec![
+                "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "iq4_nl", "turbo4", "turbo3", "turbo2",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+            flash_attn: vec!["on", "off", "auto"].into_iter().map(String::from).collect(),
+            load_modes: vec!["auto", "none", "mmap", "mlock", "dio"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            ngl_modes: vec!["auto", "custom"].into_iter().map(String::from).collect(),
+            fit_modes: vec!["default", "on", "off"].into_iter().map(String::from).collect(),
+            reasoning_families: vec!["none", "binary", "effort3"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            reasoning_efforts: vec!["xhigh", "medium", "low", "off"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            reasoning_binary: vec!["on", "off"].into_iter().map(String::from).collect(),
+            reasoning_formats: vec!["deepseek", "default", "none"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            spec_types: vec!["off", "draft-mtp", "ngram-simple", "ngram-mod"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            sections: vec![LiveEngineSection {
+                title: "Extra llama.cpp Flags (engine_schemas.toml)".to_string(),
+                default_open: false,
+                options: vec![
+                    LiveEngineOption {
+                        key: "no_warmup".to_string(),
+                        label: "Skip Warmup".to_string(),
+                        tooltip: "Skips dummy warmup pass on model load (--no-warmup).".to_string(),
+                        hint_tag: "[Speed]".to_string(),
+                        cli_flag: "--no-warmup".to_string(),
+                        aliases: Vec::new(),
+                        kind: "bool".to_string(),
+                        options: Vec::new(),
+                        default: "false".to_string(),
+                        placeholder: String::new(),
+                        min: None,
+                        max: None,
+                        step: None,
+                        omit_default: true,
+                        required_probed_flag: None,
+                    },
+                    LiveEngineOption {
+                        key: "cache_reuse".to_string(),
+                        label: "Cache Reuse Min Chunk".to_string(),
+                        tooltip: "Minimum token chunk size for KV prompt cache reuse (0 = disabled)."
+                            .to_string(),
+                        hint_tag: "[Speed]".to_string(),
+                        cli_flag: "--cache-reuse".to_string(),
+                        aliases: Vec::new(),
+                        kind: "int".to_string(),
+                        options: Vec::new(),
+                        default: "0".to_string(),
+                        placeholder: String::new(),
+                        min: Some(0.0),
+                        max: Some(4096.0),
+                        step: None,
+                        omit_default: true,
+                        required_probed_flag: None,
+                    },
+                ],
+            }],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveEngineSchema {
+    pub schema_id: String,
+    pub display_name: String,
+    pub supports_rpc: bool,
+    pub uses_llama_cpp_inspector: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serve_subcommand: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixed_leading_args: Vec<String>,
+    pub port_style: EnginePortStyle,
+    pub model_flag: String,
+    pub positional_model: bool,
+    pub ctx_flag: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mmproj_flag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtp_flag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallel_flag: Option<String>,
+    pub default_check_endpoint: String,
+    pub model_format: EngineModelFormat,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<LiveEnginePreset>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<LiveEngineSection>,
+}
+
+impl Default for LiveEngineSchema {
+    fn default() -> Self {
+        Self::from_static(&SCHEMA_GENERIC_CUSTOM)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LiveEnginePreset {
+    pub id: String,
+    pub label: String,
+    pub tooltip: String,
+    pub reset_others: bool,
+    pub values: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LiveEngineSection {
+    pub title: String,
+    pub default_open: bool,
+    pub options: Vec<LiveEngineOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveEngineOption {
+    pub key: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tooltip: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hint_tag: String,
+    pub cli_flag: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    /// One of: "bool", "int", "float", "select", "text"
+    pub kind: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    pub default: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub placeholder: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    pub omit_default: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_probed_flag: Option<String>,
+}
+
+impl Default for LiveEngineOption {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            label: String::new(),
+            tooltip: String::new(),
+            hint_tag: String::new(),
+            cli_flag: String::new(),
+            aliases: Vec::new(),
+            kind: "text".to_string(),
+            options: Vec::new(),
+            default: String::new(),
+            placeholder: String::new(),
+            min: None,
+            max: None,
+            step: None,
+            omit_default: true,
+            required_probed_flag: None,
+        }
+    }
+}
+
+impl LiveEngineOption {
+    pub fn from_static(opt: &EngineOptionSpec) -> Self {
+        let mut out = Self {
+            key: opt.key.to_string(),
+            label: opt.label.to_string(),
+            tooltip: opt.tooltip.to_string(),
+            hint_tag: opt.hint_tag.to_string(),
+            cli_flag: opt.cli_flag.to_string(),
+            aliases: opt.aliases.iter().map(|s| (*s).to_string()).collect(),
+            required_probed_flag: opt.required_probed_flag.map(String::from),
+            ..Self::default()
+        };
+        match opt.kind {
+            EngineOptionKind::BoolFlag { default } => {
+                out.kind = "bool".to_string();
+                out.default = if default { "true" } else { "false" }.to_string();
+                out.omit_default = true;
+            }
+            EngineOptionKind::IntRange {
+                min,
+                max,
+                default,
+                omit_default,
+            } => {
+                out.kind = "int".to_string();
+                out.min = Some(min as f64);
+                out.max = Some(max as f64);
+                out.default = default.to_string();
+                out.omit_default = omit_default;
+            }
+            EngineOptionKind::FloatRange {
+                min,
+                max,
+                step,
+                default,
+                omit_default,
+            } => {
+                out.kind = "float".to_string();
+                out.min = Some(min as f64);
+                out.max = Some(max as f64);
+                out.step = Some(step as f64);
+                out.default = format!("{default:.2}");
+                out.omit_default = omit_default;
+            }
+            EngineOptionKind::Select { options, default } => {
+                out.kind = "select".to_string();
+                out.options = options.iter().map(|s| (*s).to_string()).collect();
+                out.default = default.to_string();
+                out.omit_default = true;
+            }
+            EngineOptionKind::Text {
+                placeholder,
+                default,
+            } => {
+                out.kind = "text".to_string();
+                out.placeholder = placeholder.to_string();
+                out.default = default.to_string();
+                out.omit_default = true;
+            }
+        }
+        out
+    }
+
+    pub fn kind_norm(&self) -> &str {
+        self.kind.trim()
+    }
+
+    pub fn is_bool(&self) -> bool {
+        self.kind_norm().eq_ignore_ascii_case("bool")
+    }
+
+    pub fn default_bool(&self) -> bool {
+        EngineOptionSpec::parse_bool(&self.default, false)
+    }
+
+    pub fn default_i32(&self) -> i32 {
+        self.default.trim().parse::<i32>().unwrap_or(0)
+    }
+
+    pub fn default_f32(&self) -> f32 {
+        self.default.trim().parse::<f32>().unwrap_or(0.0)
+    }
+
+    pub fn is_visible_for_probed(&self, probed_flags: &[String]) -> bool {
+        if probed_flags.is_empty() {
+            return true;
+        }
+        let Some(req) = self.required_probed_flag.as_deref().filter(|s| !s.trim().is_empty())
+        else {
+            return true;
+        };
+        probed_flags
+            .iter()
+            .any(|f| f == req || self.aliases.iter().any(|a| a == f))
+    }
+
+    pub fn is_default_value(&self, raw: &str) -> bool {
+        let t = raw.trim();
+        match self.kind_norm().to_ascii_lowercase().as_str() {
+            "bool" => EngineOptionSpec::parse_bool(t, self.default_bool()) == self.default_bool(),
+            "int" => t.is_empty() || t.parse::<i32>().map(|v| v == self.default_i32()).unwrap_or(false),
+            "float" => {
+                t.is_empty()
+                    || t.parse::<f32>()
+                        .map(|v| (v - self.default_f32()).abs() < 1e-4)
+                        .unwrap_or(false)
+            }
+            "select" => t.is_empty() || t.eq_ignore_ascii_case(self.default.trim()),
+            _ => t == self.default.trim(),
+        }
+    }
+
+    pub fn push_cli_args(&self, raw: Option<&str>, args: &mut Vec<String>) {
+        let flag = self.cli_flag.trim();
+        if flag.is_empty() {
+            return;
+        }
+        match self.kind_norm().to_ascii_lowercase().as_str() {
+            "bool" => {
+                let def = self.default_bool();
+                let enabled = raw
+                    .map(|r| EngineOptionSpec::parse_bool(r, def))
+                    .unwrap_or(def);
+                if enabled {
+                    args.push(flag.to_string());
+                }
+            }
+            "int" => {
+                let def = self.default_i32();
+                if let Some(r) = raw
+                    && let Ok(v) = r.trim().parse::<i32>()
+                    && (!self.omit_default || v != def)
+                {
+                    args.push(flag.to_string());
+                    args.push(v.to_string());
+                }
+            }
+            "float" => {
+                let def = self.default_f32();
+                if let Some(r) = raw
+                    && let Ok(v) = r.trim().parse::<f32>()
+                    && (!self.omit_default || (v - def).abs() >= 1e-4)
+                {
+                    args.push(flag.to_string());
+                    args.push(format!("{v:.2}"));
+                }
+            }
+            "select" => {
+                if let Some(r) = raw {
+                    let val = r.trim();
+                    if !val.is_empty()
+                        && (!self.omit_default || !val.eq_ignore_ascii_case(self.default.trim()))
+                    {
+                        args.push(flag.to_string());
+                        args.push(val.to_string());
+                    }
+                }
+            }
+            _ => {
+                if let Some(r) = raw {
+                    let val = r.trim();
+                    if !val.is_empty() && (!self.omit_default || val != self.default.trim()) {
+                        args.push(flag.to_string());
+                        args.push(val.to_string());
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl LiveEngineSchema {
+    pub fn from_static(s: &EngineSchema) -> Self {
+        Self {
+            schema_id: s.schema_id.to_string(),
+            display_name: s.display_name.to_string(),
+            supports_rpc: s.supports_rpc,
+            uses_llama_cpp_inspector: s.uses_llama_cpp_inspector,
+            serve_subcommand: s.serve_subcommand.map(String::from),
+            fixed_leading_args: s.fixed_leading_args.iter().map(|x| (*x).to_string()).collect(),
+            port_style: s.port_style,
+            model_flag: s.model_flag.to_string(),
+            positional_model: s.positional_model,
+            ctx_flag: s.ctx_flag.to_string(),
+            mmproj_flag: s.mmproj_flag.map(String::from),
+            mtp_flag: s.mtp_flag.map(String::from),
+            parallel_flag: s.parallel_flag.map(String::from),
+            default_check_endpoint: s.default_check_endpoint.to_string(),
+            model_format: s.model_format,
+            presets: s
+                .presets
+                .iter()
+                .map(|p| LiveEnginePreset {
+                    id: p.id.to_string(),
+                    label: p.label.to_string(),
+                    tooltip: p.tooltip.to_string(),
+                    reset_others: p.reset_others,
+                    values: p
+                        .values
+                        .iter()
+                        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                        .collect(),
+                })
+                .collect(),
+            sections: s
+                .sections
+                .iter()
+                .map(|sec| LiveEngineSection {
+                    title: sec.title.to_string(),
+                    default_open: sec.default_open,
+                    options: sec
+                        .options
+                        .iter()
+                        .map(LiveEngineOption::from_static)
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    pub fn find_option_by_flag(&self, flag: &str) -> Option<&LiveEngineOption> {
+        let needle = flag.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        for sec in &self.sections {
+            for opt in &sec.options {
+                if opt.cli_flag == needle || opt.aliases.iter().any(|a| a == needle) {
+                    return Some(opt);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn unused_options_for_version(
+        &self,
+        engine_opts: &BTreeMap<String, String>,
+        probed_flags: &[String],
+    ) -> Vec<&LiveEngineOption> {
+        if probed_flags.is_empty() {
+            return Vec::new();
+        }
+        let mut hidden = Vec::new();
+        for sec in &self.sections {
+            for opt in &sec.options {
+                if !opt.is_visible_for_probed(probed_flags)
+                    && let Some(val) = engine_opts.get(&opt.key)
+                    && !opt.is_default_value(val)
+                {
+                    hidden.push(opt);
+                }
+            }
+        }
+        hidden
+    }
+
+    pub fn apply_preset(
+        &self,
+        preset_id: &str,
+        engine_opts: &mut BTreeMap<String, String>,
+    ) -> bool {
+        let Some(preset) = self.presets.iter().find(|p| p.id == preset_id) else {
+            return false;
+        };
+        if preset.reset_others {
+            engine_opts.clear();
+        }
+        for (k, v) in &preset.values {
+            engine_opts.insert(k.clone(), v.clone());
+        }
+        true
+    }
+}
+
+impl EngineSchemasFile {
+    pub fn built_in_default() -> Self {
+        let mut engines = BTreeMap::new();
+        for &s in ALL_ENGINE_SCHEMAS {
+            engines.insert(s.schema_id.to_string(), LiveEngineSchema::from_static(s));
+        }
+        Self {
+            schema_version: 1,
+            llama_cpp: LlamaCppSchemaConfig::default(),
+            engines,
+        }
+    }
+
+    pub fn to_pretty_toml(&self) -> Result<String, String> {
+        let body = toml::to_string_pretty(self)
+            .map_err(|e| format!("Failed serializing {ENGINE_SCHEMAS_FILENAME}: {e}"))?;
+        Ok(format!("{FILE_HEADER_COMMENT}{body}"))
+    }
+}
+
+static SCHEMAS_STORE: OnceLock<RwLock<EngineSchemasFile>> = OnceLock::new();
+static SCHEMAS_STATUS: OnceLock<RwLock<String>> = OnceLock::new();
+
+fn store() -> &'static RwLock<EngineSchemasFile> {
+    SCHEMAS_STORE.get_or_init(|| RwLock::new(EngineSchemasFile::built_in_default()))
+}
+
+fn set_status(msg: String) {
+    let lock = SCHEMAS_STATUS.get_or_init(|| RwLock::new(String::new()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = msg;
+    }
+}
+
+pub fn last_engine_schemas_status() -> String {
+    SCHEMAS_STATUS
+        .get_or_init(|| RwLock::new(String::new()))
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+pub fn default_engine_schemas_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        if dir.join(super::schema::CONFIG_FILE_V3).is_file() {
+            return dir.join(ENGINE_SCHEMAS_FILENAME);
+        }
+        if let Ok(cwd) = std::env::current_dir()
+            && cwd.join(super::schema::CONFIG_FILE_V3).is_file()
+        {
+            return cwd.join(ENGINE_SCHEMAS_FILENAME);
+        }
+        return dir.join(ENGINE_SCHEMAS_FILENAME);
+    }
+    PathBuf::from(ENGINE_SCHEMAS_FILENAME)
+}
+
+pub fn ensure_default_engine_schemas_file(path: &Path) -> Result<bool, String> {
+    if path.exists() {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating schema dir {}: {e}", parent.display()))?;
+    }
+    let content = EngineSchemasFile::built_in_default().to_pretty_toml()?;
+    fs::write(path, content).map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+pub fn reload_engine_schemas_from(path: &Path) -> Result<usize, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+    let parsed = toml::from_str::<EngineSchemasFile>(&raw)
+        .map_err(|e| format!("TOML error in {ENGINE_SCHEMAS_FILENAME}: {e}"))?;
+    let engine_count = parsed.engines.len();
+    let option_count: usize = parsed.llama_cpp.sections.iter().map(|s| s.options.len()).sum::<usize>()
+        + parsed
+            .engines
+            .values()
+            .flat_map(|e| e.sections.iter())
+            .map(|s| s.options.len())
+            .sum::<usize>();
+    if let Ok(mut guard) = store().write() {
+        *guard = parsed;
+    }
+    set_status(format!(
+        "Loaded {engine_count} engines ({option_count} options) from {ENGINE_SCHEMAS_FILENAME}"
+    ));
+    Ok(option_count)
+}
+
+pub fn init_engine_schemas() {
+    let path = default_engine_schemas_path();
+    if let Err(err) = ensure_default_engine_schemas_file(&path) {
+        set_status(err);
+        return;
+    }
+    if let Err(err) = reload_engine_schemas_from(&path) {
+        set_status(err);
+    }
+}
+
+pub fn reload_default_engine_schemas() {
+    let path = default_engine_schemas_path();
+    if let Err(err) = ensure_default_engine_schemas_file(&path) {
+        set_status(err);
+        return;
+    }
+    if let Err(err) = reload_engine_schemas_from(&path) {
+        set_status(err);
+    }
+}
+
+pub fn reset_default_engine_schemas() {
+    let path = default_engine_schemas_path();
+    if path.is_file() {
+        let bak = path.with_extension("toml.bak");
+        let _ = fs::copy(&path, &bak);
+    }
+    match EngineSchemasFile::built_in_default().to_pretty_toml() {
+        Ok(content) => {
+            if let Err(e) = fs::write(&path, content) {
+                set_status(format!("Failed writing {}: {e}", path.display()));
+                return;
+            }
+            if let Err(err) = reload_engine_schemas_from(&path) {
+                set_status(err);
+            } else {
+                set_status(format!(
+                    "Reset {ENGINE_SCHEMAS_FILENAME} to defaults (backup saved as .toml.bak)"
+                ));
+            }
+        }
+        Err(err) => set_status(err),
+    }
+}
+
+pub fn open_engine_schemas_in_editor() {
+    let path = default_engine_schemas_path();
+    if let Err(err) = ensure_default_engine_schemas_file(&path) {
+        set_status(err);
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let spawn_res = Command::new("cmd")
+        .args(["/C", "start", "", &path.to_string_lossy()])
+        .no_window()
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let spawn_res = Command::new("open").arg(&path).spawn();
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let spawn_res = Command::new("xdg-open").arg(&path).spawn();
+
+    if let Err(e) = spawn_res {
+        set_status(format!("Could not open {}: {e}", path.display()));
+    }
+}
+
+pub fn get_live_engine_schema(schema_id: &str) -> LiveEngineSchema {
+    let key = schema_id.trim();
+    if let Ok(guard) = store().read() {
+        if let Some(found) = guard.engines.get(key) {
+            return found.clone();
+        }
+        if let Some((_, found)) = guard
+            .engines
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        {
+            return found.clone();
+        }
+        if let Some(generic) = guard.engines.get("generic_custom") {
+            return generic.clone();
+        }
+    }
+    LiveEngineSchema::from_static(&SCHEMA_GENERIC_CUSTOM)
+}
+
+pub fn get_live_llama_cpp_schema() -> LlamaCppSchemaConfig {
+    store()
+        .read()
+        .map(|g| g.llama_cpp.clone())
+        .unwrap_or_default()
+}
+
+pub fn append_llama_cpp_schema_section_args<'a, F>(mut get_opt: F, out: &mut Vec<String>)
+where
+    F: FnMut(&str) -> Option<&'a str>,
+{
+    let llama = get_live_llama_cpp_schema();
+    for sec in &llama.sections {
+        for opt in &sec.options {
+            opt.push_cli_args(get_opt(&opt.key), out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_engine_schemas_toml_round_trips_all_engines() {
+        let def = EngineSchemasFile::built_in_default();
+        let toml_str = def.to_pretty_toml().expect("serialize default engine_schemas.toml");
+        let parsed: EngineSchemasFile =
+            toml::from_str(&toml_str).expect("parse serialized engine_schemas.toml");
+        assert_eq!(parsed.engines.len(), ALL_ENGINE_SCHEMAS.len());
+        assert!(parsed.llama_cpp.kv_cache_types.contains(&"q8_0".to_string()));
+        let poly = parsed.engines.get("polystrata").expect("polystrata engine");
+        assert!(!poly.presets.is_empty());
+        let kv_opt = poly.find_option_by_flag("--kv").expect("polystrata --kv");
+        assert!(kv_opt.options.contains(&"q4_0".to_string()));
+        assert!(kv_opt.options.contains(&"k8v4".to_string()));
+        let rs = parsed.engines.get("rustingstrata").expect("rustingstrata engine");
+        assert!(rs.find_option_by_flag("--vram-margin").is_some());
+    }
+}
