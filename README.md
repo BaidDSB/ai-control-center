@@ -29,7 +29,7 @@ A fast, native desktop control panel for running local Large Language Models (LL
 ## Highlights
 
 - **Native Rust Binary (`eframe` / `egui`):** Single portable executable with no Electron, Chromium, Python, or Node.js runtime overhead—fast startup and minimal idle RAM/VRAM usage.
-- **Engine Families, Versions & Dynamic Schema-Driven Inspector:** Group builds into collapsible Engine Families (`llama.cpp`, `PolyStrata`, `RustingStrata`, `Strata`, `Basalt`, `Project Maya`, and `Generic / Custom`) with nested versions, custom badge colors, and background **Probe Flags** (`--help` / `--version`) inspection. Simple Mode dynamically swaps controls, presets (including PolyStrata's Small-Card & Zero-Swap tuning), model file filters (`.gguf` / `.basalt` / `.json`), and RPC capability gating to match each profile's bound engine and version.
+- **Engine Families, Versions & Live-Reloadable `engine_schemas.toml`:** Group builds into collapsible Engine Families (`llama.cpp`, `PolyStrata`, `RustingStrata`, `Strata`, `Basalt`, `Project Maya`, and `Generic / Custom`) with nested versions, custom badge colors, and background **Probe Flags** (`--help` / `--version`) inspection. Simple Mode dynamically swaps controls, presets (including PolyStrata's Small-Card & Zero-Swap tuning), model file filters (`.gguf` / `.basalt` / `.json`), and RPC capability gating—all driven by an external `engine_schemas.toml` you can edit and hot-reload without recompiling.
 - **Multi-Model Routing Sets (`llama-swap` + `llama.cpp` Router):** Group profiles—even across completely different engines—into one hot-swapping Routing Set via auto-generated `llama-swap.yaml` (with absolute path resolution, session-scoped `1st` preload overrides, and automatic `${PORT}` routing) or native `llama.cpp` `models.ini`.
 - **Live Color-Coded CLI / YAML / INI Diff Viewer:** Every toggle updates a real-time command and config preview (added flags in green, modified values in amber, removed flags in red) so you always see the exact arguments before launching.
 - **Direct Modern Tuning Controls:** First-class GUI controls for flags rarely exposed in mainstream desktop runners—including MoE expert offloading and expert VRAM caching, speculative/MTP decoding with dedicated `mmproj` and `MTP / Draft` folders + auto-match pickers, parallel slots (`-np`), KV cache quantization, DeltaNet context checkpoints, DRY sampling, per-process `GGML_CUDA_NO_PINNED=1`, and LAN `--rpc` GPU pooling—paired with optional plain-English hints and hover tooltips.
@@ -49,7 +49,7 @@ AI Control Center is available in two free editions—clearly labeled as **`AI C
 | Feature | **Core** | **Plus** |
 | :--- | :---: | :---: |
 | Single portable executable (Windows & Linux) | ✅ | ✅ |
-| Model Families, Sub-Profiles & Engine Families / Versions Library (with `Probe Flags` & dynamic Simple Mode schemas) | ✅ | ✅ |
+| Model Families, Sub-Profiles & Engine Families / Versions Library (`Probe Flags` & live-reloadable `engine_schemas.toml`) | ✅ | ✅ |
 | Multi-model Routing Sets (`llama-swap` YAML & `llama.cpp` Router INI) | ✅ | ✅ |
 | Generic Frontend launcher (configured in Edit Mode) + `Open Browser` | ✅ | ✅ |
 | Floating Live Engine & Frontend Consoles + Automatic Error Log | ✅ | ✅ |
