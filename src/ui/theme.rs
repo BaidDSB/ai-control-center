@@ -15,8 +15,6 @@ pub(crate) struct UiPalette {
     pub item_border: egui::Color32,
     pub item_sel_bg: egui::Color32,
     pub item_sel_border: egui::Color32,
-    pub sub_sel_bg: egui::Color32,
-    pub sub_sel_border: egui::Color32,
     pub code_bg: egui::Color32,
     pub text: egui::Color32,
     pub muted: egui::Color32,
@@ -61,7 +59,6 @@ pub(crate) fn palette_for(mode: ThemeMode, accent_rgb: [u8; 3], edit_mode: bool)
     let accent = egui::Color32::from_rgb(accent_rgb[0], accent_rgb[1], accent_rgb[2]);
     let accent_text = contrast_on(accent);
     let w = egui::Color32::WHITE;
-    let em = egui::Color32::from_rgb(16, 185, 129);
     match mode {
         // Pure OLED Black: EVERY surface stays #000000; only theme-controlled boundary outlines define hierarchy.
         ThemeMode::OledBlack if edit_mode => UiPalette {
@@ -76,8 +73,6 @@ pub(crate) fn palette_for(mode: ThemeMode, accent_rgb: [u8; 3], edit_mode: bool)
             item_border: egui::Color32::from_rgb(140, 144, 156),
             item_sel_bg: egui::Color32::BLACK,
             item_sel_border: w,
-            sub_sel_bg: egui::Color32::BLACK,
-            sub_sel_border: w,
             code_bg: egui::Color32::BLACK,
             text: w,
             muted: egui::Color32::from_rgb(186, 190, 202),
@@ -104,8 +99,6 @@ pub(crate) fn palette_for(mode: ThemeMode, accent_rgb: [u8; 3], edit_mode: bool)
                 item_border: oled_item_outline,
                 item_sel_bg: egui::Color32::BLACK,
                 item_sel_border: accent,
-                sub_sel_bg: egui::Color32::BLACK,
-                sub_sel_border: em,
                 code_bg: egui::Color32::BLACK,
                 text: egui::Color32::from_rgb(240, 242, 248),
                 muted: egui::Color32::from_rgb(154, 162, 178),
@@ -130,8 +123,6 @@ pub(crate) fn palette_for(mode: ThemeMode, accent_rgb: [u8; 3], edit_mode: bool)
             item_border: egui::Color32::from_rgb(140, 145, 158),
             item_sel_bg: egui::Color32::from_rgb(56, 61, 72),
             item_sel_border: w,
-            sub_sel_bg: egui::Color32::from_rgb(56, 61, 72),
-            sub_sel_border: w,
             code_bg: egui::Color32::from_rgb(16, 18, 22),
             text: w,
             muted: egui::Color32::from_rgb(192, 196, 208),
@@ -155,8 +146,6 @@ pub(crate) fn palette_for(mode: ThemeMode, accent_rgb: [u8; 3], edit_mode: bool)
             item_border: egui::Color32::from_rgb(58, 64, 76),
             item_sel_bg: blend_color(egui::Color32::from_rgb(34, 38, 46), accent, 0.22),
             item_sel_border: accent,
-            sub_sel_bg: blend_color(egui::Color32::from_rgb(30, 40, 38), em, 0.22),
-            sub_sel_border: em,
             code_bg: egui::Color32::from_rgb(16, 18, 22),
             text: egui::Color32::from_rgb(236, 239, 245),
             muted: egui::Color32::from_rgb(156, 164, 180),
@@ -183,8 +172,6 @@ pub(crate) fn palette_for(mode: ThemeMode, accent_rgb: [u8; 3], edit_mode: bool)
                 item_border: egui::Color32::from_rgb(156, 147, 132),
                 item_sel_bg: egui::Color32::from_rgb(224, 215, 199),
                 item_sel_border: ink,
-                sub_sel_bg: egui::Color32::from_rgb(224, 215, 199),
-                sub_sel_border: ink,
                 code_bg: egui::Color32::from_rgb(230, 222, 201),
                 text: ink,
                 muted: egui::Color32::from_rgb(96, 88, 77),
@@ -199,7 +186,6 @@ pub(crate) fn palette_for(mode: ThemeMode, accent_rgb: [u8; 3], edit_mode: bool)
         }
         ThemeMode::Light => {
             let paper = egui::Color32::from_rgb(247, 241, 230); // #F7F1E6
-            let em_warm = egui::Color32::from_rgb(14, 142, 96);
             let ink = egui::Color32::from_rgb(36, 32, 27);
             UiPalette {
                 canvas: egui::Color32::from_rgb(237, 229, 215),
@@ -213,8 +199,6 @@ pub(crate) fn palette_for(mode: ThemeMode, accent_rgb: [u8; 3], edit_mode: bool)
                 item_border: egui::Color32::from_rgb(212, 202, 186),
                 item_sel_bg: blend_color(paper, accent, 0.14),
                 item_sel_border: accent,
-                sub_sel_bg: blend_color(paper, em_warm, 0.14),
-                sub_sel_border: em_warm,
                 code_bg: egui::Color32::from_rgb(230, 222, 201),
                 text: ink,
                 muted: egui::Color32::from_rgb(106, 98, 86),
@@ -520,7 +504,6 @@ mod tests {
             assert_eq!(p.row_hover, egui::Color32::BLACK);
             assert_eq!(p.item_bg, egui::Color32::BLACK);
             assert_eq!(p.item_sel_bg, egui::Color32::BLACK);
-            assert_eq!(p.sub_sel_bg, egui::Color32::BLACK);
             assert_eq!(p.code_bg, egui::Color32::BLACK);
             assert_eq!(p.btn_idle, egui::Color32::BLACK);
             assert_ne!(p.card_border, egui::Color32::BLACK);

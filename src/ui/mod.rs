@@ -21,7 +21,7 @@ use eframe::egui;
 use fonts::semibold_family;
 use inspector::{render_advanced_inspector, render_schema_spec_inspector, render_spec_inspector};
 use nav::{render_nav_rail, AppView, NavRailInput};
-use setup::render_setup_card;
+use setup::{render_engines_setup, render_lan_nodes_setup, render_paths_setup};
 use widgets::{elevated_card, fluent_setting_row, ghost_badge, segmented_toggle};
 
 use runtime::{
@@ -29,7 +29,7 @@ use runtime::{
     launch_single_profile_detailed, poll_tracked_processes, stop_tracked_backend,
     sync_live_llama_swap_yaml_with_overrides, ConsoleBuffer, ProcStatus, SharedConsole, SharedErrors,
 };
-use sidebar::{render_left_workspace, SidebarDrafts};
+use sidebar::{render_model_groups_accordion, render_routing_sets_card, SidebarDrafts};
 use std::collections::HashMap;
 use std::fs;
 use std::sync::atomic::AtomicBool;
@@ -1227,327 +1227,350 @@ impl eframe::App for ControlCenterApp {
                         match self.active_view {
                             // =========================================================
                             // VIEW 1: LAUNCH & ROUTING COCKPIT
+                            // LEFT: SMOOTH SINGLE-OPEN MODEL GROUPS ACCORDION
+                            // RIGHT: UNIFIED ROUTING SETS + LAUNCH / LOAD / UNLOAD DECK
                             // =========================================================
                             AppView::Launch => {
-                                let deck_w = (ui.available_width() - 2.0).max(320.0);
+                                let total_w = (ui.available_width() - 2.0).max(560.0);
+                                let col_gap = 10.0;
+                                let left_acc_w = ((total_w - col_gap) * 0.44).floor().max(260.0);
+                                let right_deck_w = (total_w - col_gap - left_acc_w).max(280.0);
                                 let tele_now = self.current_telemetry();
 
-                                // UNIFIED LOAD / UNLOAD / LAUNCH DECK
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(deck_w, 0.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui.set_min_width(deck_w);
-                                        ui.set_max_width(deck_w);
-                                        elevated_card(ui, pal, None, |ui| {
-                                            let d_in = (deck_w - 26.0).max(240.0);
-                                            ui.set_min_width(d_in);
-                                            ui.set_max_width(d_in);
+                                let mut acc_out = sidebar::SidebarOutcome::default();
+                                let mut set_out = sidebar::SidebarOutcome::default();
 
-                                            ui.horizontal_wrapped(|ui| {
-                                                let (vram_txt, vram_col) = if procs.llama {
-                                                    let name = self
-                                                        .loaded_label
-                                                        .as_deref()
-                                                        .unwrap_or("Active Engine");
-                                                    (format!("LOADED IN VRAM: {name}"), loaded_col)
-                                                } else {
-                                                    (
-                                                        "UNLOADED — 0 MB VRAM Used (Safe for Gaming)"
-                                                            .to_string(),
-                                                        unloaded_col,
-                                                    )
-                                                };
-                                                ghost_badge(ui, pal, vram_col, &vram_txt);
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = col_gap;
 
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        let open_insp = if pal.is_oled {
-                                                            egui::Button::new(
-                                                                egui::RichText::new(
-                                                                    "Open Profile Settings ->",
+                                    // LEFT COLUMN: SINGLE-COLUMN SMOOTH ACCORDION OF MODEL GROUPS
+                                    acc_out = render_model_groups_accordion(
+                                        ui,
+                                        left_acc_w,
+                                        avail_height,
+                                        edit_mode,
+                                        pal,
+                                        &mut self.cfg,
+                                        &mut self.saved_cfg,
+                                        &mut self.sidebar_drafts,
+                                        &self.scanned_models,
+                                        &mut self.status_msg,
+                                    );
+
+                                    // RIGHT COLUMN: UNIFIED LOAD/UNLOAD DECK + ROUTING SETS
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(right_deck_w, avail_height),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_min_width(right_deck_w);
+                                            ui.set_max_width(right_deck_w);
+
+                                            elevated_card(ui, pal, None, |ui| {
+                                                let d_in = (right_deck_w - 26.0).max(220.0);
+                                                ui.set_min_width(d_in);
+                                                ui.set_max_width(d_in);
+
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let (vram_txt, vram_col) = if procs.llama {
+                                                        let name = self
+                                                            .loaded_label
+                                                            .as_deref()
+                                                            .unwrap_or("Active Engine");
+                                                        (format!("LOADED: {name}"), loaded_col)
+                                                    } else {
+                                                        (
+                                                            "UNLOADED — 0 MB VRAM Used".to_string(),
+                                                            unloaded_col,
+                                                        )
+                                                    };
+                                                    ghost_badge(ui, pal, vram_col, &vram_txt);
+
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            let open_insp = if pal.is_oled {
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(
+                                                                        "Profile Settings ->",
+                                                                    )
+                                                                    .size(11.5)
+                                                                    .family(semibold_family())
+                                                                    .color(pal.accent),
                                                                 )
-                                                                .size(11.5)
-                                                                .family(semibold_family())
-                                                                .color(pal.accent),
-                                                            )
-                                                            .fill(egui::Color32::BLACK)
-                                                            .stroke(egui::Stroke::new(
-                                                                1.0, pal.accent,
-                                                            ))
-                                                        } else {
-                                                            egui::Button::new(
-                                                                egui::RichText::new(
-                                                                    "Open Profile Settings ->",
+                                                                .fill(egui::Color32::BLACK)
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.0, pal.accent,
+                                                                ))
+                                                            } else {
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(
+                                                                        "Profile Settings ->",
+                                                                    )
+                                                                    .size(11.5)
+                                                                    .family(semibold_family())
+                                                                    .color(pal.btn_idle_text),
                                                                 )
-                                                                .size(11.5)
-                                                                .family(semibold_family())
-                                                                .color(pal.btn_idle_text),
-                                                            )
-                                                            .fill(pal.btn_idle)
-                                                        };
-                                                        if ui.add(open_insp).clicked() {
-                                                            self.active_view = AppView::Inspector;
-                                                        }
-                                                    },
-                                                );
-                                            });
+                                                                .fill(pal.btn_idle)
+                                                            };
+                                                            if ui.add(open_insp).clicked() {
+                                                                self.active_view =
+                                                                    AppView::Inspector;
+                                                            }
+                                                        },
+                                                    );
+                                                });
 
-                                            ui.add_space(6.0);
+                                                ui.add_space(6.0);
 
-                                            ui.horizontal_wrapped(|ui| {
-                                                let active_set_name = self
-                                                    .cfg
-                                                    .routing_sets
-                                                    .get(self.cfg.selected_set_idx)
-                                                    .map(|s| s.name.clone())
-                                                    .unwrap_or_else(|| "Set".to_string());
-
-                                                let load_set_btn = if pal.is_oled {
-                                                    egui::Button::new(
-                                                        egui::RichText::new(format!(
-                                                            "> LAUNCH SET: {active_set_name}"
-                                                        ))
-                                                        .family(semibold_family())
-                                                        .color(pal.accent),
-                                                    )
-                                                    .fill(egui::Color32::BLACK)
-                                                    .stroke(egui::Stroke::new(1.4, pal.accent))
-                                                } else {
-                                                    egui::Button::new(
-                                                        egui::RichText::new(format!(
-                                                            "> LAUNCH SET: {active_set_name}"
-                                                        ))
-                                                        .family(semibold_family())
-                                                        .color(pal.accent_text),
-                                                    )
-                                                    .fill(pal.accent)
-                                                };
-                                                if ui
-                                                    .add_sized([220.0, 32.0], load_set_btn)
-                                                    .clicked()
-                                                {
-                                                    self.sync_backend_exes();
-                                                    if let Some(set) = self
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let active_set_name = self
                                                         .cfg
                                                         .routing_sets
                                                         .get(self.cfg.selected_set_idx)
-                                                        .cloned()
+                                                        .map(|s| s.name.clone())
+                                                        .unwrap_or_else(|| "Set".to_string());
+
+                                                    let load_set_btn = if pal.is_oled {
+                                                        egui::Button::new(
+                                                            egui::RichText::new(format!(
+                                                                "> LAUNCH SET: {active_set_name}"
+                                                            ))
+                                                            .family(semibold_family())
+                                                            .color(pal.accent),
+                                                        )
+                                                        .fill(egui::Color32::BLACK)
+                                                        .stroke(egui::Stroke::new(1.4, pal.accent))
+                                                    } else {
+                                                        egui::Button::new(
+                                                            egui::RichText::new(format!(
+                                                                "> LAUNCH SET: {active_set_name}"
+                                                            ))
+                                                            .family(semibold_family())
+                                                            .color(pal.accent_text),
+                                                        )
+                                                        .fill(pal.accent)
+                                                    };
+                                                    if ui
+                                                        .add_sized([215.0, 32.0], load_set_btn)
+                                                        .clicked()
                                                     {
-                                                        let init_pid = self
-                                                            .active_session_initial_pid(&set.id)
-                                                            .map(str::to_string);
-                                                        match launch_routing_set_detailed(
-                                                            &self.cfg,
-                                                            &set,
-                                                            init_pid.as_deref(),
-                                                            None,
-                                                            Arc::clone(&self.llama_console),
-                                                            Arc::clone(&self.error_logs),
-                                                            console_notifier(
-                                                                ui.ctx().clone(),
-                                                                llama_vp_id(),
-                                                            ),
-                                                        ) {
-                                                            Ok(out) => {
-                                                                self.loaded_label = Some(format!(
-                                                                    "Routing Set: {} [{}]",
-                                                                    set.name, set.mode
-                                                                ));
-                                                                self.record_set_rpc_session(
-                                                                    &set,
-                                                                    out.rpc_endpoint.as_deref(),
-                                                                );
-                                                                procs.llama = true;
-                                                                self.set_procs(procs);
-                                                                self.status_msg = if out
-                                                                    .used_paired_fallback
-                                                                {
-                                                                    format!(
-                                                                        "Launched '{}' ({} models) — RPC offline, paired local twins active.",
-                                                                        set.name,
-                                                                        set.profile_ids.len()
-                                                                    )
-                                                                } else {
-                                                                    format!(
-                                                                        "Launched Routing Set '{}' ({} linked models).",
-                                                                        set.name,
-                                                                        set.profile_ids.len()
-                                                                    )
-                                                                };
+                                                        self.sync_backend_exes();
+                                                        if let Some(set) = self
+                                                            .cfg
+                                                            .routing_sets
+                                                            .get(self.cfg.selected_set_idx)
+                                                            .cloned()
+                                                        {
+                                                            let init_pid = self
+                                                                .active_session_initial_pid(&set.id)
+                                                                .map(str::to_string);
+                                                            match launch_routing_set_detailed(
+                                                                &self.cfg,
+                                                                &set,
+                                                                init_pid.as_deref(),
+                                                                None,
+                                                                Arc::clone(&self.llama_console),
+                                                                Arc::clone(&self.error_logs),
+                                                                console_notifier(
+                                                                    ui.ctx().clone(),
+                                                                    llama_vp_id(),
+                                                                ),
+                                                            ) {
+                                                                Ok(out) => {
+                                                                    self.loaded_label = Some(format!(
+                                                                        "Routing Set: {} [{}]",
+                                                                        set.name, set.mode
+                                                                    ));
+                                                                    self.record_set_rpc_session(
+                                                                        &set,
+                                                                        out.rpc_endpoint.as_deref(),
+                                                                    );
+                                                                    procs.llama = true;
+                                                                    self.set_procs(procs);
+                                                                    self.status_msg = if out
+                                                                        .used_paired_fallback
+                                                                    {
+                                                                        format!(
+                                                                            "Launched '{}' ({} models) — RPC offline, paired local twins active.",
+                                                                            set.name,
+                                                                            set.profile_ids.len()
+                                                                        )
+                                                                    } else {
+                                                                        format!(
+                                                                            "Launched Routing Set '{}' ({} linked models).",
+                                                                            set.name,
+                                                                            set.profile_ids.len()
+                                                                        )
+                                                                    };
+                                                                }
+                                                                Err(e) => self.push_error(e),
                                                             }
-                                                            Err(e) => self.push_error(e),
                                                         }
                                                     }
-                                                }
 
-                                                let direct_btn = egui::Button::new(
-                                                    egui::RichText::new("> Load Single Profile")
-                                                        .family(semibold_family())
-                                                        .color(pal.btn_idle_text),
-                                                )
-                                                .fill(pal.btn_idle);
-                                                if ui
-                                                    .add_sized([155.0, 32.0], direct_btn)
-                                                    .clicked()
-                                                {
-                                                    self.sync_backend_exes();
-                                                    let target = self
-                                                        .cfg
-                                                        .groups
-                                                        .get(self.cfg.selected_group_idx)
-                                                        .and_then(|g| {
-                                                            g.profiles
-                                                                .get(self.cfg.selected_profile_idx)
-                                                                .map(|p| {
-                                                                    (
-                                                                        g.model_title.clone(),
-                                                                        p.clone(),
+                                                    let direct_btn = egui::Button::new(
+                                                        egui::RichText::new("> Load Selected")
+                                                            .family(semibold_family())
+                                                            .color(pal.btn_idle_text),
+                                                    )
+                                                    .fill(pal.btn_idle);
+                                                    if ui
+                                                        .add_sized([124.0, 32.0], direct_btn)
+                                                        .on_hover_text(
+                                                            "Launch the currently selected sub-profile directly without llama-swap.",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.sync_backend_exes();
+                                                        let target = self
+                                                            .cfg
+                                                            .groups
+                                                            .get(self.cfg.selected_group_idx)
+                                                            .and_then(|g| {
+                                                                g.profiles
+                                                                    .get(
+                                                                        self.cfg
+                                                                            .selected_profile_idx,
                                                                     )
-                                                                })
-                                                        });
-                                                    if let Some((gtitle, prof)) = target {
-                                                        match launch_single_profile_detailed(
-                                                            &self.cfg,
-                                                            &prof,
-                                                            None,
-                                                            Arc::clone(&self.llama_console),
-                                                            Arc::clone(&self.error_logs),
-                                                            console_notifier(
-                                                                ui.ctx().clone(),
-                                                                llama_vp_id(),
-                                                            ),
-                                                        ) {
-                                                            Ok(out) => {
-                                                                self.loaded_label = Some(format!(
-                                                                    "{gtitle} -> {} [{}]",
-                                                                    out.launched_profile_name,
-                                                                    prof.engine_badge_name()
-                                                                ));
-                                                                self.record_single_rpc_session(
-                                                                    &prof,
-                                                                    out.rpc_endpoint.as_deref(),
-                                                                );
-                                                                procs.llama = true;
-                                                                self.set_procs(procs);
-                                                                self.status_msg = if out
-                                                                    .used_paired_fallback
-                                                                {
-                                                                    format!(
-                                                                        "RPC offline — switched '{}' to paired local twin '{}'.",
-                                                                        prof.name,
-                                                                        out.launched_profile_name
-                                                                    )
-                                                                } else {
-                                                                    format!(
-                                                                        "Loaded '{gtitle}' ({}) via {}.",
-                                                                        prof.name,
-                                                                        prof.effective_engine_exe()
-                                                                    )
-                                                                };
+                                                                    .map(|p| {
+                                                                        (
+                                                                            g.model_title.clone(),
+                                                                            p.clone(),
+                                                                        )
+                                                                    })
+                                                            });
+                                                        if let Some((gtitle, prof)) = target {
+                                                            match launch_single_profile_detailed(
+                                                                &self.cfg,
+                                                                &prof,
+                                                                None,
+                                                                Arc::clone(&self.llama_console),
+                                                                Arc::clone(&self.error_logs),
+                                                                console_notifier(
+                                                                    ui.ctx().clone(),
+                                                                    llama_vp_id(),
+                                                                ),
+                                                            ) {
+                                                                Ok(out) => {
+                                                                    self.loaded_label = Some(format!(
+                                                                        "{gtitle} -> {} [{}]",
+                                                                        out.launched_profile_name,
+                                                                        prof.engine_badge_name()
+                                                                    ));
+                                                                    self.record_single_rpc_session(
+                                                                        &prof,
+                                                                        out.rpc_endpoint.as_deref(),
+                                                                    );
+                                                                    procs.llama = true;
+                                                                    self.set_procs(procs);
+                                                                    self.status_msg = if out
+                                                                        .used_paired_fallback
+                                                                    {
+                                                                        format!(
+                                                                            "RPC offline — switched '{}' to paired local twin '{}'.",
+                                                                            prof.name,
+                                                                            out.launched_profile_name
+                                                                        )
+                                                                    } else {
+                                                                        format!(
+                                                                            "Loaded '{gtitle}' ({}) via {}.",
+                                                                            prof.name,
+                                                                            prof.effective_engine_exe()
+                                                                        )
+                                                                    };
+                                                                }
+                                                                Err(e) => self.push_error(e),
                                                             }
-                                                            Err(e) => self.push_error(e),
                                                         }
                                                     }
-                                                }
 
-                                                let can_soft = procs.llama
-                                                    && tele_now.swap_reachable
-                                                    && !tele_now.running_models.is_empty();
-                                                if ui
-                                                    .add_enabled(
-                                                        can_soft,
-                                                        egui::Button::new("Soft Unload")
-                                                            .min_size(egui::vec2(96.0, 32.0)),
-                                                    )
-                                                    .on_hover_text(
-                                                        "Unload the current llama-swap model from VRAM without stopping the router.",
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.trigger_soft_unload("");
-                                                }
+                                                    let can_soft = procs.llama
+                                                        && tele_now.swap_reachable
+                                                        && !tele_now.running_models.is_empty();
+                                                    if ui
+                                                        .add_enabled(
+                                                            can_soft,
+                                                            egui::Button::new("Soft Unload")
+                                                                .min_size(egui::vec2(88.0, 32.0)),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Unload active llama-swap model from VRAM without stopping the router.",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.trigger_soft_unload("");
+                                                    }
 
-                                                let unload_col =
-                                                    egui::Color32::from_rgb(220, 38, 38);
-                                                let unload_btn = if pal.is_oled {
-                                                    egui::Button::new(
-                                                        egui::RichText::new("X UNLOAD")
-                                                            .family(semibold_family())
-                                                            .color(unload_col),
-                                                    )
-                                                    .fill(egui::Color32::BLACK)
-                                                    .stroke(egui::Stroke::new(1.3, unload_col))
-                                                } else {
-                                                    egui::Button::new(
-                                                        egui::RichText::new("X UNLOAD")
-                                                            .family(semibold_family())
-                                                            .color(egui::Color32::WHITE),
-                                                    )
-                                                    .fill(egui::Color32::from_rgb(153, 27, 27))
-                                                };
-                                                if ui
-                                                    .add_sized([102.0, 32.0], unload_btn)
-                                                    .clicked()
-                                                {
-                                                    stop_tracked_backend();
-                                                    self.loaded_label = None;
-                                                    self.clear_active_rpc_session();
-                                                    procs.llama = false;
-                                                    self.set_procs(procs);
-                                                    self.status_msg =
-                                                        "Engine unloaded. VRAM freed!".to_string();
-                                                }
+                                                    let unload_col =
+                                                        egui::Color32::from_rgb(220, 38, 38);
+                                                    let unload_btn = if pal.is_oled {
+                                                        egui::Button::new(
+                                                            egui::RichText::new("X UNLOAD")
+                                                                .family(semibold_family())
+                                                                .color(unload_col),
+                                                        )
+                                                        .fill(egui::Color32::BLACK)
+                                                        .stroke(egui::Stroke::new(1.3, unload_col))
+                                                    } else {
+                                                        egui::Button::new(
+                                                            egui::RichText::new("X UNLOAD")
+                                                                .family(semibold_family())
+                                                                .color(egui::Color32::WHITE),
+                                                        )
+                                                        .fill(egui::Color32::from_rgb(153, 27, 27))
+                                                    };
+                                                    if ui
+                                                        .add_sized([94.0, 32.0], unload_btn)
+                                                        .clicked()
+                                                    {
+                                                        stop_tracked_backend();
+                                                        self.loaded_label = None;
+                                                        self.clear_active_rpc_session();
+                                                        procs.llama = false;
+                                                        self.set_procs(procs);
+                                                        self.status_msg =
+                                                            "Engine unloaded. VRAM freed!"
+                                                                .to_string();
+                                                    }
+                                                });
                                             });
-                                        });
-                                    },
-                                );
 
-                                ui.add_space(8.0);
-                                let rem_h = (ui.available_height() - log_reserve).max(200.0);
-                                let col_gap = 8.0;
-                                let left_w = (ui.available_width() - 2.0).max(340.0);
-                                let col1_w = ((left_w - col_gap) * 0.45).floor().max(160.0);
-                                let col2_w = (left_w - col_gap - col1_w).max(160.0);
-
-                                let side_out = render_left_workspace(
-                                    ui,
-                                    left_w,
-                                    rem_h,
-                                    col_gap,
-                                    col1_w,
-                                    col2_w,
-                                    edit_mode,
-                                    false,
-                                    pal,
-                                    &mut self.cfg,
-                                    &mut self.saved_cfg,
-                                    &mut self.sidebar_drafts,
-                                    &mut self.scanned_models,
-                                    &mut self.scanned_mmproj,
-                                    &mut self.scanned_mtp,
-                                    &mut self.gguf_cache,
-                                    &mut self.session_initial_pid,
-                                    live_rpc_online,
-                                    &mut self.status_msg,
-                                );
-                                if side_out.reload_help {
-                                    self.help_map = Self::load_help_with_fallback(
-                                        &self.cfg.help_md_path,
-                                        self.patch.embedded_help_md,
+                                            ui.add_space(8.0);
+                                            let rs_max_h = (ui.available_height()).max(160.0);
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("cc_routing_sets_col_scroll")
+                                                .max_height(rs_max_h)
+                                                .auto_shrink([false, false])
+                                                .show(ui, |ui| {
+                                                    set_out = render_routing_sets_card(
+                                                        ui,
+                                                        (right_deck_w - 6.0).max(240.0),
+                                                        edit_mode,
+                                                        pal,
+                                                        &mut self.cfg,
+                                                        &mut self.saved_cfg,
+                                                        &mut self.sidebar_drafts,
+                                                        &mut self.session_initial_pid,
+                                                        live_rpc_online,
+                                                        &mut self.status_msg,
+                                                    );
+                                                });
+                                        },
                                     );
+                                });
+
+                                if acc_out.open_inspector {
+                                    self.active_view = AppView::Inspector;
                                 }
-                                if side_out.sync_exes {
+                                if acc_out.sync_exes || set_out.sync_exes {
                                     self.sync_backend_exes();
                                 }
-                                if let Some(note) = side_out.save_note {
+                                if let Some(note) = acc_out.save_note.or(set_out.save_note) {
                                     self.save_now(&note);
                                 }
                             }
-
                             // =========================================================
                             // VIEW 2: SEPARATED PROFILE INSPECTOR STUDIO
                             // =========================================================
@@ -2648,17 +2671,33 @@ impl eframe::App for ControlCenterApp {
                                                 .max_height((avail_height - 62.0).max(160.0))
                                                 .auto_shrink([false, false])
                                                 .show(ui, |ui| {
-                                                    render_setup_card(
-                                                        ui,
-                                                        pal,
-                                                        &mut self.cfg,
-                                                        &mut self.sidebar_drafts,
-                                                        &mut self.scanned_models,
-                                                        &mut self.scanned_mmproj,
-                                                        &mut self.scanned_mtp,
-                                                        &mut self.gguf_cache,
-                                                        &mut setup_out,
-                                                    );
+                                                    match self.active_view {
+                                                        AppView::Paths => render_paths_setup(
+                                                            ui,
+                                                            pal,
+                                                            &mut self.cfg,
+                                                            &mut self.scanned_models,
+                                                            &mut self.scanned_mmproj,
+                                                            &mut self.scanned_mtp,
+                                                            &mut self.gguf_cache,
+                                                            &mut setup_out,
+                                                        ),
+                                                        AppView::Engines => render_engines_setup(
+                                                            ui,
+                                                            pal,
+                                                            &mut self.cfg,
+                                                            &mut self.sidebar_drafts,
+                                                            &mut setup_out,
+                                                        ),
+                                                        AppView::LanNodes => render_lan_nodes_setup(
+                                                            ui,
+                                                            pal,
+                                                            &mut self.cfg,
+                                                            &mut self.sidebar_drafts,
+                                                            &mut setup_out,
+                                                        ),
+                                                        _ => {}
+                                                    }
                                                 });
                                         });
                                     },

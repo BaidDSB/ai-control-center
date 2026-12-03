@@ -1,48 +1,54 @@
+use super::fonts::semibold_family;
 use super::sidebar::{SidebarDrafts, SidebarOutcome};
 use super::theme::{
     default_engine_rgb, file_dialog_in, pasteable_singleline, UiPalette, ENGINE_COLOR_PALETTE,
 };
+use super::widgets::recessed_subcard;
 use crate::config::{self, scan_gguf_models, GgufInfo, RpcFallbackPolicy, StackConfig};
-use crate::runtime;
 use crate::platform;
+use crate::runtime;
 use eframe::egui;
 use rfd::FileDialog;
 use std::collections::HashMap;
 
+fn setup_section_title(ui: &mut egui::Ui, pal: UiPalette, title: &str, subtitle: &str) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(title)
+                .size(12.5)
+                .family(semibold_family())
+                .color(pal.text),
+        )
+        .selectable(false),
+    );
+    if !subtitle.is_empty() {
+        ui.add(
+            egui::Label::new(egui::RichText::new(subtitle).size(10.5).color(pal.muted))
+                .selectable(false),
+        );
+    }
+    ui.add_space(6.0);
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_setup_card(
+pub(crate) fn render_paths_setup(
     ui: &mut egui::Ui,
     pal: UiPalette,
     cfg: &mut StackConfig,
-    drafts: &mut SidebarDrafts,
     scanned_models: &mut Vec<String>,
     scanned_mmproj: &mut Vec<String>,
     scanned_mtp: &mut Vec<String>,
     gguf_cache: &mut HashMap<String, GgufInfo>,
     outcome: &mut SidebarOutcome,
 ) {
-    let needs_setup = cfg.models_dir.trim().is_empty()
-        && cfg.llama_dir.trim().is_empty();
-    let setup_hdr_txt = if cfg!(feature = "plus") {
-        "SETUP: Paths, Engines, Frontend & Plus"
-    } else {
-        "SETUP: Paths, Engines & Frontend"
-    };
-    egui::Frame::new()
-        .fill(pal.item_sel_bg)
-        .stroke(egui::Stroke::new(1.5, pal.edit_hl))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            egui::CollapsingHeader::new(
-                egui::RichText::new(setup_hdr_txt)
-                    .size(12.0)
-                    .strong()
-                    .color(pal.edit_hl),
-            )
-            .default_open(needs_setup)
-            .show(ui, |ui| {
+    recessed_subcard(ui, pal, |ui| {
+        ui.set_min_width(ui.available_width());
+        setup_section_title(
+            ui,
+            pal,
+            "Router, Engines & Model Folders",
+            "Global binary locations, GGUF scan directories, and optional mmproj / MTP paths.",
+        );
                 ui.label("llama-swap (Router):");
                 ui.horizontal(|ui| {
                     pasteable_singleline(ui, &mut cfg.llama_swap_exe, 185.0, "");
@@ -68,7 +74,8 @@ pub(crate) fn render_setup_card(
                         }
                 });
 
-                if cfg!(feature = "plus") {
+
+        if cfg!(feature = "plus") {
                     ui.label("External help.md:");
                     ui.horizontal(|ui| {
                         pasteable_singleline(ui, &mut cfg.help_md_path, 185.0, "");
@@ -82,7 +89,177 @@ pub(crate) fn render_setup_card(
                                 outcome.save_note = Some("Updated external help.md path.".to_string());
                             }
                     });
-                    ui.separator();
+
+        }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+                ui.label("Models Folder (.gguf):");
+                ui.horizontal(|ui| {
+                    if pasteable_singleline(ui, &mut cfg.models_dir, 185.0, "").lost_focus() {
+                        *scanned_models = scan_gguf_models(&cfg.models_dir);
+                        if cfg.mmproj_dir.trim().is_empty() {
+                            *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
+                        }
+                        if cfg.mtp_dir.trim().is_empty() {
+                            *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
+                        }
+                    }
+                    if ui.button("...").clicked()
+                        && let Some(p) = FileDialog::new().pick_folder()
+                    {
+                        cfg.models_dir = p.to_string_lossy().to_string();
+                        *scanned_models = scan_gguf_models(&cfg.models_dir);
+                        if cfg.mmproj_dir.trim().is_empty() {
+                            *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
+                        }
+                        if cfg.mtp_dir.trim().is_empty() {
+                            *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
+                        }
+                        gguf_cache.clear();
+                        outcome.save_note = Some("Updated Models folder.".to_string());
+                    }
+                });
+
+                ui.label("mmproj Folder (.gguf, optional):");
+                ui.horizontal(|ui| {
+                    if pasteable_singleline(
+                        ui,
+                        &mut cfg.mmproj_dir,
+                        185.0,
+                        "blank = use Models Folder",
+                    )
+                    .lost_focus()
+                    {
+                        *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
+                        outcome.save_note = Some("Updated mmproj folder.".to_string());
+                    }
+                    if ui.button("...").clicked()
+                        && let Some(p) = FileDialog::new().pick_folder()
+                    {
+                        cfg.mmproj_dir = p.to_string_lossy().to_string();
+                        *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
+                        outcome.save_note = Some("Updated mmproj folder.".to_string());
+                    }
+                });
+
+                ui.label("MTP / Draft Folder (.gguf, optional):");
+                ui.horizontal(|ui| {
+                    if pasteable_singleline(
+                        ui,
+                        &mut cfg.mtp_dir,
+                        185.0,
+                        "blank = use Models Folder",
+                    )
+                    .lost_focus()
+                    {
+                        *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
+                        outcome.save_note = Some("Updated MTP / Draft folder.".to_string());
+                    }
+                    if ui.button("...").clicked()
+                        && let Some(p) = FileDialog::new().pick_folder()
+                    {
+                        cfg.mtp_dir = p.to_string_lossy().to_string();
+                        *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
+                        outcome.save_note = Some("Updated MTP / Draft folder.".to_string());
+                    }
+                });
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("FRONTEND (CHAT UI)")
+                        .size(10.5)
+                        .strong()
+                        .color(pal.edit_hl),
+                );
+                let mut fe_dirty = false;
+                ui.horizontal(|ui| {
+                    ui.label("Name:");
+                    if pasteable_singleline(ui, &mut cfg.frontend_name, 145.0, "e.g. Open WebUI, SillyTavern").lost_focus() {
+                        fe_dirty = true;
+                    }
+                });
+                ui.label("Frontend Executable:");
+                ui.horizontal(|ui| {
+                    if pasteable_singleline(ui, &mut cfg.frontend_exe, 185.0, "open-webui / script...").lost_focus() {
+                        fe_dirty = true;
+                    }
+                    if ui.button("...").clicked()
+                        && let Some(p) = FileDialog::new().pick_file() {
+                            cfg.frontend_exe = p.to_string_lossy().to_string();
+                            fe_dirty = true;
+                        }
+                });
+                ui.label("Frontend Folder (optional):");
+                ui.horizontal(|ui| {
+                    if pasteable_singleline(ui, &mut cfg.owu_scripts_dir, 185.0, "Fallback dir (e.g. Scripts/)").lost_focus() {
+                        fe_dirty = true;
+                    }
+                    if ui.button("...").clicked()
+                        && let Some(p) = FileDialog::new().pick_folder() {
+                            cfg.owu_scripts_dir = p.to_string_lossy().to_string();
+                            fe_dirty = true;
+                        }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Args:");
+                    if pasteable_singleline(ui, &mut cfg.frontend_args, 175.0, "serve --port {port}").lost_focus() {
+                        fe_dirty = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("URL: ");
+                    if pasteable_singleline(ui, &mut cfg.frontend_url, 175.0, "http://127.0.0.1:{port}").lost_focus() {
+                        fe_dirty = true;
+                    }
+                });
+                if fe_dirty {
+                    outcome.sync_exes = true;
+                    outcome.save_note = Some("Updated Frontend settings.".to_string());
+                }
+    });
+
+    ui.add_space(10.0);
+
+    recessed_subcard(ui, pal, |ui| {
+        ui.set_min_width(ui.available_width());
+        setup_section_title(
+            ui,
+            pal,
+            "Ports, Console Mode & System Tray",
+            "Server listening ports and window behavior.",
+        );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("API:");
+                    ui.add(egui::DragValue::new(&mut cfg.server_port).range(1024..=65535));
+                    ui.label("Frontend:");
+                    ui.add(egui::DragValue::new(&mut cfg.owu_port).range(1024..=65535));
+                    if cfg!(feature = "plus") {
+                        ui.checkbox(&mut cfg.enable_mcpo_toggle, "mcpo");
+                    }
+                });
+                if ui.checkbox(&mut cfg.use_external_cmd_windows, "Use External CMD").changed() {
+                    outcome.save_note = Some("Saved console mode preference.".to_string());
+                }
+                #[cfg(windows)]
+                if ui
+                    .checkbox(&mut cfg.minimize_to_tray, "Close to System Tray")
+                    .on_hover_text("Closing the window hides AI Control Center to the Windows notification area instead of exiting.")
+                    .changed()
+                {
+                    outcome.save_note = Some("Saved system tray preference.".to_string());
+                }
+    });
+
+    if cfg!(feature = "plus") {
+        ui.add_space(10.0);
+        recessed_subcard(ui, pal, |ui| {
+            ui.set_min_width(ui.available_width());
+            setup_section_title(
+                ui,
+                pal,
+                "Companion Services & Quick-Action Scripts",
+                "Optional header service toggles (e.g. SearXNG) and Tools menu scripts.",
+            );
                     egui::CollapsingHeader::new(
                         egui::RichText::new("Companion Services")
                             .size(10.5)
@@ -223,21 +400,76 @@ pub(crate) fn render_setup_card(
                             outcome.save_note = Some("Updated Quick-Action Scripts.".to_string());
                         }
                     });
-                }
+        });
+    }
+}
 
-                ui.separator();
-                ui.label(
-                    egui::RichText::new("ENGINE FAMILIES & VERSIONS")
+pub(crate) fn render_engines_setup(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    cfg: &mut StackConfig,
+    drafts: &mut SidebarDrafts,
+    outcome: &mut SidebarOutcome,
+) {
+    recessed_subcard(ui, pal, |ui| {
+        ui.set_min_width(ui.available_width());
+        setup_section_title(
+            ui,
+            pal,
+            "Live Engine Schema Store (engine_schemas.toml)",
+            "All 7 engine schemas, presets, and dropdown values load live from engine_schemas.toml without recompiling.",
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("Edit engine_schemas.toml")
+                .on_hover_text("Open engine_schemas.toml in your default text editor.")
+                .clicked()
+            {
+                config::open_engine_schemas_in_editor();
+                outcome.save_note = Some("Opened engine_schemas.toml in editor.".to_string());
+            }
+            if ui
+                .button("Reload Schemas")
+                .on_hover_text("Hot-reload engine_schemas.toml into Simple Mode & CLI builders.")
+                .clicked()
+            {
+                config::reload_default_engine_schemas();
+                outcome.save_note = Some(config::last_engine_schemas_status());
+            }
+            if ui
+                .button("Reset Defaults")
+                .on_hover_text("Backup current file to engine_schemas.toml.bak and restore built-in defaults.")
+                .clicked()
+            {
+                config::reset_default_engine_schemas();
+                outcome.save_note = Some(config::last_engine_schemas_status());
+            }
+        });
+        let st = config::last_engine_schemas_status();
+        if !st.trim().is_empty() {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(st)
                         .size(10.5)
-                        .strong()
-                        .color(pal.edit_hl),
-                );
-                ui.label(
-                    egui::RichText::new("Group builds by family (llama.cpp, PolyStrata, RustingStrata, Strata, Basalt, Maya) and add versions below.")
-                        .size(9.5)
+                        .monospace()
                         .color(pal.muted),
-                );
+                )
+                .selectable(false),
+            );
+        }
+    });
 
+    ui.add_space(10.0);
+
+    recessed_subcard(ui, pal, |ui| {
+        ui.set_min_width(ui.available_width());
+        setup_section_title(
+            ui,
+            pal,
+            "Engine Families & Versions",
+            "Group builds by family (llama.cpp, PolyStrata, RustingStrata, Strata, Basalt, Maya) and probe supported CLI flags.",
+        );
                 // Drain completed background --help / --version probes
                 for res in crate::runtime::drain_engine_probe_outcomes() {
                     if let Some(err) = res.error {
@@ -652,137 +884,24 @@ pub(crate) fn render_setup_card(
                 if families_dirty {
                     cfg.sync_saved_engines_from_families();
                 }
+    });
+}
 
-                ui.separator();
-                ui.label("Models Folder (.gguf):");
-                ui.horizontal(|ui| {
-                    if pasteable_singleline(ui, &mut cfg.models_dir, 185.0, "").lost_focus() {
-                        *scanned_models = scan_gguf_models(&cfg.models_dir);
-                        if cfg.mmproj_dir.trim().is_empty() {
-                            *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
-                        }
-                        if cfg.mtp_dir.trim().is_empty() {
-                            *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
-                        }
-                    }
-                    if ui.button("...").clicked()
-                        && let Some(p) = FileDialog::new().pick_folder()
-                    {
-                        cfg.models_dir = p.to_string_lossy().to_string();
-                        *scanned_models = scan_gguf_models(&cfg.models_dir);
-                        if cfg.mmproj_dir.trim().is_empty() {
-                            *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
-                        }
-                        if cfg.mtp_dir.trim().is_empty() {
-                            *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
-                        }
-                        gguf_cache.clear();
-                        outcome.save_note = Some("Updated Models folder.".to_string());
-                    }
-                });
-
-                ui.label("mmproj Folder (.gguf, optional):");
-                ui.horizontal(|ui| {
-                    if pasteable_singleline(
-                        ui,
-                        &mut cfg.mmproj_dir,
-                        185.0,
-                        "blank = use Models Folder",
-                    )
-                    .lost_focus()
-                    {
-                        *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
-                        outcome.save_note = Some("Updated mmproj folder.".to_string());
-                    }
-                    if ui.button("...").clicked()
-                        && let Some(p) = FileDialog::new().pick_folder()
-                    {
-                        cfg.mmproj_dir = p.to_string_lossy().to_string();
-                        *scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
-                        outcome.save_note = Some("Updated mmproj folder.".to_string());
-                    }
-                });
-
-                ui.label("MTP / Draft Folder (.gguf, optional):");
-                ui.horizontal(|ui| {
-                    if pasteable_singleline(
-                        ui,
-                        &mut cfg.mtp_dir,
-                        185.0,
-                        "blank = use Models Folder",
-                    )
-                    .lost_focus()
-                    {
-                        *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
-                        outcome.save_note = Some("Updated MTP / Draft folder.".to_string());
-                    }
-                    if ui.button("...").clicked()
-                        && let Some(p) = FileDialog::new().pick_folder()
-                    {
-                        cfg.mtp_dir = p.to_string_lossy().to_string();
-                        *scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
-                        outcome.save_note = Some("Updated MTP / Draft folder.".to_string());
-                    }
-                });
-                ui.separator();
-                ui.label(
-                    egui::RichText::new("FRONTEND (CHAT UI)")
-                        .size(10.5)
-                        .strong()
-                        .color(pal.edit_hl),
-                );
-                let mut fe_dirty = false;
-                ui.horizontal(|ui| {
-                    ui.label("Name:");
-                    if pasteable_singleline(ui, &mut cfg.frontend_name, 145.0, "e.g. Open WebUI, SillyTavern").lost_focus() {
-                        fe_dirty = true;
-                    }
-                });
-                ui.label("Frontend Executable:");
-                ui.horizontal(|ui| {
-                    if pasteable_singleline(ui, &mut cfg.frontend_exe, 185.0, "open-webui / script...").lost_focus() {
-                        fe_dirty = true;
-                    }
-                    if ui.button("...").clicked()
-                        && let Some(p) = FileDialog::new().pick_file() {
-                            cfg.frontend_exe = p.to_string_lossy().to_string();
-                            fe_dirty = true;
-                        }
-                });
-                ui.label("Frontend Folder (optional):");
-                ui.horizontal(|ui| {
-                    if pasteable_singleline(ui, &mut cfg.owu_scripts_dir, 185.0, "Fallback dir (e.g. Scripts/)").lost_focus() {
-                        fe_dirty = true;
-                    }
-                    if ui.button("...").clicked()
-                        && let Some(p) = FileDialog::new().pick_folder() {
-                            cfg.owu_scripts_dir = p.to_string_lossy().to_string();
-                            fe_dirty = true;
-                        }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Args:");
-                    if pasteable_singleline(ui, &mut cfg.frontend_args, 175.0, "serve --port {port}").lost_focus() {
-                        fe_dirty = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("URL: ");
-                    if pasteable_singleline(ui, &mut cfg.frontend_url, 175.0, "http://127.0.0.1:{port}").lost_focus() {
-                        fe_dirty = true;
-                    }
-                });
-                if fe_dirty {
-                    outcome.sync_exes = true;
-                    outcome.save_note = Some("Updated Frontend settings.".to_string());
-                }
-                egui::CollapsingHeader::new(
-                    egui::RichText::new("Secondary Node (LAN / RPC)")
-                        .strong()
-                        .color(pal.accent),
-                )
-                .default_open(cfg.secondary_node.enabled)
-                .show(ui, |ui| {
+pub(crate) fn render_lan_nodes_setup(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    cfg: &mut StackConfig,
+    drafts: &mut SidebarDrafts,
+    outcome: &mut SidebarOutcome,
+) {
+    recessed_subcard(ui, pal, |ui| {
+        ui.set_min_width(ui.available_width());
+        setup_section_title(
+            ui,
+            pal,
+            "Secondary Node (LAN / RPC & Multi-Machine Control)",
+            "Configure your centralized LAN GPU worker, fallback policy, and Plus Primary/Secondary orchestration.",
+        );
                     let mut sn_dirty = false;
                     if ui
                         .checkbox(&mut cfg.secondary_node.enabled, "Enable Secondary Node")
@@ -1055,29 +1174,5 @@ pub(crate) fn render_setup_card(
                     if sn_dirty {
                         outcome.save_note = Some("Updated Secondary Node settings.".to_string());
                     }
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("API:");
-                    ui.add(egui::DragValue::new(&mut cfg.server_port).range(1024..=65535));
-                    ui.label("Frontend:");
-                    ui.add(egui::DragValue::new(&mut cfg.owu_port).range(1024..=65535));
-                    if cfg!(feature = "plus") {
-                        ui.checkbox(&mut cfg.enable_mcpo_toggle, "mcpo");
-                    }
-                });
-                if ui.checkbox(&mut cfg.use_external_cmd_windows, "Use External CMD").changed() {
-                    outcome.save_note = Some("Saved console mode preference.".to_string());
-                }
-                #[cfg(windows)]
-                if ui
-                    .checkbox(&mut cfg.minimize_to_tray, "Close to System Tray")
-                    .on_hover_text("Closing the window hides AI Control Center to the Windows notification area instead of exiting.")
-                    .changed()
-                {
-                    outcome.save_note = Some("Saved system tray preference.".to_string());
-                }
-            });
-        });
-    ui.add_space(10.0);
+    });
 }
