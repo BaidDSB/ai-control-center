@@ -1517,11 +1517,12 @@ impl eframe::App for ControlCenterApp {
 
                                 ui.add_space(8.0);
 
-                                // BOTTOM 25% / 75% SPLIT: MODEL GROUPS ACCORDION | PROFILE INSPECTOR
+                                // BOTTOM 32% / 68% MASTER-DETAIL SPLIT: MODEL GROUPS ACCORDION | PROFILE INSPECTOR
                                 let split_h = (ui.available_height() - log_reserve).max(220.0);
                                 let col_gap = 10.0;
-                                let left_acc_w = ((full_w - col_gap) * 0.25).floor().max(210.0);
-                                let right_insp_w = (full_w - col_gap - left_acc_w).max(340.0);
+                                let left_acc_w =
+                                    ((full_w - col_gap) * 0.32).floor().clamp(270.0, 440.0);
+                                let right_insp_w = (full_w - col_gap - left_acc_w).max(360.0);
 
                                 let saved_engines_snap = self.cfg.saved_engines.clone();
                                 let engine_families_snap = self.cfg.engine_families.clone();
