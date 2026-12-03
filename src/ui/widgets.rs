@@ -1136,7 +1136,7 @@ pub(crate) fn capsule_toggle_labeled(
     resp
 }
 
-/// Sleek Hero Launch Pill with painted geometric play icon (OLED & Sequoia Dark/Light tuned).
+/// Sleek Hero Launch Pill (clean centered label, OLED & Sequoia Dark/Light tuned).
 pub(crate) fn hero_launch_button(
     ui: &mut egui::Ui,
     pal: UiPalette,
@@ -1146,7 +1146,7 @@ pub(crate) fn hero_launch_button(
     let g = ui
         .painter()
         .layout_no_wrap(label.to_string(), font.clone(), pal.text);
-    let w = (g.size().x + 34.0).clamp(165.0, 260.0);
+    let w = (g.size().x + 26.0).clamp(150.0, 255.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 25.0), egui::Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -1193,19 +1193,12 @@ pub(crate) fn hero_launch_button(
         } else {
             pal.accent_text
         };
-        let cx = rect.left() + 13.0;
-        let cy = rect.center().y;
-        let play_tri = vec![
-            egui::pos2(cx - 2.8, cy - 4.0),
-            egui::pos2(cx - 2.8, cy + 4.0),
-            egui::pos2(cx + 4.2, cy),
-        ];
-        ui.painter()
-            .add(egui::Shape::convex_polygon(play_tri, fg, egui::Stroke::NONE));
-
         let g2 = ui.painter().layout_no_wrap(label.to_string(), font, fg);
         ui.painter().galley(
-            egui::pos2(rect.left() + 23.0, rect.center().y - g2.size().y * 0.5),
+            egui::pos2(
+                rect.center().x - g2.size().x * 0.5,
+                rect.center().y - g2.size().y * 0.5,
+            ),
             g2,
             fg,
         );

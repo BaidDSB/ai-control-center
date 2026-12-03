@@ -157,6 +157,15 @@ pub(crate) fn render_spec_inspector(
             Some("--mmproj"),
             "Enable multimodal/vision support (--mmproj <path>). Set a dedicated mmproj folder in Setup -> Paths & Folders.",
             |ui| {
+                // Anchor Enable toggle flush-right so it never shifts; picker controls open to its left
+                if capsule_toggle_labeled(ui, pal, &mut spec.use_mmproj, "Enable").changed()
+                    && spec.use_mmproj
+                    && spec.mmproj_rel_path.trim().is_empty()
+                    && let Some(auto_pick) =
+                        suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
+                {
+                    spec.mmproj_rel_path = auto_pick;
+                }
                 if spec.use_mmproj {
                     let eff_mm_dir = if mmproj_dir.trim().is_empty() {
                         models_dir
@@ -206,14 +215,6 @@ pub(crate) fn render_spec_inspector(
                                 ui.selectable_value(&mut spec.mmproj_rel_path, m.clone(), m);
                             }
                         });
-                }
-                if capsule_toggle_labeled(ui, pal, &mut spec.use_mmproj, "Enable").changed()
-                    && spec.use_mmproj
-                    && spec.mmproj_rel_path.trim().is_empty()
-                    && let Some(auto_pick) =
-                        suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
-                {
-                    spec.mmproj_rel_path = auto_pick;
                 }
             },
         );
@@ -608,32 +609,13 @@ pub(crate) fn render_spec_inspector(
         |ui| {
             let ctx_tip = "Context Size (-c): Total conversation memory in tokens. Also replaces {ctx} in custom engines like RustingStrata.";
             property_row_wide(ui, pal, "Context Size", Some("-c"), ctx_tip, |ui| {
-                for &(lbl, val) in &[
-                    ("256k", 262144u32),
-                    ("128k", 131072),
-                    ("64k", 65536),
-                    ("32k", 32768),
-                    ("16k", 16384),
-                    ("8k", 8192),
-                ] {
-                    if ui.small_button(lbl).clicked() {
-                        spec.ctx_size = val;
-                    }
-                }
-                ui.add(
-                    egui::DragValue::new(&mut spec.ctx_size)
-                        .range(2048..=1_048_576)
-                        .speed(1024),
-                )
-                .on_hover_text(ctx_tip);
-                egui::ComboBox::from_id_salt((id_salt, "ctx"))
-                    .selected_text(format!("Preset ({})", spec.ctx_size))
-                    .width(120.0)
-                    .show_ui(ui, |ui| {
-                        for &c in &llama_cfg.ctx_presets {
-                            ui.selectable_value(&mut spec.ctx_size, c, c.to_string());
-                        }
-                    });
+                render_context_size_selector(
+                    ui,
+                    id_salt,
+                    &mut spec.ctx_size,
+                    &llama_cfg.ctx_presets,
+                    ctx_tip,
+                );
             });
 
             let kv_tip = "KV Cache Quantization (-ctk / -ctv): Higher (f16/q8_0) = sharper recall + more VRAM; Lower (q4_0/turbo3) = big VRAM savings.";
@@ -924,6 +906,17 @@ pub(crate) fn render_spec_inspector(
                 mtp_tip,
                 |ui| {
                     let mut use_mtp_file = spec.is_mtp_draft_enabled();
+                    // Anchor Enable toggle flush-right so it never shifts; picker controls open to its left
+                    if capsule_toggle_labeled(ui, pal, &mut use_mtp_file, "Enable").changed() {
+                        spec.use_mtp_draft_model = Some(use_mtp_file);
+                        if use_mtp_file
+                            && spec.mtp_draft_model_rel.trim().is_empty()
+                            && let Some(auto_pick) =
+                                suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mtp, false)
+                        {
+                            spec.mtp_draft_model_rel = auto_pick;
+                        }
+                    }
                     if use_mtp_file {
                         let eff_mtp_dir = if mtp_dir.trim().is_empty() {
                             models_dir
@@ -977,16 +970,6 @@ pub(crate) fn render_spec_inspector(
                                     ui.selectable_value(&mut spec.mtp_draft_model_rel, m.clone(), m);
                                 }
                             });
-                    }
-                    if capsule_toggle_labeled(ui, pal, &mut use_mtp_file, "Enable").changed() {
-                        spec.use_mtp_draft_model = Some(use_mtp_file);
-                        if use_mtp_file
-                            && spec.mtp_draft_model_rel.trim().is_empty()
-                            && let Some(auto_pick) =
-                                suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mtp, false)
-                        {
-                            spec.mtp_draft_model_rel = auto_pick;
-                        }
                     }
                 },
             );
@@ -1766,22 +1749,12 @@ pub(crate) fn render_schema_spec_inspector(
                 Some(schema.ctx_flag),
                 "Total token context window.",
                 |ui| {
-                    for &(lbl, val) in &[
-                        ("256k", 262144u32),
-                        ("128k", 131072),
-                        ("64k", 65536),
-                        ("32k", 32768),
-                        ("16k", 16384),
-                        ("8k", 8192),
-                    ] {
-                        if ui.small_button(lbl).clicked() {
-                            spec.ctx_size = val;
-                        }
-                    }
-                    ui.add(
-                        egui::DragValue::new(&mut spec.ctx_size)
-                            .range(2048..=1_048_576)
-                            .speed(1024),
+                    render_context_size_selector(
+                        ui,
+                        id_salt,
+                        &mut spec.ctx_size,
+                        &[8192, 16384, 32768, 65536, 131072, 262144],
+                        "Select a preset context window or pick Custom... to type any token count.",
                     );
                 },
             );
@@ -1808,6 +1781,14 @@ pub(crate) fn render_schema_spec_inspector(
                 Some(mm_flag),
                 "Attach a multimodal vision projector file.",
                 |ui| {
+                    if capsule_toggle_labeled(ui, pal, &mut spec.use_mmproj, "Enable").changed()
+                        && spec.use_mmproj
+                        && spec.mmproj_rel_path.trim().is_empty()
+                        && let Some(auto_pick) =
+                            suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
+                    {
+                        spec.mmproj_rel_path = auto_pick;
+                    }
                     if spec.use_mmproj {
                         let eff_mm_dir = if mmproj_dir.trim().is_empty() {
                             models_dir
@@ -1853,14 +1834,6 @@ pub(crate) fn render_schema_spec_inspector(
                                 }
                             });
                     }
-                    if capsule_toggle_labeled(ui, pal, &mut spec.use_mmproj, "Enable").changed()
-                        && spec.use_mmproj
-                        && spec.mmproj_rel_path.trim().is_empty()
-                        && let Some(auto_pick) =
-                            suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
-                    {
-                        spec.mmproj_rel_path = auto_pick;
-                    }
                 },
             );
         }
@@ -1879,6 +1852,19 @@ pub(crate) fn render_schema_spec_inspector(
                 "Optional external draft or MTP accelerator model.",
                 |ui| {
                     let mut draft_on = spec.is_mtp_draft_enabled();
+                    if capsule_toggle_labeled(ui, pal, &mut draft_on, "Enable").changed() {
+                        spec.use_mtp_draft_model = Some(draft_on);
+                        if draft_on
+                            && spec.mtp_draft_model_rel.trim().is_empty()
+                            && let Some(auto_pick) = suggest_matching_aux_gguf(
+                                &spec.model_rel_path,
+                                scanned_mtp,
+                                false,
+                            )
+                        {
+                            spec.mtp_draft_model_rel = auto_pick;
+                        }
+                    }
                     if draft_on {
                         let eff_mtp_dir = if mtp_dir.trim().is_empty() {
                             models_dir
@@ -1927,19 +1913,6 @@ pub(crate) fn render_schema_spec_inspector(
                                     );
                                 }
                             });
-                    }
-                    if capsule_toggle_labeled(ui, pal, &mut draft_on, "Enable").changed() {
-                        spec.use_mtp_draft_model = Some(draft_on);
-                        if draft_on
-                            && spec.mtp_draft_model_rel.trim().is_empty()
-                            && let Some(auto_pick) = suggest_matching_aux_gguf(
-                                &spec.model_rel_path,
-                                scanned_mtp,
-                                false,
-                            )
-                        {
-                            spec.mtp_draft_model_rel = auto_pick;
-                        }
                     }
                 },
             );
@@ -2294,4 +2267,110 @@ pub(crate) fn render_advanced_inspector(
         };
         prof.manual_flags = prof.generate_manual_template_with_dirs(mdirs, eff_rpc);
     }
+}
+fn format_ctx_preset_label(val: u32) -> String {
+    if val >= 1024 && val.is_multiple_of(1024) {
+        format!("{}k ({val})", val / 1024)
+    } else {
+        val.to_string()
+    }
+}
+
+fn parse_custom_ctx_input(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim().to_ascii_lowercase().replace([',', '_', ' '], "");
+    if trimmed.is_empty() {
+        return None;
+    }
+    let val = if let Some(num) = trimmed.strip_suffix('k') {
+        num.parse::<u32>().ok()?.checked_mul(1024)?
+    } else {
+        trimmed.parse::<u32>().ok()?
+    };
+    Some(val.clamp(512, 1_048_576))
+}
+
+/// Right-aligned Context Size dropdown with "Custom..." at the end that reveals a typeable input box to its left.
+fn render_context_size_selector(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    ctx_size: &mut u32,
+    presets: &[u32],
+    tooltip: &str,
+) {
+    let custom_id = ui.make_persistent_id((id_salt, "ctx_custom_mode"));
+    let buf_id = ui.make_persistent_id((id_salt, "ctx_custom_buf"));
+    let last_id = ui.make_persistent_id((id_salt, "ctx_custom_last"));
+
+    let mut custom_mode = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<bool>(custom_id).unwrap_or(false));
+    let mut buf = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<String>(buf_id).unwrap_or_else(|| ctx_size.to_string()));
+    let last_val = ui.ctx().data_mut(|d| d.get_temp::<u32>(last_id));
+
+    if last_val != Some(*ctx_size) {
+        buf = ctx_size.to_string();
+        if presets.contains(ctx_size) {
+            custom_mode = false;
+        }
+    }
+
+    let is_custom = custom_mode || !presets.contains(ctx_size);
+    let sel_text = if is_custom {
+        "Custom".to_string()
+    } else {
+        format_ctx_preset_label(*ctx_size)
+    };
+
+    // Rendered FIRST inside right_to_left so the dropdown stays pinned on the right edge
+    egui::ComboBox::from_id_salt((id_salt, "ctx_dropdown"))
+        .width(136.0)
+        .selected_text(sel_text)
+        .show_ui(ui, |ui| {
+            for &p in presets {
+                if ui
+                    .selectable_label(!is_custom && *ctx_size == p, format_ctx_preset_label(p))
+                    .clicked()
+                {
+                    *ctx_size = p;
+                    custom_mode = false;
+                    buf = p.to_string();
+                }
+            }
+            ui.separator();
+            if ui.selectable_label(is_custom, "Custom...").clicked() {
+                custom_mode = true;
+                buf = ctx_size.to_string();
+            }
+        });
+
+    // Appears cleanly to the LEFT of the dropdown when Custom is active
+    if is_custom {
+        let mut resp = ui.add(
+            egui::TextEdit::singleline(&mut buf)
+                .desired_width(92.0)
+                .hint_text("e.g. 49152 or 48k"),
+        );
+        if !tooltip.is_empty() {
+            resp = resp.on_hover_text(tooltip);
+        }
+        if resp.changed()
+            && let Some(parsed) = parse_custom_ctx_input(&buf)
+        {
+            *ctx_size = parsed;
+        }
+        if resp.lost_focus() {
+            if let Some(parsed) = parse_custom_ctx_input(&buf) {
+                *ctx_size = parsed;
+            }
+            buf = ctx_size.to_string();
+        }
+    }
+
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(custom_id, custom_mode);
+        d.insert_temp(buf_id, buf);
+        d.insert_temp(last_id, *ctx_size);
+    });
 }
