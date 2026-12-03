@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use super::drawer::RightDrawerTab;
 use super::fonts::semibold_family;
 use super::theme::{blend_color, UiPalette};
@@ -47,6 +45,7 @@ impl AppView {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn is_setup_page(self) -> bool {
         matches!(
             self,
@@ -85,7 +84,7 @@ pub(crate) struct NavRailInput {
 #[derive(Default)]
 pub(crate) struct NavRailAction {
     pub select_view: Option<AppView>,
-    pub toggle_expanded: bool,
+    pub close_menu: bool,
     pub toggle_edit_mode: bool,
     pub toggle_hints: bool,
     pub toggle_code_drawer: bool,
@@ -267,12 +266,76 @@ fn paint_nav_icon(painter: &egui::Painter, rect: egui::Rect, icon: NavIcon, colo
     }
 }
 
+/// Crisp painted [ ≡ ] Hamburger button placed at the top-left of Strip 1.
+pub(crate) fn hamburger_toggle_button(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    open: bool,
+    has_errors: bool,
+    has_unsaved: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 26.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let fill = if pal.is_oled {
+            egui::Color32::BLACK
+        } else if open {
+            blend_color(pal.card_bg, pal.accent, 0.20)
+        } else if hovered {
+            pal.row_hover
+        } else {
+            pal.btn_idle
+        };
+        let border = if open || hovered {
+            pal.accent
+        } else {
+            pal.item_border
+        };
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(6), fill);
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(if open || hovered { 1.25 } else { 1.0 }, border),
+            egui::StrokeKind::Inside,
+        );
+
+        let icon_col = if open {
+            pal.accent
+        } else if hovered {
+            pal.text
+        } else {
+            pal.btn_idle_text
+        };
+        let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0));
+        paint_nav_icon(ui.painter(), icon_rect, NavIcon::Hamburger, icon_col);
+
+        if has_errors {
+            ui.painter().circle_filled(
+                egui::pos2(rect.right() - 5.0, rect.top() + 5.0),
+                3.2,
+                egui::Color32::from_rgb(244, 63, 94),
+            );
+        } else if has_unsaved {
+            ui.painter().circle_filled(
+                egui::pos2(rect.right() - 5.0, rect.top() + 5.0),
+                3.0,
+                egui::Color32::from_rgb(245, 158, 11),
+            );
+        }
+    }
+    resp.on_hover_text(if open {
+        "Close navigation & setup menu (Esc)"
+    } else {
+        "Open menu: Setup pages (Paths, Engines, LAN, Appearance), Edit Mode, Hints, Code/YAML, Help & Error Log"
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
-fn nav_button(
+fn drawer_nav_item(
     ui: &mut egui::Ui,
     pal: UiPalette,
     width: f32,
-    expanded: bool,
     icon: NavIcon,
     label: &str,
     active: bool,
@@ -301,14 +364,24 @@ fn nav_button(
             ui.painter().rect_stroke(
                 rect,
                 egui::CornerRadius::same(7),
-                egui::Stroke::new(if active { 1.25 } else { 1.0 }, if active { accent } else { pal.item_border }),
+                egui::Stroke::new(
+                    if active { 1.25 } else { 1.0 },
+                    if active { accent } else { pal.item_border },
+                ),
+                egui::StrokeKind::Inside,
+            );
+        } else if active {
+            ui.painter().rect_stroke(
+                rect,
+                egui::CornerRadius::same(7),
+                egui::Stroke::new(1.0, blend_color(pal.card_border, accent, 0.55)),
                 egui::StrokeKind::Inside,
             );
         }
         if active {
             let bar = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + 2.5, rect.top() + 5.0),
-                egui::pos2(rect.left() + 5.5, rect.bottom() - 5.0),
+                egui::pos2(rect.left() + 3.0, rect.top() + 5.0),
+                egui::pos2(rect.left() + 6.0, rect.bottom() - 5.0),
             );
             ui.painter()
                 .rect_filled(bar, egui::CornerRadius::same(2), accent);
@@ -321,37 +394,36 @@ fn nav_button(
         } else {
             pal.muted
         };
-        let icon_cx = if expanded {
-            rect.left() + 20.0
-        } else {
-            rect.center().x
-        };
-        let icon_rect =
-            egui::Rect::from_center_size(egui::pos2(icon_cx, rect.center().y), egui::vec2(16.0, 16.0));
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 20.0, rect.center().y),
+            egui::vec2(15.0, 15.0),
+        );
         paint_nav_icon(ui.painter(), icon_rect, icon, icon_col);
 
-        if expanded {
-            let txt_col = if active || hovered { pal.text } else { pal.muted };
-            let g = ui.painter().layout_no_wrap(
-                label.to_string(),
-                egui::FontId::new(12.0, semibold_family()),
-                txt_col,
-            );
-            let pos = egui::pos2(rect.left() + 36.0, rect.center().y - g.size().y * 0.5);
-            ui.painter().galley(pos, g, txt_col);
+        let txt_col = if active || hovered {
+            pal.text
+        } else {
+            pal.muted
+        };
+        let g = ui.painter().layout_no_wrap(
+            label.to_string(),
+            egui::FontId::new(12.0, semibold_family()),
+            txt_col,
+        );
+        let pos = egui::pos2(rect.left() + 36.0, rect.center().y - g.size().y * 0.5);
+        ui.painter().galley(pos, g, txt_col);
 
-            if let Some((btxt, bcol)) = badge {
-                let bg = ui.painter().layout_no_wrap(
-                    btxt.to_string(),
-                    egui::FontId::new(10.0, semibold_family()),
-                    bcol,
-                );
-                let bpos = egui::pos2(rect.right() - bg.size().x - 8.0, rect.center().y - bg.size().y * 0.5);
-                ui.painter().galley(bpos, bg, bcol);
-            }
-        } else if let Some((_, bcol)) = badge {
-            ui.painter()
-                .circle_filled(egui::pos2(rect.right() - 8.0, rect.top() + 8.0), 3.5, bcol);
+        if let Some((btxt, bcol)) = badge {
+            let bg = ui.painter().layout_no_wrap(
+                btxt.to_string(),
+                egui::FontId::new(10.5, semibold_family()),
+                bcol,
+            );
+            let bpos = egui::pos2(
+                rect.right() - bg.size().x - 8.0,
+                rect.center().y - bg.size().y * 0.5,
+            );
+            ui.painter().galley(bpos, bg, bcol);
         }
     }
     if !tooltip.is_empty() {
@@ -372,216 +444,238 @@ fn view_icon(v: AppView) -> NavIcon {
     }
 }
 
-/// Renders the WinUI 3 collapsible left Hamburger Navigation Rail.
-pub(crate) fn render_nav_rail(
+fn section_heading(ui: &mut egui::Ui, pal: UiPalette, text: &str) {
+    ui.add_space(4.0);
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .size(10.0)
+                .family(semibold_family())
+                .color(pal.muted),
+        )
+        .selectable(false),
+    );
+    ui.add_space(2.0);
+}
+
+/// True collapsible WinUI 3 Left Hamburger Panel.
+/// Renders NOTHING (0 px) when `input.expanded == false`.
+pub(crate) fn render_hamburger_drawer(
     ui: &mut egui::Ui,
     pal: UiPalette,
-    avail_h: f32,
     input: &NavRailInput,
 ) -> NavRailAction {
     let mut act = NavRailAction::default();
-    let anim_id = ui.make_persistent_id(("cc_nav_rail_open", "v16"));
-    let t = ui.ctx().animate_bool_with_time(anim_id, input.expanded, 0.12);
-    let rail_w = 50.0 + (188.0 - 50.0) * t;
-    let show_labels = t > 0.55;
-    let btn_w = (rail_w - 14.0).max(34.0);
+    if !input.expanded {
+        return act;
+    }
 
-    let border = if input.edit_mode { pal.edit_hl } else { pal.card_border };
-    egui::Frame::NONE
-        .fill(pal.card_bg)
-        .stroke(egui::Stroke::new(1.0, border))
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(7, 8))
+    if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+        act.close_menu = true;
+    }
+
+    let border = if input.edit_mode {
+        pal.edit_hl
+    } else {
+        pal.card_border
+    };
+
+    egui::Panel::left("cc_hamburger_drawer")
+        .resizable(false)
+        .default_size(226.0)
+        .min_size(226.0)
+        .max_size(226.0)
+        .frame(
+            egui::Frame::new()
+                .fill(pal.card_bg)
+                .stroke(egui::Stroke::new(1.0, border))
+                .inner_margin(egui::Margin::symmetric(10, 10)),
+        )
         .show(ui, |ui| {
-            ui.set_min_width(btn_w);
-            ui.set_max_width(btn_w);
-            ui.set_min_height((avail_h - 18.0).max(260.0));
+            let item_w = (ui.available_width() - 2.0).max(160.0);
 
-            // Top Hamburger button
-            if nav_button(
-                ui,
-                pal,
-                btn_w,
-                show_labels,
-                NavIcon::Hamburger,
-                "Navigation",
-                false,
-                pal.accent,
-                None,
-                if input.expanded {
-                    "Collapse navigation menu"
-                } else {
-                    "Expand navigation menu"
-                },
-            )
-            .clicked()
-            {
-                act.toggle_expanded = true;
-            }
-
-            ui.add_space(6.0);
-            for &view in AppView::PRIMARY {
-                let badge = if view == AppView::Inspector && input.has_unsaved {
-                    Some(("*", egui::Color32::from_rgb(245, 158, 11)))
-                } else {
-                    None
-                };
-                if nav_button(
-                    ui,
-                    pal,
-                    btn_w,
-                    show_labels,
-                    view_icon(view),
-                    view.label(),
-                    input.active_view == view,
-                    pal.accent,
-                    badge,
-                    view.tooltip(),
-                )
-                .clicked()
-                {
-                    act.select_view = Some(view);
-                }
-            }
-
-            ui.add_space(6.0);
-            ui.separator();
-            if show_labels {
+            ui.horizontal(|ui| {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("SETUP")
-                            .size(9.5)
+                        egui::RichText::new("MENU")
+                            .size(12.0)
                             .family(semibold_family())
-                            .color(pal.muted),
+                            .color(pal.text),
                     )
                     .selectable(false),
                 );
-                ui.add_space(2.0);
-            } else {
-                ui.add_space(4.0);
-            }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("X")
+                        .on_hover_text("Close menu (Esc)")
+                        .clicked()
+                    {
+                        act.close_menu = true;
+                    }
+                });
+            });
 
-            for &view in AppView::SETUP {
-                if nav_button(
-                    ui,
-                    pal,
-                    btn_w,
-                    show_labels,
-                    view_icon(view),
-                    view.label(),
-                    input.active_view == view,
-                    pal.accent,
-                    None,
-                    view.tooltip(),
-                )
-                .clicked()
-                {
-                    act.select_view = Some(view);
-                }
-            }
+            ui.add_space(4.0);
+            ui.separator();
 
-            // Bottom Utility Dock: Edit Mode, Hints, Code/YAML, Help (Plus), Error Log
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                let err_badge_text = if input.err_count > 0 {
-                    Some(input.err_count.to_string())
-                } else {
-                    None
-                };
-                let err_col = if input.err_count > 0 {
-                    egui::Color32::from_rgb(244, 63, 94)
-                } else {
-                    pal.accent
-                };
-                let err_badge = err_badge_text.as_deref().map(|s| (s, err_col));
-                if nav_button(
-                    ui,
-                    pal,
-                    btn_w,
-                    show_labels,
-                    NavIcon::ErrorLog,
-                    "Error Log",
-                    input.show_error_log,
-                    err_col,
-                    err_badge,
-                    "Toggle bottom Error Log panel",
-                )
-                .clicked()
-                {
-                    act.toggle_error_log = true;
-                }
+            egui::ScrollArea::vertical()
+                .id_salt("cc_hamburger_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    section_heading(ui, pal, "WORKSPACE");
+                    for &view in AppView::PRIMARY {
+                        let badge = if view == AppView::Inspector && input.has_unsaved {
+                            Some(("*", egui::Color32::from_rgb(245, 158, 11)))
+                        } else {
+                            None
+                        };
+                        if drawer_nav_item(
+                            ui,
+                            pal,
+                            item_w,
+                            view_icon(view),
+                            view.label(),
+                            input.active_view == view,
+                            pal.accent,
+                            badge,
+                            view.tooltip(),
+                        )
+                        .clicked()
+                        {
+                            act.select_view = Some(view);
+                            act.close_menu = true;
+                        }
+                    }
 
-                if cfg!(feature = "plus")
-                    && nav_button(
+                    ui.add_space(6.0);
+                    ui.separator();
+                    section_heading(ui, pal, "SETUP");
+                    for &view in AppView::SETUP {
+                        if drawer_nav_item(
+                            ui,
+                            pal,
+                            item_w,
+                            view_icon(view),
+                            view.label(),
+                            input.active_view == view,
+                            pal.accent,
+                            None,
+                            view.tooltip(),
+                        )
+                        .clicked()
+                        {
+                            act.select_view = Some(view);
+                            act.close_menu = true;
+                        }
+                    }
+
+                    ui.add_space(6.0);
+                    ui.separator();
+                    section_heading(ui, pal, "MODE & PANELS");
+
+                    let edit_badge = if input.edit_mode {
+                        Some(("ON", pal.edit_hl))
+                    } else {
+                        Some(("OFF", pal.muted))
+                    };
+                    if drawer_nav_item(
                         ui,
                         pal,
-                        btn_w,
-                        show_labels,
-                        NavIcon::Help,
-                        "Help Notes",
-                        input.right_drawer == Some(RightDrawerTab::Help),
-                        pal.accent,
-                        None,
-                        "Toggle right Help reference drawer",
+                        item_w,
+                        NavIcon::Edit,
+                        "Edit Mode",
+                        input.edit_mode,
+                        pal.edit_hl,
+                        edit_badge,
+                        "Unlock or lock editing for Routing Sets, Model Groups & Sub-Profiles",
                     )
                     .clicked()
-                {
-                    act.toggle_help_drawer = true;
-                }
+                    {
+                        act.toggle_edit_mode = true;
+                    }
 
-                if nav_button(
-                    ui,
-                    pal,
-                    btn_w,
-                    show_labels,
-                    NavIcon::Code,
-                    "Code / YAML",
-                    input.right_drawer == Some(RightDrawerTab::CodeYaml),
-                    pal.accent,
-                    None,
-                    "Toggle live CLI & llama-swap YAML diff drawer",
-                )
-                .clicked()
-                {
-                    act.toggle_code_drawer = true;
-                }
+                    let hints_col = egui::Color32::from_rgb(16, 185, 129);
+                    let hints_badge = if input.show_plain_hints {
+                        Some(("ON", hints_col))
+                    } else {
+                        Some(("OFF", pal.muted))
+                    };
+                    if drawer_nav_item(
+                        ui,
+                        pal,
+                        item_w,
+                        NavIcon::Hints,
+                        "Parameter Hints",
+                        input.show_plain_hints,
+                        hints_col,
+                        hints_badge,
+                        "Toggle plain-English parameter hints in the Profile Inspector",
+                    )
+                    .clicked()
+                    {
+                        act.toggle_hints = true;
+                    }
 
-                let hints_col = egui::Color32::from_rgb(16, 185, 129);
-                if nav_button(
-                    ui,
-                    pal,
-                    btn_w,
-                    show_labels,
-                    NavIcon::Hints,
-                    if input.show_plain_hints { "Hints: ON" } else { "Hints: OFF" },
-                    input.show_plain_hints,
-                    hints_col,
-                    None,
-                    "Toggle plain-English parameter hints in the Inspector",
-                )
-                .clicked()
-                {
-                    act.toggle_hints = true;
-                }
+                    if drawer_nav_item(
+                        ui,
+                        pal,
+                        item_w,
+                        NavIcon::Code,
+                        "Code / YAML",
+                        input.right_drawer == Some(RightDrawerTab::CodeYaml),
+                        pal.accent,
+                        None,
+                        "Toggle live CLI & llama-swap YAML diff drawer",
+                    )
+                    .clicked()
+                    {
+                        act.toggle_code_drawer = true;
+                    }
 
-                if nav_button(
-                    ui,
-                    pal,
-                    btn_w,
-                    show_labels,
-                    NavIcon::Edit,
-                    if input.edit_mode { "Edit Mode: ON" } else { "Edit Mode" },
-                    input.edit_mode,
-                    pal.edit_hl,
-                    None,
-                    "Unlock or lock editing for Routing Sets, Families & Profiles",
-                )
-                .clicked()
-                {
-                    act.toggle_edit_mode = true;
-                }
+                    if cfg!(feature = "plus")
+                        && drawer_nav_item(
+                            ui,
+                            pal,
+                            item_w,
+                            NavIcon::Help,
+                            "Help Notes",
+                            input.right_drawer == Some(RightDrawerTab::Help),
+                            pal.accent,
+                            None,
+                            "Toggle right Help reference drawer",
+                        )
+                        .clicked()
+                    {
+                        act.toggle_help_drawer = true;
+                    }
 
-                ui.separator();
-            });
+                    let err_badge_txt = if input.err_count > 0 {
+                        Some(input.err_count.to_string())
+                    } else {
+                        None
+                    };
+                    let err_col = if input.err_count > 0 {
+                        egui::Color32::from_rgb(244, 63, 94)
+                    } else {
+                        pal.accent
+                    };
+                    let err_badge = err_badge_txt.as_deref().map(|s| (s, err_col));
+                    if drawer_nav_item(
+                        ui,
+                        pal,
+                        item_w,
+                        NavIcon::ErrorLog,
+                        "Error Log",
+                        input.show_error_log,
+                        err_col,
+                        err_badge,
+                        "Toggle bottom Error & Diagnostics Log panel",
+                    )
+                    .clicked()
+                    {
+                        act.toggle_error_log = true;
+                    }
+                });
         });
 
     act

@@ -1,5 +1,6 @@
 use super::console::{console_notifier, llama_vp_id, owu_vp_id};
 use super::fonts::semibold_family;
+use super::nav::{hamburger_toggle_button, AppView};
 use super::theme::{contrast_on, UiPalette};
 use super::widgets::{elevated_card, ghost_badge, status_dot_pill, telemetry_meter};
 use super::{effective_app_title, ControlCenterApp};
@@ -52,6 +53,8 @@ impl ControlCenterApp {
         ui: &mut egui::Ui,
         pal: UiPalette,
         mut procs: ProcStatus,
+        err_count: usize,
+        has_unsaved: bool,
         edit_mode: bool,
     ) -> ProcStatus {
         let hdr_w = (ui.available_width() - 2.0).max(320.0);
@@ -90,6 +93,18 @@ impl ControlCenterApp {
                     ui.set_max_width(h_in);
 
                     ui.horizontal_wrapped(|ui| {
+                        if hamburger_toggle_button(
+                            ui,
+                            pal,
+                            self.nav_expanded,
+                            err_count > 0,
+                            has_unsaved,
+                        )
+                        .clicked()
+                        {
+                            self.nav_expanded = !self.nav_expanded;
+                        }
+
                         let title_str = format!(
                             "{} {}",
                             effective_app_title(&self.cfg, &self.patch),
@@ -104,6 +119,35 @@ impl ControlCenterApp {
                             )
                             .selectable(false),
                         );
+
+                        if ui
+                            .add(strip_button(
+                                pal,
+                                "Launch".to_string(),
+                                self.active_view == AppView::Launch,
+                                pal.accent,
+                            ))
+                            .on_hover_text("Launch & Routing cockpit")
+                            .clicked()
+                        {
+                            self.active_view = AppView::Launch;
+                        }
+                        if ui
+                            .add(strip_button(
+                                pal,
+                                if has_unsaved {
+                                    "Inspector *".to_string()
+                                } else {
+                                    "Inspector".to_string()
+                                },
+                                self.active_view == AppView::Inspector,
+                                pal.accent,
+                            ))
+                            .on_hover_text("Separated Profile Settings Inspector")
+                            .clicked()
+                        {
+                            self.active_view = AppView::Inspector;
+                        }
 
                         if edit_mode {
                             ghost_badge(ui, pal, pal.edit_hl, "EDIT MODE");

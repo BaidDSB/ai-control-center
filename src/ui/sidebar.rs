@@ -3,9 +3,7 @@ use super::theme::{
     contrast_on, engine_badge_color_for, file_dialog_in, pasteable_singleline, themed_card,
     UiPalette, ENGINE_COLOR_PALETTE,
 };
-use super::widgets::{
-    accordion_group_header, elevated_card, fluent_select_row, ghost_badge, recessed_subcard,
-};
+use super::widgets::{accordion_group_header, elevated_card, ghost_badge, recessed_subcard};
 use crate::config::{
     guess_help_key, profile_matches_search, slugify, ModelGroup, ModelProfile, RoutingSet,
     StackConfig, SwapGroup, SwapPeer, ThemeMode,
@@ -1200,109 +1198,121 @@ pub(crate) fn render_model_groups_accordion(
                                                         let pair_name =
                                                             pair_labels.get(&pid).cloned();
 
-                                                        let row_h = if !prole.is_empty()
-                                                            || pair_name.is_some()
-                                                        {
-                                                            46.0
+                                                        let bar_col = if is_sel {
+                                                            linked_col
                                                         } else {
-                                                            34.0
+                                                            pal.accent
+                                                        };
+                                                        let card_fill = if pal.is_oled {
+                                                            egui::Color32::BLACK
+                                                        } else if is_sel {
+                                                            pal.item_sel_bg
+                                                        } else {
+                                                            pal.item_bg
+                                                        };
+                                                        let card_border = if is_sel {
+                                                            bar_col
+                                                        } else {
+                                                            pal.item_border
                                                         };
 
-                                                        let row_resp = fluent_select_row(
-                                                            ui,
-                                                            pal,
-                                                            is_sel,
-                                                            if is_sel {
-                                                                linked_col
-                                                            } else {
-                                                                pal.accent
-                                                            },
-                                                            row_h,
-                                                            |ui, _r| {
-                                                                ui.vertical(|ui| {
-                                                                    ui.spacing_mut()
-                                                                        .item_spacing
-                                                                        .y = 2.0;
-                                                                    ui.horizontal(|ui| {
-                                                                        ui.add(
-                                                                            egui::Label::new(
-                                                                                egui::RichText::new(
-                                                                                    &pname,
-                                                                                )
-                                                                                .size(12.0)
-                                                                                .family(
-                                                                                    semibold_family(
-                                                                                    ),
-                                                                                )
-                                                                                .color(pal.text),
-                                                                            )
-                                                                            .truncate()
-                                                                            .selectable(false),
+                                                        let card_resp = egui::Frame::new()
+                                                            .fill(card_fill)
+                                                            .stroke(egui::Stroke::new(
+                                                                if is_sel { 1.3 } else { 1.0 },
+                                                                card_border,
+                                                            ))
+                                                            .corner_radius(egui::CornerRadius::same(7))
+                                                            .inner_margin(egui::Margin {
+                                                                left: 12,
+                                                                right: 8,
+                                                                top: 6,
+                                                                bottom: 6,
+                                                            })
+                                                            .show(ui, |ui| {
+                                                                ui.set_min_width(
+                                                                    (indent_w - 44.0).max(120.0),
+                                                                );
+                                                                ui.spacing_mut().item_spacing.y = 3.0;
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(&pname)
+                                                                            .size(12.5)
+                                                                            .family(semibold_family())
+                                                                            .color(pal.text),
+                                                                    )
+                                                                    .wrap()
+                                                                    .selectable(false),
+                                                                );
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ghost_badge(
+                                                                        ui, pal, eng_col, &eng_badge,
+                                                                    );
+                                                                    if p.single.use_rpc {
+                                                                        ghost_badge(
+                                                                            ui, pal, linked_col, "RPC",
                                                                         );
+                                                                    }
+                                                                    if is_linked {
                                                                         ghost_badge(
                                                                             ui,
                                                                             pal,
-                                                                            eng_col,
-                                                                            &eng_badge,
+                                                                            linked_col,
+                                                                            "In Set",
                                                                         );
-                                                                        if p.single.use_rpc {
-                                                                            ghost_badge(
-                                                                                ui,
-                                                                                pal,
-                                                                                linked_col,
-                                                                                "RPC",
-                                                                            );
-                                                                        }
-                                                                        if is_linked {
-                                                                            ghost_badge(
-                                                                                ui,
-                                                                                pal,
-                                                                                linked_col,
-                                                                                "In Set",
-                                                                            );
-                                                                        }
-                                                                    });
-                                                                    if !prole.is_empty()
-                                                                        || pair_name.is_some()
-                                                                    {
-                                                                        ui.horizontal(|ui| {
-                                                                            if let Some(ref pn) =
-                                                                                pair_name
-                                                                            {
-                                                                                ui.add(
-                                                                                    egui::Label::new(
-                                                                                        egui::RichText::new(
-                                                                                            format!("Paired: {pn}"),
-                                                                                        )
-                                                                                        .size(10.0)
-                                                                                        .color(pair_badge_col),
-                                                                                    )
-                                                                                    .selectable(false),
-                                                                                );
-                                                                            }
-                                                                            if !prole.is_empty() {
-                                                                                ui.add(
-                                                                                    egui::Label::new(
-                                                                                        egui::RichText::new(&prole)
-                                                                                            .size(10.5)
-                                                                                            .color(pal.muted),
-                                                                                    )
-                                                                                    .truncate()
-                                                                                    .selectable(false),
-                                                                                );
-                                                                            }
-                                                                        });
+                                                                    }
+                                                                    if let Some(ref pn) = pair_name {
+                                                                        ghost_badge(
+                                                                            ui,
+                                                                            pal,
+                                                                            pair_badge_col,
+                                                                            &format!("Paired: {pn}"),
+                                                                        );
                                                                     }
                                                                 });
-                                                            },
-                                                        );
+                                                                if !prole.is_empty() {
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new(&prole)
+                                                                                .size(10.5)
+                                                                                .color(pal.muted),
+                                                                        )
+                                                                        .wrap()
+                                                                        .selectable(false),
+                                                                    );
+                                                                }
+                                                            });
 
-                                                        if row_resp.double_clicked() {
-                                                            select_prof = Some((idx, pidx, true));
-                                                        } else if row_resp.clicked() {
-                                                            select_prof = Some((idx, pidx, false));
+                                                        if is_sel {
+                                                            let r = card_resp.response.rect;
+                                                            let bar = egui::Rect::from_min_max(
+                                                                egui::pos2(r.left() + 3.0, r.top() + 5.0),
+                                                                egui::pos2(
+                                                                    r.left() + 6.0,
+                                                                    r.bottom() - 5.0,
+                                                                ),
+                                                            );
+                                                            ui.painter().rect_filled(
+                                                                bar,
+                                                                egui::CornerRadius::same(2),
+                                                                bar_col,
+                                                            );
                                                         }
 
+                                                        let click_resp = ui.interact(
+                                                            card_resp.response.rect,
+                                                            ui.make_persistent_id((
+                                                                "cc_acc_sub",
+                                                                idx,
+                                                                pidx,
+                                                            )),
+                                                            egui::Sense::click(),
+                                                        );
+                                                        if click_resp.double_clicked() {
+                                                            select_prof = Some((idx, pidx, true));
+                                                        } else if click_resp.clicked() {
+                                                            select_prof = Some((idx, pidx, false));
+                                                        }
                                                         if is_sel || edit_mode {
                                                             ui.horizontal_wrapped(|ui| {
                                                                 ui.add_space(10.0);
@@ -1463,20 +1473,9 @@ pub(crate) fn render_model_groups_accordion(
                                     });
                                 };
 
-                                if open_t >= 0.99 {
-                                    let measured = ui.vertical(render_children).response.rect.height();
-                                    ui.ctx().data_mut(|d| d.insert_temp(h_id, measured.max(40.0)));
-                                } else {
-                                    let clip_h = (prev_h * open_t).max(2.0);
-                                    egui::ScrollArea::vertical()
-                                        .id_salt(("acc_anim_clip", idx))
-                                        .max_height(clip_h)
-                                        .scroll_bar_visibility(
-                                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                                        )
-                                        .show(ui, |ui| {
-                                            render_children(ui);
-                                        });
+                                let _ = (h_id, prev_h);
+                                if open_t > 0.15 {
+                                    render_children(ui);
                                 }
                             }
                             ui.add_space(4.0);

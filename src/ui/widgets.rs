@@ -245,7 +245,11 @@ pub(crate) fn accordion_group_header(
         pal.item_border
     };
 
-    let resp = fluent_select_row(ui, pal, is_open, accent, 34.0, |ui, _r| {
+    let resp = fluent_select_row(ui, pal, is_open, accent, 36.0, |ui, inner| {
+        let count_str = sub_count.to_string();
+        let badge_w = (count_str.len() as f32 * 7.5 + 16.0).max(26.0);
+        let text_max_w = (inner.width() - badge_w - 28.0).max(60.0);
+
         let chevron = if is_open { "v" } else { ">" };
         ui.add(
             egui::Label::new(
@@ -257,22 +261,28 @@ pub(crate) fn accordion_group_header(
             .selectable(false),
         );
         ui.add_space(4.0);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(title)
-                    .size(13.0)
-                    .family(semibold_family())
-                    .color(pal.text),
-            )
-            .truncate()
-            .selectable(false),
+        ui.allocate_ui_with_layout(
+            egui::vec2(text_max_w, inner.height()),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(title)
+                            .size(13.0)
+                            .family(semibold_family())
+                            .color(pal.text),
+                    )
+                    .truncate()
+                    .selectable(false),
+                );
+            },
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ghost_badge(
                 ui,
                 pal,
                 if is_open { pal.accent } else { pal.muted },
-                &sub_count.to_string(),
+                &count_str,
             );
         });
     });
@@ -338,6 +348,42 @@ pub(crate) fn segmented_toggle<T: Copy + PartialEq>(
 
 /// Blender-style text-driven 2-column property row:
 /// Option name aligned cleanly on the LEFT, control/widget aligned on the RIGHT.
+fn paint_property_label(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    label: &str,
+    flag_hint: Option<&str>,
+    tooltip: &str,
+) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        label,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(12.0),
+            color: pal.text,
+            ..Default::default()
+        },
+    );
+    if let Some(flag) = flag_hint
+        && !flag.is_empty()
+    {
+        job.append(
+            &format!("  {flag}"),
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::monospace(10.5),
+                color: pal.muted,
+                ..Default::default()
+            },
+        );
+    }
+    let resp = ui.add(egui::Label::new(job).truncate().selectable(false));
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip);
+    }
+}
+
 pub(crate) fn property_row(
     ui: &mut egui::Ui,
     pal: UiPalette,
@@ -347,34 +393,13 @@ pub(crate) fn property_row(
     add_control: impl FnOnce(&mut egui::Ui),
 ) {
     let total_w = ui.available_width().max(260.0);
-    let label_w = (total_w * 0.42).clamp(135.0, 240.0);
+    let label_w = (total_w * 0.44).clamp(150.0, 290.0);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(label_w, 24.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                let mut lresp = ui.add(
-                    egui::Label::new(egui::RichText::new(label).size(12.0).color(pal.text))
-                        .truncate()
-                        .selectable(false),
-                );
-                if let Some(flag) = flag_hint
-                    && !flag.is_empty()
-                {
-                    let fresp = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(flag)
-                                .size(10.5)
-                                .monospace()
-                                .color(pal.muted),
-                        )
-                        .selectable(false),
-                    );
-                    lresp = lresp.union(fresp);
-                }
-                if !tooltip.is_empty() {
-                    lresp.on_hover_text(tooltip);
-                }
+                paint_property_label(ui, pal, label, flag_hint, tooltip);
             },
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -542,35 +567,14 @@ pub(crate) fn property_row_wide(
     add_controls: impl FnOnce(&mut egui::Ui),
 ) {
     let total_w = ui.available_width().max(260.0);
-    let label_w = (total_w * 0.36).clamp(135.0, 230.0);
+    let label_w = (total_w * 0.38).clamp(150.0, 265.0);
     let ctrl_w = (total_w - label_w - 10.0).max(120.0);
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(label_w, 24.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                let mut lresp = ui.add(
-                    egui::Label::new(egui::RichText::new(label).size(12.0).color(pal.text))
-                        .truncate()
-                        .selectable(false),
-                );
-                if let Some(flag) = flag_hint
-                    && !flag.is_empty()
-                {
-                    let fresp = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(flag)
-                                .size(10.5)
-                                .monospace()
-                                .color(pal.muted),
-                        )
-                        .selectable(false),
-                    );
-                    lresp = lresp.union(fresp);
-                }
-                if !tooltip.is_empty() {
-                    lresp.on_hover_text(tooltip);
-                }
+                paint_property_label(ui, pal, label, flag_hint, tooltip);
             },
         );
         ui.allocate_ui_with_layout(

@@ -20,7 +20,7 @@ use drawer::{render_right_drawer, CodePreviewScope, RightDrawerTab};
 use eframe::egui;
 use fonts::semibold_family;
 use inspector::{render_advanced_inspector, render_schema_spec_inspector, render_spec_inspector};
-use nav::{render_nav_rail, AppView, NavRailInput};
+use nav::{render_hamburger_drawer, AppView, NavRailInput};
 use setup::{render_engines_setup, render_lan_nodes_setup, render_paths_setup};
 use widgets::{
     elevated_card, fluent_setting_row, ghost_badge, push_telemetry_sample, segmented_toggle,
@@ -387,7 +387,7 @@ impl ControlCenterApp {
          show_owu_console: Arc::new(AtomicBool::new(false)),
          error_logs: Arc::new(Mutex::new(Vec::new())),
          active_view: AppView::Launch,
-         nav_expanded: true,
+         nav_expanded: false,
          show_error_log: false,
          show_plain_hints: true,
          last_tele_seq: 0,
@@ -1099,74 +1099,65 @@ impl eframe::App for ControlCenterApp {
             self.status_msg = msg;
         }
 
-        // MAIN CENTRAL PANEL: HAMBURGER NAV RAIL + SEPARATED WORKSPACE SHELL
+        // COLLAPSIBLE LEFT HAMBURGER MENU (100% hidden when closed; real egui::Panel::left when open)
         let has_unsaved_global = self.cfg != self.saved_cfg;
-        egui::CentralPanel::default().show(ui, |ui| {
-            let root_h = ui.available_height().max(320.0);
-            let rail_gap = 10.0;
+        let nav_in = NavRailInput {
+            active_view: self.active_view,
+            expanded: self.nav_expanded,
+            edit_mode,
+            show_plain_hints: self.show_plain_hints,
+            right_drawer: self.right_drawer,
+            show_error_log: self.show_error_log,
+            err_count,
+            has_unsaved: has_unsaved_global,
+        };
+        let nav_act = render_hamburger_drawer(ui, pal, &nav_in);
+        if nav_act.close_menu {
+            self.nav_expanded = false;
+        }
+        if let Some(v) = nav_act.select_view {
+            self.active_view = v;
+        }
+        if nav_act.toggle_edit_mode {
+            self.edit_mode = !self.edit_mode;
+            self.status_msg = if self.edit_mode {
+                "Edit Mode UNLOCKED — edit Routing Sets, Families, Sub-Profiles, Engines & paths."
+                    .to_string()
+            } else {
+                "Edit Mode LOCKED — back to clean Daily Mode.".to_string()
+            };
+        }
+        if nav_act.toggle_hints {
+            self.show_plain_hints = !self.show_plain_hints;
+        }
+        if nav_act.toggle_code_drawer {
+            self.right_drawer = if self.right_drawer == Some(RightDrawerTab::CodeYaml) {
+                None
+            } else {
+                Some(RightDrawerTab::CodeYaml)
+            };
+        }
+        if nav_act.toggle_help_drawer && cfg!(feature = "plus") {
+            self.right_drawer = if self.right_drawer == Some(RightDrawerTab::Help) {
+                None
+            } else {
+                Some(RightDrawerTab::Help)
+            };
+        }
+        if nav_act.toggle_error_log {
+            self.show_error_log = !self.show_error_log;
+        }
 
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = rail_gap;
-
-                // LEFT COLLAPSIBLE HAMBURGER NAV RAIL
-                let nav_in = NavRailInput {
-                    active_view: self.active_view,
-                    expanded: self.nav_expanded,
-                    edit_mode,
-                    show_plain_hints: self.show_plain_hints,
-                    right_drawer: self.right_drawer,
-                    show_error_log: self.show_error_log,
-                    err_count,
-                    has_unsaved: has_unsaved_global,
-                };
-                let nav_act = render_nav_rail(ui, pal, root_h, &nav_in);
-                if nav_act.toggle_expanded {
-                    self.nav_expanded = !self.nav_expanded;
-                }
-                if let Some(v) = nav_act.select_view {
-                    self.active_view = v;
-                }
-                if nav_act.toggle_edit_mode {
-                    self.edit_mode = !self.edit_mode;
-                    self.status_msg = if self.edit_mode {
-                        "Edit Mode UNLOCKED — edit Routing Sets, Families, Sub-Profiles, Engines & paths."
-                            .to_string()
-                    } else {
-                        "Edit Mode LOCKED — back to clean Daily Mode.".to_string()
-                    };
-                }
-                if nav_act.toggle_hints {
-                    self.show_plain_hints = !self.show_plain_hints;
-                }
-                if nav_act.toggle_code_drawer {
-                    self.right_drawer = if self.right_drawer == Some(RightDrawerTab::CodeYaml) {
-                        None
-                    } else {
-                        Some(RightDrawerTab::CodeYaml)
-                    };
-                }
-                if nav_act.toggle_help_drawer && cfg!(feature = "plus") {
-                    self.right_drawer = if self.right_drawer == Some(RightDrawerTab::Help) {
-                        None
-                    } else {
-                        Some(RightDrawerTab::Help)
-                    };
-                }
-                if nav_act.toggle_error_log {
-                    self.show_error_log = !self.show_error_log;
-                }
-
-                // RIGHT MAIN AREA: SPLIT HEADER + STATUS BAR + ACTIVE VIEW + OPTIONAL ERROR LOG
-                let main_w = (ui.available_width() - 2.0).max(460.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(main_w, root_h),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_min_width(main_w);
-                        ui.set_max_width(main_w);
-
-                        // SPLIT 2-STRIP HEADER (CONTROLS STRIP + TELEMETRY/NODE/TOOLS STRIP)
-                        procs = self.render_top_header(ui, pal, procs, edit_mode);
+        // MAIN CENTRAL PANEL (100% width when Hamburger Menu is closed)
+        egui::CentralPanel::default().show(ui, |ui| {                        // SPLIT 2-STRIP HEADER (CONTROLS STRIP + TELEMETRY/NODE/TOOLS STRIP)
+                        procs = self.render_top_header(
+                            ui,
+                            pal,
+                            procs,
+                            err_count,
+                            has_unsaved_global,
+                            edit_mode,
+                        );
 
                         // DEDICATED THIN STATUS BAR
                         ui.add_space(6.0);
@@ -3008,9 +2999,6 @@ impl eframe::App for ControlCenterApp {
                                 },
                             );
                         }
-                    },
-                );
-            });
         });
     }
 }
