@@ -278,12 +278,32 @@ pub(crate) fn accordion_group_header(
             },
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ghost_badge(
-                ui,
-                pal,
-                if is_open { pal.accent } else { pal.muted },
-                &count_str,
-            );
+            let count_txt_col = if pal.is_light && contrast_on(pal.accent) != egui::Color32::WHITE {
+                blend_color(egui::Color32::from_rgb(36, 32, 27), pal.accent, 0.65)
+            } else {
+                pal.accent
+            };
+            let count_fill = if pal.is_oled {
+                egui::Color32::BLACK
+            } else {
+                blend_color(pal.card_bg, pal.accent, 0.14)
+            };
+            egui::Frame::NONE
+                .fill(count_fill)
+                .stroke(egui::Stroke::new(1.0, pal.accent))
+                .corner_radius(egui::CornerRadius::same(5))
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&count_str)
+                                .size(10.5)
+                                .family(semibold_family())
+                                .color(count_txt_col),
+                        )
+                        .selectable(false),
+                    );
+                });
         });
     });
 

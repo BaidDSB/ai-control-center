@@ -54,7 +54,6 @@ impl ControlCenterApp {
         pal: UiPalette,
         mut procs: ProcStatus,
         err_count: usize,
-        has_unsaved: bool,
         edit_mode: bool,
     ) -> ProcStatus {
         let hdr_w = (ui.available_width() - 2.0).max(320.0);
@@ -92,66 +91,53 @@ impl ControlCenterApp {
                     ui.set_min_width(h_in);
                     ui.set_max_width(h_in);
 
-                    ui.horizontal_wrapped(|ui| {
-                        if hamburger_toggle_button(
-                            ui,
-                            pal,
-                            self.nav_expanded,
-                            err_count > 0,
-                            has_unsaved,
-                        )
-                        .clicked()
-                        {
-                            self.nav_expanded = !self.nav_expanded;
-                        }
+                    let stop_slot_w = 88.0;
+                    let left_controls_w = (h_in - stop_slot_w - 10.0).max(180.0);
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(left_controls_w, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_width(left_controls_w);
+                                ui.set_max_width(left_controls_w);
+                                ui.horizontal_wrapped(|ui| {
+                                    if hamburger_toggle_button(
+                                        ui,
+                                        pal,
+                                        self.nav_expanded,
+                                        err_count > 0,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.nav_expanded = !self.nav_expanded;
+                                    }
 
-                        let title_str = format!(
-                            "{} {}",
-                            effective_app_title(&self.cfg, &self.patch),
-                            self.patch.effective_version()
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(title_str)
-                                    .size(14.5)
-                                    .family(semibold_family())
-                                    .color(if edit_mode { pal.edit_hl } else { pal.text }),
-                            )
-                            .selectable(false),
-                        );
+                                    let title_str = format!(
+                                        "{} {}",
+                                        effective_app_title(&self.cfg, &self.patch),
+                                        self.patch.effective_version()
+                                    );
+                                    let title_resp = ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(title_str)
+                                                .size(14.5)
+                                                .family(semibold_family())
+                                                .color(if edit_mode {
+                                                    pal.edit_hl
+                                                } else {
+                                                    pal.text
+                                                }),
+                                        )
+                                        .sense(egui::Sense::click())
+                                        .selectable(false),
+                                    );
+                                    if title_resp.clicked() && self.active_view.is_setup_page() {
+                                        self.active_view = AppView::Dashboard;
+                                    }
 
-                        if ui
-                            .add(strip_button(
-                                pal,
-                                "Launch".to_string(),
-                                self.active_view == AppView::Launch,
-                                pal.accent,
-                            ))
-                            .on_hover_text("Launch & Routing cockpit")
-                            .clicked()
-                        {
-                            self.active_view = AppView::Launch;
-                        }
-                        if ui
-                            .add(strip_button(
-                                pal,
-                                if has_unsaved {
-                                    "Inspector *".to_string()
-                                } else {
-                                    "Inspector".to_string()
-                                },
-                                self.active_view == AppView::Inspector,
-                                pal.accent,
-                            ))
-                            .on_hover_text("Separated Profile Settings Inspector")
-                            .clicked()
-                        {
-                            self.active_view = AppView::Inspector;
-                        }
-
-                        if edit_mode {
-                            ghost_badge(ui, pal, pal.edit_hl, "EDIT MODE");
-                        }
+                                    if edit_mode {
+                                        ghost_badge(ui, pal, pal.edit_hl, "EDIT MODE");
+                                    }
 
                         #[cfg(feature = "plus")]
                         if self.cfg.secondary_node.role == crate::config::NodeRole::Secondary {
@@ -421,19 +407,33 @@ impl ControlCenterApp {
                             }
                         }
 
-                        if ui
-                            .add(strip_button(pal, "Stop All".to_string(), true, crimson))
-                            .on_hover_text(
-                                "Stop inference engine, frontend, companion services, and close both console windows.",
-                            )
-                            .clicked()
-                        {
-                            self.stop_all_services(
-                                ui.ctx(),
-                                &mut procs,
-                                "All services stopped. Consoles closed & VRAM cleared.",
-                            );
-                        }
+                                });
+                            },
+                        );
+
+                        // Dedicated right-pinned slot so Stop All NEVER wraps near the top-left [ ≡ ] button
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(stop_slot_w, 26.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                if ui
+                                    .add_sized(
+                                        [82.0, 26.0],
+                                        strip_button(pal, "Stop All".to_string(), true, crimson),
+                                    )
+                                    .on_hover_text(
+                                        "Stop inference engine, frontend, companion services, and close both console windows.",
+                                    )
+                                    .clicked()
+                                {
+                                    self.stop_all_services(
+                                        ui.ctx(),
+                                        &mut procs,
+                                        "All services stopped. Consoles closed & VRAM cleared.",
+                                    );
+                                }
+                            },
+                        );
                     });
                 });
             },

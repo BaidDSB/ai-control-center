@@ -889,6 +889,12 @@ pub struct StackConfig {
     #[serde(default = "default_accent")]
     pub accent_rgb: [u8; 3],
     #[serde(default)]
+    pub accent_oled_rgb: Option<[u8; 3]>,
+    #[serde(default)]
+    pub accent_grey_rgb: Option<[u8; 3]>,
+    #[serde(default)]
+    pub accent_light_rgb: Option<[u8; 3]>,
+    #[serde(default)]
     pub show_vram_sparkline: bool,
     pub llama_dir: String,
     pub llama_swap_exe: String,
@@ -1430,6 +1436,9 @@ impl Default for StackConfig {
             app_title: "AI Control Center".to_string(),
             theme_mode: ThemeMode::OledBlack,
             accent_rgb: default_accent(),
+            accent_oled_rgb: None,
+            accent_grey_rgb: None,
+            accent_light_rgb: None,
             show_vram_sparkline: false,
             llama_dir: String::new(),
             llama_swap_exe: swap_exe,
@@ -1884,5 +1893,40 @@ impl StackConfig {
             }
         }
         infer_schema_id(lbl, prof.effective_engine_kind(), &prof.engine_exe_override)
+    }
+}
+impl StackConfig {
+    pub fn accent_for_theme(&self, mode: ThemeMode) -> [u8; 3] {
+        let saved = match mode {
+            ThemeMode::OledBlack => self.accent_oled_rgb,
+            ThemeMode::Grey => self.accent_grey_rgb,
+            ThemeMode::Light => self.accent_light_rgb,
+        };
+        saved.unwrap_or(self.accent_rgb)
+    }
+
+    pub fn set_accent_for_theme(&mut self, mode: ThemeMode, rgb: [u8; 3]) {
+        match mode {
+            ThemeMode::OledBlack => self.accent_oled_rgb = Some(rgb),
+            ThemeMode::Grey => self.accent_grey_rgb = Some(rgb),
+            ThemeMode::Light => self.accent_light_rgb = Some(rgb),
+        }
+    }
+}
+
+#[cfg(test)]
+mod per_theme_accent_tests {
+    use super::*;
+
+    #[test]
+    fn each_theme_persists_its_own_accent_color() {
+        let mut cfg = StackConfig::default();
+        cfg.set_accent_for_theme(ThemeMode::OledBlack, [139, 92, 246]);
+        cfg.set_accent_for_theme(ThemeMode::Light, [16, 185, 129]);
+        cfg.set_accent_for_theme(ThemeMode::Grey, [245, 158, 11]);
+
+        assert_eq!(cfg.accent_for_theme(ThemeMode::OledBlack), [139, 92, 246]);
+        assert_eq!(cfg.accent_for_theme(ThemeMode::Light), [16, 185, 129]);
+        assert_eq!(cfg.accent_for_theme(ThemeMode::Grey), [245, 158, 11]);
     }
 }

@@ -51,7 +51,6 @@ pub(crate) struct SidebarOutcome {
     pub save_note: Option<String>,
     pub sync_exes: bool,
     pub reload_help: bool,
-    pub open_inspector: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -857,35 +856,20 @@ pub(crate) fn render_model_groups_accordion(
             ui.set_max_width(width);
 
             elevated_card(ui, pal, None, |ui| {
-                let inner_w = (width - 26.0).max(200.0);
+                let inner_w = (width - 26.0).max(160.0);
                 ui.set_min_width(inner_w);
                 ui.set_max_width(inner_w);
 
                 let hdr_col = if edit_mode { pal.edit_hl } else { pal.text };
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new("MODEL GROUPS")
-                                .size(12.5)
-                                .family(semibold_family())
-                                .color(hdr_col),
-                        )
-                        .selectable(false),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let open_hint = if drafts.expanded_group_idx.is_some() {
-                            "Click group to collapse"
-                        } else {
-                            "Click any group to expand"
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(open_hint).size(10.5).color(pal.muted),
-                            )
-                            .selectable(false),
-                        );
-                    });
-                });
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("MODEL GROUPS")
+                            .size(12.5)
+                            .family(semibold_family())
+                            .color(hdr_col),
+                    )
+                    .selectable(false),
+                );
 
                 ui.add_space(6.0);
 
@@ -948,7 +932,7 @@ pub(crate) fn render_model_groups_accordion(
                 let scroll_trim = if edit_mode { 116.0 } else { 84.0 };
                 let mut swap_groups: Option<(usize, usize)> = None;
                 let mut del_group_idx: Option<usize> = None;
-                let mut select_prof: Option<(usize, usize, bool)> = None;
+                let mut select_prof: Option<(usize, usize)> = None;
                 let mut toggle_link_pid: Option<String> = None;
                 let mut swap_profs: Option<(usize, usize, usize)> = None;
                 let mut dup_prof: Option<(usize, usize)> = None;
@@ -1020,9 +1004,9 @@ pub(crate) fn render_model_groups_accordion(
 
                                 let mut render_children = |ui: &mut egui::Ui| {
                                     ui.add_space(3.0);
-                                    let indent_w = (ui.available_width() - 12.0).max(160.0);
+                                    let indent_w = (ui.available_width() - 8.0).max(130.0);
                                     ui.horizontal(|ui| {
-                                        ui.add_space(10.0);
+                                        ui.add_space(6.0);
                                         ui.allocate_ui_with_layout(
                                             egui::vec2(indent_w, 0.0),
                                             egui::Layout::top_down(egui::Align::Min),
@@ -1030,7 +1014,7 @@ pub(crate) fn render_model_groups_accordion(
                                                 ui.set_min_width(indent_w);
                                                 ui.set_max_width(indent_w);
                                                 recessed_subcard(ui, pal, |ui| {
-                                                    ui.set_min_width((indent_w - 22.0).max(140.0));
+                                                    ui.set_min_width((indent_w - 20.0).max(110.0));
 
                                                     if !sub.trim().is_empty() {
                                                         ui.horizontal(|ui| {
@@ -1308,25 +1292,14 @@ pub(crate) fn render_model_groups_accordion(
                                                             )),
                                                             egui::Sense::click(),
                                                         );
-                                                        if click_resp.double_clicked() {
-                                                            select_prof = Some((idx, pidx, true));
-                                                        } else if click_resp.clicked() {
-                                                            select_prof = Some((idx, pidx, false));
+                                                        if click_resp.clicked() {
+                                                            select_prof = Some((idx, pidx));
                                                         }
-                                                        if is_sel || edit_mode {
+
+                                                        if edit_mode {
                                                             ui.horizontal_wrapped(|ui| {
-                                                                ui.add_space(10.0);
-                                                                if ui
-                                                                    .small_button("Settings ->")
-                                                                    .on_hover_text(
-                                                                        "Open this sub-profile in the separated Profile Inspector",
-                                                                    )
-                                                                    .clicked()
+                                                                ui.add_space(6.0);
                                                                 {
-                                                                    select_prof =
-                                                                        Some((idx, pidx, true));
-                                                                }
-                                                                if edit_mode {
                                                                     let link_lbl = if is_linked {
                                                                         "Unlink"
                                                                     } else {
@@ -1491,12 +1464,9 @@ pub(crate) fn render_model_groups_accordion(
                     });
 
                 // Apply deferred mutations cleanly outside borrow loops
-                if let Some((gi, pi, open_insp)) = select_prof {
+                if let Some((gi, pi)) = select_prof {
                     cfg.selected_group_idx = gi;
                     cfg.selected_profile_idx = pi;
-                    if open_insp {
-                        outcome.open_inspector = true;
-                    }
                 }
                 if let Some(gi) = add_prof_for_group {
                     let g_title = cfg

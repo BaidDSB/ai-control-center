@@ -178,6 +178,7 @@ impl ControlCenterApp {
                     cfg.secondary_node.host = host;
                     cfg.secondary_node.rpc_port = port;
                 }
+        cfg.accent_rgb = cfg.accent_for_theme(cfg.theme_mode);
         let saved_cfg = cfg.clone();
         let scanned_models = scan_gguf_models(&cfg.models_dir);
         let scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
@@ -386,7 +387,7 @@ impl ControlCenterApp {
          show_llama_console: Arc::new(AtomicBool::new(false)),
          show_owu_console: Arc::new(AtomicBool::new(false)),
          error_logs: Arc::new(Mutex::new(Vec::new())),
-         active_view: AppView::Launch,
+         active_view: AppView::Dashboard,
          nav_expanded: false,
          show_error_log: false,
          show_plain_hints: true,
@@ -1100,7 +1101,6 @@ impl eframe::App for ControlCenterApp {
         }
 
         // COLLAPSIBLE LEFT HAMBURGER MENU (100% hidden when closed; real egui::Panel::left when open)
-        let has_unsaved_global = self.cfg != self.saved_cfg;
         let nav_in = NavRailInput {
             active_view: self.active_view,
             expanded: self.nav_expanded,
@@ -1109,7 +1109,6 @@ impl eframe::App for ControlCenterApp {
             right_drawer: self.right_drawer,
             show_error_log: self.show_error_log,
             err_count,
-            has_unsaved: has_unsaved_global,
         };
         let nav_act = render_hamburger_drawer(ui, pal, &nav_in);
         if nav_act.close_menu {
@@ -1155,7 +1154,6 @@ impl eframe::App for ControlCenterApp {
                             pal,
                             procs,
                             err_count,
-                            has_unsaved_global,
                             edit_mode,
                         );
 
@@ -1240,28 +1238,308 @@ impl eframe::App for ControlCenterApp {
                         // ACTIVE VIEW ROUTING
                         match self.active_view {
                             // =========================================================
-                            // VIEW 1: LAUNCH & ROUTING COCKPIT
-                            // LEFT: SMOOTH SINGLE-OPEN MODEL GROUPS ACCORDION
-                            // RIGHT: UNIFIED ROUTING SETS + LAUNCH / LOAD / UNLOAD DECK
+                            // MAIN DASHBOARD:
+                            //   TOP: FULL-WIDTH LAUNCH DECK + ROUTING SETS STRIP
+                            //   BOTTOM: 25% MODEL GROUPS ACCORDION | 75% PROFILE INSPECTOR
                             // =========================================================
-                            AppView::Launch => {
-                                let total_w = (ui.available_width() - 2.0).max(560.0);
-                                let col_gap = 10.0;
-                                let left_acc_w = ((total_w - col_gap) * 0.44).floor().max(260.0);
-                                let right_deck_w = (total_w - col_gap - left_acc_w).max(280.0);
+                            AppView::Dashboard => {
+                                let full_w = (ui.available_width() - 2.0).max(520.0);
                                 let tele_now = self.current_telemetry();
 
-                                let mut acc_out = sidebar::SidebarOutcome::default();
+                                // FULL-WIDTH LAUNCH & ROUTING ACTION STRIP
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(full_w, 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.set_min_width(full_w);
+                                        ui.set_max_width(full_w);
+                                        elevated_card(ui, pal, None, |ui| {
+                                            let d_in = (full_w - 26.0).max(240.0);
+                                            ui.set_min_width(d_in);
+                                            ui.set_max_width(d_in);
+
+                                            ui.horizontal_wrapped(|ui| {
+                                                let active_set_name = self
+                                                    .cfg
+                                                    .routing_sets
+                                                    .get(self.cfg.selected_set_idx)
+                                                    .map(|s| s.name.clone())
+                                                    .unwrap_or_else(|| "Set".to_string());
+
+                                                let load_set_btn = if pal.is_oled {
+                                                    egui::Button::new(
+                                                        egui::RichText::new(format!(
+                                                            "> LAUNCH SET: {active_set_name}"
+                                                        ))
+                                                        .family(semibold_family())
+                                                        .color(pal.accent),
+                                                    )
+                                                    .fill(egui::Color32::BLACK)
+                                                    .stroke(egui::Stroke::new(1.4, pal.accent))
+                                                } else {
+                                                    egui::Button::new(
+                                                        egui::RichText::new(format!(
+                                                            "> LAUNCH SET: {active_set_name}"
+                                                        ))
+                                                        .family(semibold_family())
+                                                        .color(pal.accent_text),
+                                                    )
+                                                    .fill(pal.accent)
+                                                };
+                                                if ui
+                                                    .add_sized([215.0, 30.0], load_set_btn)
+                                                    .clicked()
+                                                {
+                                                    self.sync_backend_exes();
+                                                    if let Some(set) = self
+                                                        .cfg
+                                                        .routing_sets
+                                                        .get(self.cfg.selected_set_idx)
+                                                        .cloned()
+                                                    {
+                                                        let init_pid = self
+                                                            .active_session_initial_pid(&set.id)
+                                                            .map(str::to_string);
+                                                        match launch_routing_set_detailed(
+                                                            &self.cfg,
+                                                            &set,
+                                                            init_pid.as_deref(),
+                                                            None,
+                                                            Arc::clone(&self.llama_console),
+                                                            Arc::clone(&self.error_logs),
+                                                            console_notifier(
+                                                                ui.ctx().clone(),
+                                                                llama_vp_id(),
+                                                            ),
+                                                        ) {
+                                                            Ok(out) => {
+                                                                self.loaded_label = Some(format!(
+                                                                    "Routing Set: {} [{}]",
+                                                                    set.name, set.mode
+                                                                ));
+                                                                self.record_set_rpc_session(
+                                                                    &set,
+                                                                    out.rpc_endpoint.as_deref(),
+                                                                );
+                                                                procs.llama = true;
+                                                                self.set_procs(procs);
+                                                                self.status_msg = if out
+                                                                    .used_paired_fallback
+                                                                {
+                                                                    format!(
+                                                                        "Launched '{}' ({} models) — RPC offline, paired local twins active.",
+                                                                        set.name,
+                                                                        set.profile_ids.len()
+                                                                    )
+                                                                } else {
+                                                                    format!(
+                                                                        "Launched Routing Set '{}' ({} linked models).",
+                                                                        set.name,
+                                                                        set.profile_ids.len()
+                                                                    )
+                                                                };
+                                                            }
+                                                            Err(e) => self.push_error(e),
+                                                        }
+                                                    }
+                                                }
+
+                                                let direct_btn = egui::Button::new(
+                                                    egui::RichText::new("> Load Selected")
+                                                        .family(semibold_family())
+                                                        .color(pal.btn_idle_text),
+                                                )
+                                                .fill(pal.btn_idle);
+                                                if ui
+                                                    .add_sized([122.0, 30.0], direct_btn)
+                                                    .on_hover_text(
+                                                        "Launch the currently selected sub-profile directly without llama-swap.",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.sync_backend_exes();
+                                                    let target = self
+                                                        .cfg
+                                                        .groups
+                                                        .get(self.cfg.selected_group_idx)
+                                                        .and_then(|g| {
+                                                            g.profiles
+                                                                .get(self.cfg.selected_profile_idx)
+                                                                .map(|p| {
+                                                                    (
+                                                                        g.model_title.clone(),
+                                                                        p.clone(),
+                                                                    )
+                                                                })
+                                                        });
+                                                    if let Some((gtitle, prof)) = target {
+                                                        match launch_single_profile_detailed(
+                                                            &self.cfg,
+                                                            &prof,
+                                                            None,
+                                                            Arc::clone(&self.llama_console),
+                                                            Arc::clone(&self.error_logs),
+                                                            console_notifier(
+                                                                ui.ctx().clone(),
+                                                                llama_vp_id(),
+                                                            ),
+                                                        ) {
+                                                            Ok(out) => {
+                                                                self.loaded_label = Some(format!(
+                                                                    "{gtitle} -> {} [{}]",
+                                                                    out.launched_profile_name,
+                                                                    prof.engine_badge_name()
+                                                                ));
+                                                                self.record_single_rpc_session(
+                                                                    &prof,
+                                                                    out.rpc_endpoint.as_deref(),
+                                                                );
+                                                                procs.llama = true;
+                                                                self.set_procs(procs);
+                                                                self.status_msg = if out
+                                                                    .used_paired_fallback
+                                                                {
+                                                                    format!(
+                                                                        "RPC offline — switched '{}' to paired local twin '{}'.",
+                                                                        prof.name,
+                                                                        out.launched_profile_name
+                                                                    )
+                                                                } else {
+                                                                    format!(
+                                                                        "Loaded '{gtitle}' ({}) via {}.",
+                                                                        prof.name,
+                                                                        prof.effective_engine_exe()
+                                                                    )
+                                                                };
+                                                            }
+                                                            Err(e) => self.push_error(e),
+                                                        }
+                                                    }
+                                                }
+
+                                                let can_soft = procs.llama
+                                                    && tele_now.swap_reachable
+                                                    && !tele_now.running_models.is_empty();
+                                                if ui
+                                                    .add_enabled(
+                                                        can_soft,
+                                                        egui::Button::new("Soft Unload")
+                                                            .min_size(egui::vec2(88.0, 30.0)),
+                                                    )
+                                                    .on_hover_text(
+                                                        "Unload active llama-swap model from VRAM without stopping the router.",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.trigger_soft_unload("");
+                                                }
+
+                                                let unload_col =
+                                                    egui::Color32::from_rgb(220, 38, 38);
+                                                let unload_btn = if pal.is_oled {
+                                                    egui::Button::new(
+                                                        egui::RichText::new("X UNLOAD")
+                                                            .family(semibold_family())
+                                                            .color(unload_col),
+                                                    )
+                                                    .fill(egui::Color32::BLACK)
+                                                    .stroke(egui::Stroke::new(1.3, unload_col))
+                                                } else {
+                                                    egui::Button::new(
+                                                        egui::RichText::new("X UNLOAD")
+                                                            .family(semibold_family())
+                                                            .color(egui::Color32::WHITE),
+                                                    )
+                                                    .fill(egui::Color32::from_rgb(153, 27, 27))
+                                                };
+                                                if ui
+                                                    .add_sized([92.0, 30.0], unload_btn)
+                                                    .clicked()
+                                                {
+                                                    stop_tracked_backend();
+                                                    self.loaded_label = None;
+                                                    self.clear_active_rpc_session();
+                                                    procs.llama = false;
+                                                    self.set_procs(procs);
+                                                    self.status_msg =
+                                                        "Engine unloaded. VRAM freed!".to_string();
+                                                }
+
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        let (vram_txt, vram_col) = if procs.llama {
+                                                            let name = self
+                                                                .loaded_label
+                                                                .as_deref()
+                                                                .unwrap_or("Active Engine");
+                                                            (format!("LOADED: {name}"), loaded_col)
+                                                        } else {
+                                                            (
+                                                                "UNLOADED — 0 MB VRAM Used"
+                                                                    .to_string(),
+                                                                unloaded_col,
+                                                            )
+                                                        };
+                                                        ghost_badge(ui, pal, vram_col, &vram_txt);
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    },
+                                );
+
+                                ui.add_space(6.0);
+
+                                // FULL-WIDTH ROUTING SETS STRIP
+                                let rs_cap = if edit_mode { 235.0 } else { 155.0 };
                                 let mut set_out = sidebar::SidebarOutcome::default();
+                                egui::ScrollArea::vertical()
+                                    .id_salt("cc_fullwidth_routing_scroll")
+                                    .max_height(rs_cap)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        set_out = render_routing_sets_card(
+                                            ui,
+                                            full_w,
+                                            edit_mode,
+                                            pal,
+                                            &mut self.cfg,
+                                            &mut self.saved_cfg,
+                                            &mut self.sidebar_drafts,
+                                            &mut self.session_initial_pid,
+                                            live_rpc_online,
+                                            &mut self.status_msg,
+                                        );
+                                    });
+
+                                ui.add_space(8.0);
+
+                                // BOTTOM 25% / 75% SPLIT: MODEL GROUPS ACCORDION | PROFILE INSPECTOR
+                                let split_h = (ui.available_height() - log_reserve).max(220.0);
+                                let col_gap = 10.0;
+                                let left_acc_w = ((full_w - col_gap) * 0.25).floor().max(210.0);
+                                let right_insp_w = (full_w - col_gap - left_acc_w).max(340.0);
+
+                                let saved_engines_snap = self.cfg.saved_engines.clone();
+                                let engine_families_snap = self.cfg.engine_families.clone();
+                                let global_llama_dir = self.cfg.llama_dir.clone();
+                                let saved_engines_for_colors = self.cfg.saved_engines.clone();
+
+                                let mut acc_out = sidebar::SidebarOutcome::default();
+                                let mut trigger_save_msg: Option<String> = None;
+                                let mut revert_requested = false;
 
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = col_gap;
 
-                                    // LEFT COLUMN: SINGLE-COLUMN SMOOTH ACCORDION OF MODEL GROUPS
+                                    // LEFT 25%: MODEL GROUPS ACCORDION
                                     acc_out = render_model_groups_accordion(
                                         ui,
                                         left_acc_w,
-                                        avail_height,
+                                        split_h,
                                         edit_mode,
                                         pal,
                                         &mut self.cfg,
@@ -1271,1090 +1549,985 @@ impl eframe::App for ControlCenterApp {
                                         &mut self.status_msg,
                                     );
 
-                                    // RIGHT COLUMN: UNIFIED LOAD/UNLOAD DECK + ROUTING SETS
+                                    // RIGHT 75%: FULL PROFILE INSPECTOR
                                     ui.allocate_ui_with_layout(
-                                        egui::vec2(right_deck_w, avail_height),
+                                        egui::vec2(right_insp_w, split_h),
                                         egui::Layout::top_down(egui::Align::Min),
                                         |ui| {
-                                            ui.set_min_width(right_deck_w);
-                                            ui.set_max_width(right_deck_w);
-
+                                            ui.set_min_width(right_insp_w);
+                                            ui.set_max_width(right_insp_w);
                                             elevated_card(ui, pal, None, |ui| {
-                                                let d_in = (right_deck_w - 26.0).max(220.0);
-                                                ui.set_min_width(d_in);
-                                                ui.set_max_width(d_in);
+                                                let r_in = (right_insp_w - 26.0).max(240.0);
+                                                ui.set_min_width(r_in);
+                                                ui.set_max_width(r_in);
+                                                let g_idx = self.cfg.selected_group_idx;
+                                                let p_idx = self.cfg.selected_profile_idx;
+                                                let models_dir = self.cfg.models_dir.clone();
+                                                let mmproj_dir =
+                                                    self.cfg.effective_mmproj_dir().to_string();
+                                                let mtp_dir =
+                                                    self.cfg.effective_mtp_dir().to_string();
+                                                let has_unsaved = self.cfg != self.saved_cfg;
 
+                                                // STICKY INSPECTOR ACTION BAR
                                                 ui.horizontal_wrapped(|ui| {
-                                                    let (vram_txt, vram_col) = if procs.llama {
-                                                        let name = self
-                                                            .loaded_label
-                                                            .as_deref()
-                                                            .unwrap_or("Active Engine");
-                                                        (format!("LOADED: {name}"), loaded_col)
-                                                    } else {
-                                                        (
-                                                            "UNLOADED — 0 MB VRAM Used".to_string(),
-                                                            unloaded_col,
+                                                    let cur_title = self
+                                                        .cfg
+                                                        .groups
+                                                        .get(g_idx)
+                                                        .map(|g| {
+                                                            let pname = g
+                                                                .profiles
+                                                                .get(p_idx)
+                                                                .map(|p| p.name.as_str())
+                                                                .unwrap_or("");
+                                                            format!("{} — {}", g.model_title, pname)
+                                                        })
+                                                        .unwrap_or_else(|| {
+                                                            "Profile Inspector".to_string()
+                                                        });
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(cur_title)
+                                                                .size(14.0)
+                                                                .family(semibold_family())
+                                                                .color(pal.text),
                                                         )
-                                                    };
-                                                    ghost_badge(ui, pal, vram_col, &vram_txt);
+                                                        .selectable(false),
+                                                    );
+
+                                                    if has_unsaved {
+                                                        ghost_badge(
+                                                            ui,
+                                                            pal,
+                                                            unloaded_col,
+                                                            "Unsaved",
+                                                        );
+                                                    }
 
                                                     ui.with_layout(
                                                         egui::Layout::right_to_left(
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
-                                                            let open_insp = if pal.is_oled {
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new("Import")
+                                                                        .min_size(egui::vec2(
+                                                                            58.0, 26.0,
+                                                                        )),
+                                                                )
+                                                                .on_hover_text(
+                                                                    "Import a portable profile (.toml) into the current Model Group",
+                                                                )
+                                                                .clicked()
+                                                                && let Some(path) =
+                                                                    file_dialog_in("")
+                                                                        .add_filter(
+                                                                            "Profile TOML",
+                                                                            &["toml", "TOML"],
+                                                                        )
+                                                                        .pick_file()
+                                                            {
+                                                                let g_title = self
+                                                                    .cfg
+                                                                    .groups
+                                                                    .get(g_idx)
+                                                                    .map(|g| g.model_title.clone())
+                                                                    .unwrap_or_default();
+                                                                match fs::read_to_string(&path) {
+                                                                    Ok(raw) => match crate::config::ModelProfile::from_portable_toml(
+                                                                        &raw,
+                                                                        &self.scanned_models,
+                                                                    ) {
+                                                                        Ok(mut imported) => {
+                                                                            let seed = if imported
+                                                                                .name
+                                                                                .trim()
+                                                                                .is_empty()
+                                                                            {
+                                                                                "imported-profile"
+                                                                                    .to_string()
+                                                                            } else {
+                                                                                format!(
+                                                                                    "{g_title}-{}",
+                                                                                    imported.name
+                                                                                )
+                                                                            };
+                                                                            imported.id = self
+                                                                                .cfg
+                                                                                .make_unique_profile_id(
+                                                                                    &seed,
+                                                                                );
+                                                                            let imported_name =
+                                                                                imported
+                                                                                    .name
+                                                                                    .clone();
+                                                                            if let Some(grp) = self
+                                                                                .cfg
+                                                                                .groups
+                                                                                .get_mut(g_idx)
+                                                                            {
+                                                                                grp.profiles
+                                                                                    .push(imported);
+                                                                                self.cfg
+                                                                                    .selected_profile_idx =
+                                                                                    grp.profiles
+                                                                                        .len()
+                                                                                        - 1;
+                                                                                trigger_save_msg = Some(format!(
+                                                                                    "Imported portable profile '{imported_name}'."
+                                                                                ));
+                                                                            }
+                                                                        }
+                                                                        Err(e) => self.push_error(
+                                                                            format!(
+                                                                                "Import parse failed: {e}"
+                                                                            ),
+                                                                        ),
+                                                                    },
+                                                                    Err(e) => self.push_error(
+                                                                        format!(
+                                                                            "Import read failed: {e}"
+                                                                        ),
+                                                                    ),
+                                                                }
+                                                            }
+
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new("Export")
+                                                                        .min_size(egui::vec2(
+                                                                            58.0, 26.0,
+                                                                        )),
+                                                                )
+                                                                .on_hover_text(
+                                                                    "Export this sub-profile as a path-stripped portable .toml file",
+                                                                )
+                                                                .clicked()
+                                                                && let Some(prof) = self
+                                                                    .cfg
+                                                                    .groups
+                                                                    .get(g_idx)
+                                                                    .and_then(|g| {
+                                                                        g.profiles.get(p_idx)
+                                                                    })
+                                                            {
+                                                                let default_name = format!(
+                                                                    "{}.toml",
+                                                                    crate::config::slugify(
+                                                                        &prof.name
+                                                                    )
+                                                                );
+                                                                if let Some(save_path) =
+                                                                    file_dialog_in("")
+                                                                        .set_file_name(
+                                                                            &default_name,
+                                                                        )
+                                                                        .add_filter(
+                                                                            "Profile TOML",
+                                                                            &["toml"],
+                                                                        )
+                                                                        .save_file()
+                                                                {
+                                                                    match prof.to_portable_toml() {
+                                                                        Ok(toml_body) => {
+                                                                            match fs::write(
+                                                                                &save_path,
+                                                                                toml_body,
+                                                                            ) {
+                                                                                Ok(()) => {
+                                                                                    self.status_msg = format!(
+                                                                                        "Exported portable profile to {}",
+                                                                                        save_path
+                                                                                            .display()
+                                                                                    );
+                                                                                }
+                                                                                Err(e) => self
+                                                                                    .push_error(
+                                                                                        format!(
+                                                                                            "Export write failed: {e}"
+                                                                                        ),
+                                                                                    ),
+                                                                            }
+                                                                        }
+                                                                        Err(e) => self.push_error(
+                                                                            format!(
+                                                                                "Export serialize failed: {e}"
+                                                                            ),
+                                                                        ),
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            if ui
+                                                                .add_enabled(
+                                                                    has_unsaved,
+                                                                    egui::Button::new("Revert")
+                                                                        .min_size(egui::vec2(
+                                                                            60.0, 26.0,
+                                                                        )),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                revert_requested = true;
+                                                            }
+
+                                                            let save_accent = if edit_mode {
+                                                                pal.edit_hl
+                                                            } else {
+                                                                egui::Color32::from_rgb(
+                                                                    16, 185, 129,
+                                                                )
+                                                            };
+                                                            let save_btn = if pal.is_oled {
                                                                 egui::Button::new(
                                                                     egui::RichText::new(
-                                                                        "Profile Settings ->",
+                                                                        "Save Changes",
                                                                     )
-                                                                    .size(11.5)
                                                                     .family(semibold_family())
-                                                                    .color(pal.accent),
+                                                                    .color(save_accent),
                                                                 )
                                                                 .fill(egui::Color32::BLACK)
                                                                 .stroke(egui::Stroke::new(
-                                                                    1.0, pal.accent,
+                                                                    1.3,
+                                                                    save_accent,
                                                                 ))
                                                             } else {
+                                                                let fill = if edit_mode {
+                                                                    pal.edit_hl
+                                                                } else {
+                                                                    egui::Color32::from_rgb(
+                                                                        16, 125, 78,
+                                                                    )
+                                                                };
                                                                 egui::Button::new(
                                                                     egui::RichText::new(
-                                                                        "Profile Settings ->",
+                                                                        "Save Changes",
                                                                     )
-                                                                    .size(11.5)
                                                                     .family(semibold_family())
-                                                                    .color(pal.btn_idle_text),
+                                                                    .color(contrast_on(fill)),
                                                                 )
-                                                                .fill(pal.btn_idle)
+                                                                .fill(fill)
                                                             };
-                                                            if ui.add(open_insp).clicked() {
-                                                                self.active_view =
-                                                                    AppView::Inspector;
+                                                            if ui
+                                                                .add_sized([108.0, 26.0], save_btn)
+                                                                .clicked()
+                                                            {
+                                                                trigger_save_msg = Some(
+                                                                    "Saved all edits, routing sets, and flags."
+                                                                        .to_string(),
+                                                                );
                                                             }
                                                         },
                                                     );
                                                 });
 
                                                 ui.add_space(6.0);
-
-                                                ui.horizontal_wrapped(|ui| {
-                                                    let active_set_name = self
-                                                        .cfg
-                                                        .routing_sets
-                                                        .get(self.cfg.selected_set_idx)
-                                                        .map(|s| s.name.clone())
-                                                        .unwrap_or_else(|| "Set".to_string());
-
-                                                    let load_set_btn = if pal.is_oled {
-                                                        egui::Button::new(
-                                                            egui::RichText::new(format!(
-                                                                "> LAUNCH SET: {active_set_name}"
-                                                            ))
-                                                            .family(semibold_family())
-                                                            .color(pal.accent),
-                                                        )
-                                                        .fill(egui::Color32::BLACK)
-                                                        .stroke(egui::Stroke::new(1.4, pal.accent))
-                                                    } else {
-                                                        egui::Button::new(
-                                                            egui::RichText::new(format!(
-                                                                "> LAUNCH SET: {active_set_name}"
-                                                            ))
-                                                            .family(semibold_family())
-                                                            .color(pal.accent_text),
-                                                        )
-                                                        .fill(pal.accent)
-                                                    };
-                                                    if ui
-                                                        .add_sized([215.0, 32.0], load_set_btn)
-                                                        .clicked()
-                                                    {
-                                                        self.sync_backend_exes();
-                                                        if let Some(set) = self
-                                                            .cfg
-                                                            .routing_sets
-                                                            .get(self.cfg.selected_set_idx)
-                                                            .cloned()
-                                                        {
-                                                            let init_pid = self
-                                                                .active_session_initial_pid(&set.id)
-                                                                .map(str::to_string);
-                                                            match launch_routing_set_detailed(
-                                                                &self.cfg,
-                                                                &set,
-                                                                init_pid.as_deref(),
-                                                                None,
-                                                                Arc::clone(&self.llama_console),
-                                                                Arc::clone(&self.error_logs),
-                                                                console_notifier(
-                                                                    ui.ctx().clone(),
-                                                                    llama_vp_id(),
-                                                                ),
-                                                            ) {
-                                                                Ok(out) => {
-                                                                    self.loaded_label = Some(format!(
-                                                                        "Routing Set: {} [{}]",
-                                                                        set.name, set.mode
-                                                                    ));
-                                                                    self.record_set_rpc_session(
-                                                                        &set,
-                                                                        out.rpc_endpoint.as_deref(),
-                                                                    );
-                                                                    procs.llama = true;
-                                                                    self.set_procs(procs);
-                                                                    self.status_msg = if out
-                                                                        .used_paired_fallback
-                                                                    {
-                                                                        format!(
-                                                                            "Launched '{}' ({} models) — RPC offline, paired local twins active.",
-                                                                            set.name,
-                                                                            set.profile_ids.len()
-                                                                        )
-                                                                    } else {
-                                                                        format!(
-                                                                            "Launched Routing Set '{}' ({} linked models).",
-                                                                            set.name,
-                                                                            set.profile_ids.len()
-                                                                        )
-                                                                    };
-                                                                }
-                                                                Err(e) => self.push_error(e),
-                                                            }
-                                                        }
-                                                    }
-
-                                                    let direct_btn = egui::Button::new(
-                                                        egui::RichText::new("> Load Selected")
-                                                            .family(semibold_family())
-                                                            .color(pal.btn_idle_text),
-                                                    )
-                                                    .fill(pal.btn_idle);
-                                                    if ui
-                                                        .add_sized([124.0, 32.0], direct_btn)
-                                                        .on_hover_text(
-                                                            "Launch the currently selected sub-profile directly without llama-swap.",
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.sync_backend_exes();
-                                                        let target = self
-                                                            .cfg
-                                                            .groups
-                                                            .get(self.cfg.selected_group_idx)
-                                                            .and_then(|g| {
-                                                                g.profiles
-                                                                    .get(
-                                                                        self.cfg
-                                                                            .selected_profile_idx,
-                                                                    )
-                                                                    .map(|p| {
-                                                                        (
-                                                                            g.model_title.clone(),
-                                                                            p.clone(),
-                                                                        )
-                                                                    })
-                                                            });
-                                                        if let Some((gtitle, prof)) = target {
-                                                            match launch_single_profile_detailed(
-                                                                &self.cfg,
-                                                                &prof,
-                                                                None,
-                                                                Arc::clone(&self.llama_console),
-                                                                Arc::clone(&self.error_logs),
-                                                                console_notifier(
-                                                                    ui.ctx().clone(),
-                                                                    llama_vp_id(),
-                                                                ),
-                                                            ) {
-                                                                Ok(out) => {
-                                                                    self.loaded_label = Some(format!(
-                                                                        "{gtitle} -> {} [{}]",
-                                                                        out.launched_profile_name,
-                                                                        prof.engine_badge_name()
-                                                                    ));
-                                                                    self.record_single_rpc_session(
-                                                                        &prof,
-                                                                        out.rpc_endpoint.as_deref(),
-                                                                    );
-                                                                    procs.llama = true;
-                                                                    self.set_procs(procs);
-                                                                    self.status_msg = if out
-                                                                        .used_paired_fallback
-                                                                    {
-                                                                        format!(
-                                                                            "RPC offline — switched '{}' to paired local twin '{}'.",
-                                                                            prof.name,
-                                                                            out.launched_profile_name
-                                                                        )
-                                                                    } else {
-                                                                        format!(
-                                                                            "Loaded '{gtitle}' ({}) via {}.",
-                                                                            prof.name,
-                                                                            prof.effective_engine_exe()
-                                                                        )
-                                                                    };
-                                                                }
-                                                                Err(e) => self.push_error(e),
-                                                            }
-                                                        }
-                                                    }
-
-                                                    let can_soft = procs.llama
-                                                        && tele_now.swap_reachable
-                                                        && !tele_now.running_models.is_empty();
-                                                    if ui
-                                                        .add_enabled(
-                                                            can_soft,
-                                                            egui::Button::new("Soft Unload")
-                                                                .min_size(egui::vec2(88.0, 32.0)),
-                                                        )
-                                                        .on_hover_text(
-                                                            "Unload active llama-swap model from VRAM without stopping the router.",
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.trigger_soft_unload("");
-                                                    }
-
-                                                    let unload_col =
-                                                        egui::Color32::from_rgb(220, 38, 38);
-                                                    let unload_btn = if pal.is_oled {
-                                                        egui::Button::new(
-                                                            egui::RichText::new("X UNLOAD")
-                                                                .family(semibold_family())
-                                                                .color(unload_col),
-                                                        )
-                                                        .fill(egui::Color32::BLACK)
-                                                        .stroke(egui::Stroke::new(1.3, unload_col))
-                                                    } else {
-                                                        egui::Button::new(
-                                                            egui::RichText::new("X UNLOAD")
-                                                                .family(semibold_family())
-                                                                .color(egui::Color32::WHITE),
-                                                        )
-                                                        .fill(egui::Color32::from_rgb(153, 27, 27))
-                                                    };
-                                                    if ui
-                                                        .add_sized([94.0, 32.0], unload_btn)
-                                                        .clicked()
-                                                    {
-                                                        stop_tracked_backend();
-                                                        self.loaded_label = None;
-                                                        self.clear_active_rpc_session();
-                                                        procs.llama = false;
-                                                        self.set_procs(procs);
-                                                        self.status_msg =
-                                                            "Engine unloaded. VRAM freed!"
-                                                                .to_string();
-                                                    }
-                                                });
-                                            });
-
-                                            ui.add_space(8.0);
-                                            let rs_max_h = (ui.available_height()).max(160.0);
-                                            egui::ScrollArea::vertical()
-                                                .id_salt("cc_routing_sets_col_scroll")
-                                                .max_height(rs_max_h)
-                                                .auto_shrink([false, false])
-                                                .show(ui, |ui| {
-                                                    set_out = render_routing_sets_card(
-                                                        ui,
-                                                        (right_deck_w - 6.0).max(240.0),
-                                                        edit_mode,
-                                                        pal,
-                                                        &mut self.cfg,
-                                                        &mut self.saved_cfg,
-                                                        &mut self.sidebar_drafts,
-                                                        &mut self.session_initial_pid,
-                                                        live_rpc_online,
-                                                        &mut self.status_msg,
-                                                    );
-                                                });
-                                        },
-                                    );
-                                });
-
-                                if acc_out.open_inspector {
-                                    self.active_view = AppView::Inspector;
-                                }
-                                if acc_out.sync_exes || set_out.sync_exes {
-                                    self.sync_backend_exes();
-                                }
-                                if let Some(note) = acc_out.save_note.or(set_out.save_note) {
-                                    self.save_now(&note);
-                                }
-                            }
-                            // =========================================================
-                            // VIEW 2: SEPARATED PROFILE INSPECTOR STUDIO
-                            // =========================================================
-                            AppView::Inspector => {
-                                let insp_w = (ui.available_width() - 2.0).max(320.0);
-                                let saved_engines_snap = self.cfg.saved_engines.clone();
-                                let engine_families_snap = self.cfg.engine_families.clone();
-                                let global_llama_dir = self.cfg.llama_dir.clone();
-                                let saved_engines_for_colors = self.cfg.saved_engines.clone();
-
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(insp_w, avail_height),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        ui.set_min_width(insp_w);
-                                        ui.set_max_width(insp_w);
-                                        elevated_card(ui, pal, None, |ui| {
-                                            let r_in = (insp_w - 26.0).max(240.0);
-                                            ui.set_min_width(r_in);
-                                            ui.set_max_width(r_in);
-                                            let g_idx = self.cfg.selected_group_idx;
-                                            let models_dir = self.cfg.models_dir.clone();
-                                            let mmproj_dir =
-                                                self.cfg.effective_mmproj_dir().to_string();
-                                            let mtp_dir = self.cfg.effective_mtp_dir().to_string();
-                                            let mut trigger_save_msg: Option<String> = None;
-                                            let mut revert_requested = false;
-                                            let has_unsaved = self.cfg != self.saved_cfg;
-
-                                            // STICKY INSPECTOR ACTION BAR: PROFILE PICKER + SAVE / REVERT / EXPORT / IMPORT
-                                            ui.horizontal_wrapped(|ui| {
-                                                let cur_fam_name = self
-                                                    .cfg
-                                                    .groups
-                                                    .get(g_idx)
-                                                    .map(|g| g.model_title.clone())
-                                                    .unwrap_or_else(|| "Select Family".to_string());
-                                                egui::ComboBox::from_id_salt("insp_family_pick")
-                                                    .selected_text(&cur_fam_name)
-                                                    .width(175.0)
-                                                    .show_ui(ui, |ui| {
-                                                        for (gi, g) in
-                                                            self.cfg.groups.iter().enumerate()
-                                                        {
-                                                            if ui
-                                                                .selectable_label(
-                                                                    gi == g_idx,
-                                                                    &g.model_title,
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                self.cfg.selected_group_idx = gi;
-                                                                self.cfg.selected_profile_idx = 0;
-                                                            }
-                                                        }
-                                                    });
-
-                                                let cur_prof_name = self
-                                                    .cfg
-                                                    .groups
-                                                    .get(self.cfg.selected_group_idx)
-                                                    .and_then(|g| {
-                                                        g.profiles
-                                                            .get(self.cfg.selected_profile_idx)
-                                                    })
-                                                    .map(|p| p.name.clone())
-                                                    .unwrap_or_else(|| {
-                                                        "Select Profile".to_string()
-                                                    });
-                                                egui::ComboBox::from_id_salt("insp_profile_pick")
-                                                    .selected_text(&cur_prof_name)
-                                                    .width(195.0)
-                                                    .show_ui(ui, |ui| {
-                                                        if let Some(grp) = self
-                                                            .cfg
-                                                            .groups
-                                                            .get(self.cfg.selected_group_idx)
-                                                        {
-                                                            for (pi, p) in
-                                                                grp.profiles.iter().enumerate()
-                                                            {
-                                                                if ui
-                                                                    .selectable_label(
-                                                                        pi == self
-                                                                            .cfg
-                                                                            .selected_profile_idx,
-                                                                        &p.name,
-                                                                    )
-                                                                    .clicked()
-                                                                {
-                                                                    self.cfg.selected_profile_idx =
-                                                                        pi;
-                                                                }
-                                                            }
-                                                        }
-                                                    });
-
                                                 ui.separator();
 
-                                                let save_accent = if edit_mode {
-                                                    pal.edit_hl
-                                                } else {
-                                                    egui::Color32::from_rgb(16, 185, 129)
-                                                };
-                                                let save_btn = if pal.is_oled {
-                                                    egui::Button::new(
-                                                        egui::RichText::new("Save Changes")
-                                                            .family(semibold_family())
-                                                            .color(save_accent),
-                                                    )
-                                                    .fill(egui::Color32::BLACK)
-                                                    .stroke(egui::Stroke::new(1.3, save_accent))
-                                                } else {
-                                                    let fill = if edit_mode {
-                                                        pal.edit_hl
-                                                    } else {
-                                                        egui::Color32::from_rgb(16, 125, 78)
-                                                    };
-                                                    egui::Button::new(
-                                                        egui::RichText::new("Save Changes")
-                                                            .family(semibold_family())
-                                                            .color(contrast_on(fill)),
-                                                    )
-                                                    .fill(fill)
-                                                };
-                                                if ui.add_sized([112.0, 28.0], save_btn).clicked() {
-                                                    trigger_save_msg = Some(
-                                                        "Saved all edits, routing sets, and flags."
-                                                            .to_string(),
-                                                    );
-                                                }
+                                                let g_idx = self.cfg.selected_group_idx;
+                                                let p_idx = self.cfg.selected_profile_idx;
 
-                                                if ui
-                                                    .add_enabled(
-                                                        has_unsaved,
-                                                        egui::Button::new("Revert")
-                                                            .min_size(egui::vec2(64.0, 28.0)),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    revert_requested = true;
-                                                }
-
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new("Export")
-                                                            .min_size(egui::vec2(62.0, 28.0)),
-                                                    )
-                                                    .on_hover_text(
-                                                        "Export this sub-profile as a path-stripped portable .toml file",
-                                                    )
-                                                    .clicked()
-                                                    && let Some(prof) = self
-                                                        .cfg
-                                                        .groups
-                                                        .get(self.cfg.selected_group_idx)
-                                                        .and_then(|g| {
-                                                            g.profiles
-                                                                .get(self.cfg.selected_profile_idx)
-                                                        })
-                                                {
-                                                    let default_name = format!(
-                                                        "{}.toml",
-                                                        crate::config::slugify(&prof.name)
-                                                    );
-                                                    if let Some(save_path) = file_dialog_in("")
-                                                        .set_file_name(&default_name)
-                                                        .add_filter("Profile TOML", &["toml"])
-                                                        .save_file()
-                                                    {
-                                                        match prof.to_portable_toml() {
-                                                            Ok(toml_body) => {
-                                                                match fs::write(
-                                                                    &save_path, toml_body,
-                                                                ) {
-                                                                    Ok(()) => {
-                                                                        self.status_msg = format!(
-                                                                            "Exported portable profile to {}",
-                                                                            save_path.display()
-                                                                        );
-                                                                    }
-                                                                    Err(e) => self.push_error(
-                                                                        format!(
-                                                                            "Export write failed: {e}"
-                                                                        ),
-                                                                    ),
-                                                                }
-                                                            }
-                                                            Err(e) => self.push_error(format!(
-                                                                "Export serialize failed: {e}"
-                                                            )),
-                                                        }
-                                                    }
-                                                }
-
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new("Import")
-                                                            .min_size(egui::vec2(62.0, 28.0)),
-                                                    )
-                                                    .on_hover_text(
-                                                        "Import a portable profile (.toml) into the current Model Family",
-                                                    )
-                                                    .clicked()
-                                                    && let Some(path) = file_dialog_in("")
-                                                        .add_filter(
-                                                            "Profile TOML",
-                                                            &["toml", "TOML"],
-                                                        )
-                                                        .pick_file()
-                                                {
-                                                    let gi_now = self.cfg.selected_group_idx;
-                                                    let g_title = self
-                                                        .cfg
-                                                        .groups
-                                                        .get(gi_now)
-                                                        .map(|g| g.model_title.clone())
-                                                        .unwrap_or_default();
-                                                    match fs::read_to_string(&path) {
-                                                        Ok(raw) => match crate::config::ModelProfile::from_portable_toml(
-                                                            &raw,
-                                                            &self.scanned_models,
-                                                        ) {
-                                                            Ok(mut imported) => {
-                                                                let seed = if imported
-                                                                    .name
-                                                                    .trim()
-                                                                    .is_empty()
-                                                                {
-                                                                    "imported-profile".to_string()
-                                                                } else {
-                                                                    format!(
-                                                                        "{g_title}-{}",
-                                                                        imported.name
-                                                                    )
-                                                                };
-                                                                imported.id = self
-                                                                    .cfg
-                                                                    .make_unique_profile_id(&seed);
-                                                                let imported_name =
-                                                                    imported.name.clone();
-                                                                if let Some(grp) =
-                                                                    self.cfg.groups.get_mut(gi_now)
-                                                                {
-                                                                    grp.profiles.push(imported);
-                                                                    self.cfg.selected_profile_idx =
-                                                                        grp.profiles.len() - 1;
-                                                                    trigger_save_msg = Some(format!(
-                                                                        "Imported portable profile '{imported_name}'."
-                                                                    ));
-                                                                }
-                                                            }
-                                                            Err(e) => self.push_error(format!(
-                                                                "Import parse failed: {e}"
-                                                            )),
-                                                        },
-                                                        Err(e) => self.push_error(format!(
-                                                            "Import read failed: {e}"
-                                                        )),
-                                                    }
-                                                }
-
-                                                if has_unsaved {
-                                                    ghost_badge(
-                                                        ui,
-                                                        pal,
-                                                        unloaded_col,
-                                                        "Unsaved / Temp",
-                                                    );
-                                                }
-                                            });
-
-                                            ui.add_space(6.0);
-                                            ui.separator();
-
-                                            let g_idx = self.cfg.selected_group_idx;
-                                            let p_idx = self.cfg.selected_profile_idx;
-
-                                            egui::ScrollArea::vertical()
-                                                .id_salt("right_inspector_scroll")
-                                                .max_height((avail_height - 68.0).max(160.0))
-                                                .auto_shrink([false, false])
-                                                .show(ui, |ui| {
-                                                    let (
-                                                        local_twin_candidates,
-                                                        paired_rpc_partner_name,
-                                                    ) = {
-                                                        let cur_pid = self
-                                                            .cfg
-                                                            .groups
-                                                            .get(g_idx)
-                                                            .and_then(|g| g.profiles.get(p_idx))
-                                                            .map(|p| p.id.clone())
-                                                            .unwrap_or_default();
-                                                        let mut same_fam: Vec<(String, String)> =
-                                                            Vec::new();
-                                                        let mut other_fam: Vec<(String, String)> =
-                                                            Vec::new();
-                                                        for (gi, g) in
-                                                            self.cfg.groups.iter().enumerate()
-                                                        {
-                                                            for p in &g.profiles {
-                                                                if p.id == cur_pid
-                                                                    || p.single.use_rpc
-                                                                {
-                                                                    continue;
-                                                                }
-                                                                if gi == g_idx {
-                                                                    same_fam.push((
-                                                                        p.id.clone(),
-                                                                        p.name.clone(),
-                                                                    ));
-                                                                } else {
-                                                                    other_fam.push((
-                                                                        p.id.clone(),
-                                                                        format!(
-                                                                            "{} -> {}",
-                                                                            g.model_title, p.name
-                                                                        ),
-                                                                    ));
-                                                                }
-                                                            }
-                                                        }
-                                                        same_fam.extend(other_fam);
-                                                        let partner = self
-                                                            .cfg
-                                                            .find_rpc_partner_for_local(&cur_pid)
-                                                            .map(|p| p.name.clone());
-                                                        (same_fam, partner)
-                                                    };
-
-                                                    if let Some(grp) =
-                                                        self.cfg.groups.get_mut(g_idx)
-                                                    {
-                                                        if edit_mode {
-                                                            egui::Frame::new()
-                                                                .fill(pal.item_bg)
-                                                                .stroke(egui::Stroke::new(
-                                                                    1.0,
-                                                                    pal.edit_hl,
-                                                                ))
-                                                                .corner_radius(
-                                                                    egui::CornerRadius::same(10),
-                                                                )
-                                                                .inner_margin(egui::Margin::same(
-                                                                    10,
-                                                                ))
-                                                                .show(ui, |ui| {
-                                                                    ui.add(
-                                                                        egui::Label::new(
-                                                                            egui::RichText::new(
-                                                                                "EDIT MODEL FAMILY, SUB-PROFILE, HELP KEY & BOUND ENGINE",
-                                                                            )
-                                                                            .size(11.5)
-                                                                            .strong()
-                                                                            .color(pal.edit_hl),
-                                                                        )
-                                                                        .selectable(false),
-                                                                    );
-
-                                                                    ui.horizontal_wrapped(|ui| {
-                                                                        ui.label("Family Name:");
-                                                                        pasteable_singleline(
-                                                                            ui,
-                                                                            &mut grp.model_title,
-                                                                            200.0,
-                                                                            "",
-                                                                        );
-                                                                        ui.label("Tagline:");
-                                                                        pasteable_singleline(
-                                                                            ui,
-                                                                            &mut grp.subtitle,
-                                                                            200.0,
-                                                                            "",
-                                                                        );
-                                                                    });
-
-                                                                    if let Some(prof) =
-                                                                        grp.profiles.get_mut(p_idx)
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("right_inspector_scroll")
+                                                    .max_height((split_h - 66.0).max(140.0))
+                                                    .auto_shrink([false, false])
+                                                    .show(ui, |ui| {
+                                                        let (
+                                                            local_twin_candidates,
+                                                            paired_rpc_partner_name,
+                                                        ) = {
+                                                            let cur_pid = self
+                                                                .cfg
+                                                                .groups
+                                                                .get(g_idx)
+                                                                .and_then(|g| g.profiles.get(p_idx))
+                                                                .map(|p| p.id.clone())
+                                                                .unwrap_or_default();
+                                                            let mut same_fam: Vec<(
+                                                                String,
+                                                                String,
+                                                            )> = Vec::new();
+                                                            let mut other_fam: Vec<(
+                                                                String,
+                                                                String,
+                                                            )> = Vec::new();
+                                                            for (gi, g) in
+                                                                self.cfg.groups.iter().enumerate()
+                                                            {
+                                                                for p in &g.profiles {
+                                                                    if p.id == cur_pid
+                                                                        || p.single.use_rpc
                                                                     {
-                                                                        ui.horizontal_wrapped(
-                                                                            |ui| {
-                                                                                ui.label(
-                                                                                    "Sub-Profile:",
-                                                                                );
-                                                                                pasteable_singleline(
-                                                                                    ui,
-                                                                                    &mut prof.name,
-                                                                                    215.0,
-                                                                                    "",
-                                                                                );
-                                                                                ui.label(
-                                                                                    "Role Badge:",
-                                                                                );
-                                                                                pasteable_singleline(
-                                                                                    ui,
-                                                                                    &mut prof.role_tag,
-                                                                                    185.0,
-                                                                                    "",
-                                                                                );
-                                                                            },
-                                                                        );
-                                                                        ui.horizontal_wrapped(
-                                                                            |ui| {
-                                                                                ui.label(
-                                                                                    "Help Key (@model):",
-                                                                                );
-                                                                                pasteable_singleline(
-                                                                                    ui,
-                                                                                    &mut prof.help_key,
-                                                                                    135.0,
-                                                                                    "e.g. qwen3.6-35b",
-                                                                                );
-                                                                                ui.label(
-                                                                                    "Variant:",
-                                                                                );
-                                                                                pasteable_singleline(
-                                                                                    ui,
-                                                                                    &mut prof.help_variant,
-                                                                                    95.0,
-                                                                                    "optional",
-                                                                                );
-                                                                                ui.label(
-                                                                                    "Idle TTL (s):",
-                                                                                );
-                                                                                ui.add(
-                                                                                    egui::DragValue::new(
-                                                                                        &mut prof.ttl_seconds,
-                                                                                    )
-                                                                                    .range(0..=7200)
-                                                                                    .speed(30),
-                                                                                )
-                                                                                .on_hover_text(
-                                                                                    "Auto-unload seconds in llama-swap (0 = never unload).",
-                                                                                );
-                                                                                ui.label(
-                                                                                    "Health:",
-                                                                                );
-                                                                                pasteable_singleline(
-                                                                                    ui,
-                                                                                    &mut prof.check_endpoint,
-                                                                                    95.0,
-                                                                                    "/health or none",
-                                                                                )
-                                                                                .on_hover_text(
-                                                                                    "Optional llama-swap checkEndpoint (leave blank for /health, or set 'none' / '/v1/models').",
-                                                                                );
-                                                                            },
-                                                                        );
-                                                                        ui.horizontal_wrapped(
-                                                                            |ui| {
-                                                                                let bound_fam =
-                                                                                    engine_families_snap
-                                                                                        .iter()
-                                                                                        .find(|f| {
-                                                                                            f.id == prof
-                                                                                                .engine_family_id
-                                                                                        });
-                                                                                let fam_sel_txt =
-                                                                                    bound_fam
-                                                                                        .map(|f| {
-                                                                                            f.name
-                                                                                                .as_str()
-                                                                                        })
-                                                                                        .unwrap_or(
-                                                                                            "Global Default",
-                                                                                        );
-                                                                                ui.label(
-                                                                                    "Engine Family:",
-                                                                                );
-                                                                                egui::ComboBox::from_id_salt("bind_engine_family")
-                                                                                    .selected_text(fam_sel_txt)
-                                                                                    .width(155.0)
-                                                                                    .show_ui(ui, |ui| {
-                                                                                        if ui
-                                                                                            .selectable_label(
-                                                                                                prof.engine_family_id.is_empty()
-                                                                                                    && prof.engine_dir_override.is_empty(),
-                                                                                                "Use Global Default",
-                                                                                            )
-                                                                                            .clicked()
-                                                                                        {
-                                                                                            prof.engine_family_id.clear();
-                                                                                            prof.engine_version_id.clear();
-                                                                                            prof.engine_label.clear();
-                                                                                            prof.engine_kind.clear();
-                                                                                            prof.engine_dir_override.clear();
-                                                                                            prof.engine_exe_override.clear();
-                                                                                            trigger_save_msg = Some("Reset sub-profile to Global Default engine.".to_string());
-                                                                                        }
-                                                                                        for fam in &engine_families_snap {
-                                                                                            let is_sel = prof.engine_family_id == fam.id;
-                                                                                            let row_lbl = format!("{} [{}]", fam.name, fam.schema_id);
-                                                                                            if ui.selectable_label(is_sel, row_lbl).clicked() {
-                                                                                                prof.engine_family_id = fam.id.clone();
-                                                                                                let is_llama = crate::config::schema_is_llama_cpp(&fam.schema_id);
-                                                                                                prof.engine_kind = if is_llama {
-                                                                                                    "llama_cpp".to_string()
-                                                                                                } else {
-                                                                                                    "custom".to_string()
-                                                                                                };
-                                                                                                let new_schema = crate::config::get_engine_schema(&fam.schema_id);
-                                                                                                if !new_schema.supports_rpc {
-                                                                                                    prof.single.use_rpc = false;
-                                                                                                }
-                                                                                                if let Some(ver) = fam.versions.first() {
-                                                                                                    prof.engine_version_id = ver.id.clone();
-                                                                                                    prof.engine_label = fam.preset_label_for(ver);
-                                                                                                    prof.engine_dir_override = ver.dir_path.clone();
-                                                                                                    prof.engine_exe_override = ver.exe_name.clone();
-                                                                                                    if fam.schema_id == "generic_custom"
-                                                                                                        && prof.single.extra_args.trim().is_empty()
-                                                                                                        && !ver.default_args.trim().is_empty()
-                                                                                                    {
-                                                                                                        prof.single.extra_args = ver.default_args.clone();
-                                                                                                    }
-                                                                                                } else {
-                                                                                                    prof.engine_version_id.clear();
-                                                                                                    prof.engine_label = fam.name.clone();
-                                                                                                }
-                                                                                                if !is_llama && fam.schema_id != "generic_custom" {
-                                                                                                    prof.manual_flags.clear();
-                                                                                                }
-                                                                                                trigger_save_msg = Some(format!(
-                                                                                                    "Bound sub-profile to engine family '{}'.",
-                                                                                                    fam.name
-                                                                                                ));
-                                                                                            }
-                                                                                        }
-                                                                                    });
+                                                                        continue;
+                                                                    }
+                                                                    if gi == g_idx {
+                                                                        same_fam.push((
+                                                                            p.id.clone(),
+                                                                            p.name.clone(),
+                                                                        ));
+                                                                    } else {
+                                                                        other_fam.push((
+                                                                            p.id.clone(),
+                                                                            format!(
+                                                                                "{} -> {}",
+                                                                                g.model_title,
+                                                                                p.name
+                                                                            ),
+                                                                        ));
+                                                                    }
+                                                                }
+                                                            }
+                                                            same_fam.extend(other_fam);
+                                                            let partner = self
+                                                                .cfg
+                                                                .find_rpc_partner_for_local(
+                                                                    &cur_pid,
+                                                                )
+                                                                .map(|p| p.name.clone());
+                                                            (same_fam, partner)
+                                                        };
 
-                                                                                if let Some(fam) = engine_families_snap
-                                                                                    .iter()
-                                                                                    .find(|f| f.id == prof.engine_family_id)
-                                                                                {
-                                                                                    let cur_ver_lbl = fam
-                                                                                        .versions
+                                                        if let Some(grp) =
+                                                            self.cfg.groups.get_mut(g_idx)
+                                                        {
+                                                            if edit_mode {
+                                                                egui::Frame::new()
+                                                                    .fill(pal.item_bg)
+                                                                    .stroke(egui::Stroke::new(
+                                                                        1.0,
+                                                                        pal.edit_hl,
+                                                                    ))
+                                                                    .corner_radius(
+                                                                        egui::CornerRadius::same(
+                                                                            10,
+                                                                        ),
+                                                                    )
+                                                                    .inner_margin(
+                                                                        egui::Margin::same(10),
+                                                                    )
+                                                                    .show(ui, |ui| {
+                                                                        ui.add(
+                                                                            egui::Label::new(
+                                                                                egui::RichText::new(
+                                                                                    "EDIT MODEL GROUP, SUB-PROFILE, HELP KEY & BOUND ENGINE",
+                                                                                )
+                                                                                .size(11.5)
+                                                                                .strong()
+                                                                                .color(pal.edit_hl),
+                                                                            )
+                                                                            .selectable(false),
+                                                                        );
+
+                                                                        ui.horizontal_wrapped(
+                                                                            |ui| {
+                                                                                ui.label(
+                                                                                    "Group Name:",
+                                                                                );
+                                                                                pasteable_singleline(
+                                                                                    ui,
+                                                                                    &mut grp.model_title,
+                                                                                    200.0,
+                                                                                    "",
+                                                                                );
+                                                                                ui.label(
+                                                                                    "Tagline:",
+                                                                                );
+                                                                                pasteable_singleline(
+                                                                                    ui,
+                                                                                    &mut grp.subtitle,
+                                                                                    200.0,
+                                                                                    "",
+                                                                                );
+                                                                            },
+                                                                        );
+
+                                                                        if let Some(prof) = grp
+                                                                            .profiles
+                                                                            .get_mut(p_idx)
+                                                                        {
+                                                                            ui.horizontal_wrapped(
+                                                                                |ui| {
+                                                                                    ui.label(
+                                                                                        "Sub-Profile:",
+                                                                                    );
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.name,
+                                                                                        215.0,
+                                                                                        "",
+                                                                                    );
+                                                                                    ui.label(
+                                                                                        "Role Badge:",
+                                                                                    );
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.role_tag,
+                                                                                        185.0,
+                                                                                        "",
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            ui.horizontal_wrapped(
+                                                                                |ui| {
+                                                                                    ui.label(
+                                                                                        "Help Key (@model):",
+                                                                                    );
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.help_key,
+                                                                                        135.0,
+                                                                                        "e.g. qwen3.6-35b",
+                                                                                    );
+                                                                                    ui.label(
+                                                                                        "Variant:",
+                                                                                    );
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.help_variant,
+                                                                                        95.0,
+                                                                                        "optional",
+                                                                                    );
+                                                                                    ui.label(
+                                                                                        "Idle TTL (s):",
+                                                                                    );
+                                                                                    ui.add(
+                                                                                        egui::DragValue::new(
+                                                                                            &mut prof.ttl_seconds,
+                                                                                        )
+                                                                                        .range(0..=7200)
+                                                                                        .speed(30),
+                                                                                    )
+                                                                                    .on_hover_text(
+                                                                                        "Auto-unload seconds in llama-swap (0 = never unload).",
+                                                                                    );
+                                                                                    ui.label(
+                                                                                        "Health:",
+                                                                                    );
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.check_endpoint,
+                                                                                        95.0,
+                                                                                        "/health or none",
+                                                                                    )
+                                                                                    .on_hover_text(
+                                                                                        "Optional llama-swap checkEndpoint (leave blank for /health, or set 'none' / '/v1/models').",
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            ui.horizontal_wrapped(
+                                                                                |ui| {
+                                                                                    let bound_fam = engine_families_snap
                                                                                         .iter()
-                                                                                        .find(|v| v.id == prof.engine_version_id)
-                                                                                        .map(|v| v.version_label.as_str())
-                                                                                        .unwrap_or("Select Version...");
-                                                                                    ui.label("Version:");
-                                                                                    egui::ComboBox::from_id_salt("bind_engine_version")
-                                                                                        .selected_text(cur_ver_lbl)
-                                                                                        .width(140.0)
+                                                                                        .find(|f| f.id == prof.engine_family_id);
+                                                                                    let fam_sel_txt = bound_fam
+                                                                                        .map(|f| f.name.as_str())
+                                                                                        .unwrap_or("Global Default");
+                                                                                    ui.label(
+                                                                                        "Engine Family:",
+                                                                                    );
+                                                                                    egui::ComboBox::from_id_salt("bind_engine_family")
+                                                                                        .selected_text(fam_sel_txt)
+                                                                                        .width(155.0)
                                                                                         .show_ui(ui, |ui| {
-                                                                                            for ver in &fam.versions {
-                                                                                                let is_sel = prof.engine_version_id == ver.id;
-                                                                                                let probe_tag = if ver.probed_flags.is_empty() {
-                                                                                                    String::new()
-                                                                                                } else {
-                                                                                                    format!(" ({} flags)", ver.probed_flags.len())
-                                                                                                };
-                                                                                                let vlbl = format!("{}{probe_tag}", ver.version_label);
-                                                                                                if ui.selectable_label(is_sel, vlbl).clicked() {
-                                                                                                    prof.engine_version_id = ver.id.clone();
-                                                                                                    prof.engine_label = fam.preset_label_for(ver);
-                                                                                                    prof.engine_dir_override = ver.dir_path.clone();
-                                                                                                    prof.engine_exe_override = ver.exe_name.clone();
+                                                                                            if ui
+                                                                                                .selectable_label(
+                                                                                                    prof.engine_family_id.is_empty()
+                                                                                                        && prof.engine_dir_override.is_empty(),
+                                                                                                    "Use Global Default",
+                                                                                                )
+                                                                                                .clicked()
+                                                                                            {
+                                                                                                prof.engine_family_id.clear();
+                                                                                                prof.engine_version_id.clear();
+                                                                                                prof.engine_label.clear();
+                                                                                                prof.engine_kind.clear();
+                                                                                                prof.engine_dir_override.clear();
+                                                                                                prof.engine_exe_override.clear();
+                                                                                                trigger_save_msg = Some("Reset sub-profile to Global Default engine.".to_string());
+                                                                                            }
+                                                                                            for fam in &engine_families_snap {
+                                                                                                let is_sel = prof.engine_family_id == fam.id;
+                                                                                                let row_lbl = format!("{} [{}]", fam.name, fam.schema_id);
+                                                                                                if ui.selectable_label(is_sel, row_lbl).clicked() {
+                                                                                                    prof.engine_family_id = fam.id.clone();
+                                                                                                    let is_llama = crate::config::schema_is_llama_cpp(&fam.schema_id);
+                                                                                                    prof.engine_kind = if is_llama {
+                                                                                                        "llama_cpp".to_string()
+                                                                                                    } else {
+                                                                                                        "custom".to_string()
+                                                                                                    };
+                                                                                                    let new_schema = crate::config::get_engine_schema(&fam.schema_id);
+                                                                                                    if !new_schema.supports_rpc {
+                                                                                                        prof.single.use_rpc = false;
+                                                                                                    }
+                                                                                                    if let Some(ver) = fam.versions.first() {
+                                                                                                        prof.engine_version_id = ver.id.clone();
+                                                                                                        prof.engine_label = fam.preset_label_for(ver);
+                                                                                                        prof.engine_dir_override = ver.dir_path.clone();
+                                                                                                        prof.engine_exe_override = ver.exe_name.clone();
+                                                                                                        if fam.schema_id == "generic_custom"
+                                                                                                            && prof.single.extra_args.trim().is_empty()
+                                                                                                            && !ver.default_args.trim().is_empty()
+                                                                                                        {
+                                                                                                            prof.single.extra_args = ver.default_args.clone();
+                                                                                                        }
+                                                                                                    } else {
+                                                                                                        prof.engine_version_id.clear();
+                                                                                                        prof.engine_label = fam.name.clone();
+                                                                                                    }
+                                                                                                    if !is_llama && fam.schema_id != "generic_custom" {
+                                                                                                        prof.manual_flags.clear();
+                                                                                                    }
                                                                                                     trigger_save_msg = Some(format!(
-                                                                                                        "Switched version to '{}'.",
-                                                                                                        prof.engine_label
+                                                                                                        "Bound sub-profile to engine family '{}'.",
+                                                                                                        fam.name
                                                                                                     ));
                                                                                                 }
                                                                                             }
                                                                                         });
-                                                                                }
 
-                                                                                ui.label("Label:");
-                                                                                pasteable_singleline(
-                                                                                    ui,
-                                                                                    &mut prof.engine_label,
-                                                                                    120.0,
-                                                                                    "Global Default",
-                                                                                );
-                                                                            },
-                                                                        );
-                                                                        ui.horizontal_wrapped(
-                                                                            |ui| {
-                                                                                ui.label("Exe:");
-                                                                                pasteable_singleline(
-                                                                                    ui,
-                                                                                    &mut prof.engine_exe_override,
-                                                                                    165.0,
-                                                                                    &platform::default_exe_name("llama-server"),
-                                                                                );
-                                                                                if ui
-                                                                                    .button("Pick .exe")
-                                                                                    .clicked()
-                                                                                {
-                                                                                    let start_dir = if prof.engine_dir_override.trim().is_empty() {
-                                                                                        global_llama_dir.as_str()
-                                                                                    } else {
-                                                                                        prof.engine_dir_override.as_str()
-                                                                                    };
-                                                                                    let mut dlg = file_dialog_in(start_dir);
-                                                                                    if cfg!(windows) {
-                                                                                        dlg = dlg.add_filter("Executable", &["exe"]);
+                                                                                    if let Some(fam) = engine_families_snap
+                                                                                        .iter()
+                                                                                        .find(|f| f.id == prof.engine_family_id)
+                                                                                    {
+                                                                                        let cur_ver_lbl = fam
+                                                                                            .versions
+                                                                                            .iter()
+                                                                                            .find(|v| v.id == prof.engine_version_id)
+                                                                                            .map(|v| v.version_label.as_str())
+                                                                                            .unwrap_or("Select Version...");
+                                                                                        ui.label("Version:");
+                                                                                        egui::ComboBox::from_id_salt("bind_engine_version")
+                                                                                            .selected_text(cur_ver_lbl)
+                                                                                            .width(140.0)
+                                                                                            .show_ui(ui, |ui| {
+                                                                                                for ver in &fam.versions {
+                                                                                                    let is_sel = prof.engine_version_id == ver.id;
+                                                                                                    let probe_tag = if ver.probed_flags.is_empty() {
+                                                                                                        String::new()
+                                                                                                    } else {
+                                                                                                        format!(" ({} flags)", ver.probed_flags.len())
+                                                                                                    };
+                                                                                                    let vlbl = format!("{}{probe_tag}", ver.version_label);
+                                                                                                    if ui.selectable_label(is_sel, vlbl).clicked() {
+                                                                                                        prof.engine_version_id = ver.id.clone();
+                                                                                                        prof.engine_label = fam.preset_label_for(ver);
+                                                                                                        prof.engine_dir_override = ver.dir_path.clone();
+                                                                                                        prof.engine_exe_override = ver.exe_name.clone();
+                                                                                                        trigger_save_msg = Some(format!(
+                                                                                                            "Switched version to '{}'.",
+                                                                                                            prof.engine_label
+                                                                                                        ));
+                                                                                                    }
+                                                                                                }
+                                                                                            });
                                                                                     }
-                                                                                    if let Some(p) = dlg.pick_file() {
-                                                                                        if let Some(par) = p.parent() {
-                                                                                            prof.engine_dir_override = par.to_string_lossy().to_string();
-                                                                                        }
-                                                                                        if let Some(fname) = p.file_name() {
-                                                                                            prof.engine_exe_override = fname.to_string_lossy().to_string();
-                                                                                        }
-                                                                                        if prof.engine_label.trim().is_empty()
-                                                                                            && let Some(stem) = p.file_stem()
-                                                                                        {
-                                                                                            prof.engine_label = stem.to_string_lossy().to_string();
-                                                                                        }
-                                                                                        trigger_save_msg = Some("Bound custom engine executable to sub-profile.".to_string());
-                                                                                    }
-                                                                                }
-                                                                                ui.label("Folder:");
-                                                                                pasteable_singleline(
-                                                                                    ui,
-                                                                                    &mut prof.engine_dir_override,
-                                                                                    210.0,
-                                                                                    &global_llama_dir,
-                                                                                );
-                                                                            },
-                                                                        );
 
-                                                                        ui.label("Description:");
-                                                                        ui.add(
-                                                                            egui::TextEdit::multiline(&mut prof.packed_description)
-                                                                                .desired_rows(2)
-                                                                                .desired_width((insp_w - 56.0).max(240.0)),
-                                                                        );
-                                                                    }
-                                                                });
-                                                            ui.add_space(6.0);
-                                                        } else if let Some(prof) =
-                                                            grp.profiles.get(p_idx)
-                                                        {
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    egui::RichText::new(format!(
-                                                                        "{} — {}",
-                                                                        grp.model_title, prof.name
-                                                                    ))
-                                                                    .size(15.0)
-                                                                    .family(semibold_family())
-                                                                    .color(pal.text),
-                                                                )
-                                                                .selectable(false),
-                                                            );
-                                                            let bound_dir = prof
-                                                                .effective_engine_dir(
-                                                                    &global_llama_dir,
-                                                                );
-                                                            let ecol = engine_badge_color_for(
-                                                                prof.engine_badge_name(),
-                                                                &saved_engines_for_colors,
-                                                            );
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    egui::RichText::new(format!(
-                                                                        "Engine [{}]: {} -> {}",
-                                                                        prof.engine_badge_name(),
-                                                                        prof.effective_engine_exe(),
-                                                                        bound_dir
-                                                                    ))
-                                                                    .size(11.0)
-                                                                    .monospace()
-                                                                    .color(ecol),
-                                                                )
-                                                                .selectable(false),
-                                                            );
-                                                            ui.add_space(4.0);
-                                                            if !prof
-                                                                .packed_description
-                                                                .trim()
-                                                                .is_empty()
-                                                            {
-                                                                egui::Frame::new()
-                                                                    .fill(pal.well_bg)
-                                                                    .stroke(egui::Stroke::new(
-                                                                        1.0,
-                                                                        pal.item_border,
-                                                                    ))
-                                                                    .corner_radius(
-                                                                        egui::CornerRadius::same(8),
-                                                                    )
-                                                                    .inner_margin(
-                                                                        egui::Margin::same(8),
-                                                                    )
-                                                                    .show(ui, |ui| {
-                                                                        ui.label(
-                                                                            egui::RichText::new(
-                                                                                &prof.packed_description,
-                                                                            )
-                                                                            .size(12.0)
-                                                                            .color(pal.text),
-                                                                        );
+                                                                                    ui.label("Label:");
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.engine_label,
+                                                                                        120.0,
+                                                                                        "Global Default",
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            ui.horizontal_wrapped(
+                                                                                |ui| {
+                                                                                    ui.label("Exe:");
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.engine_exe_override,
+                                                                                        165.0,
+                                                                                        &platform::default_exe_name("llama-server"),
+                                                                                    );
+                                                                                    if ui.button("Pick .exe").clicked() {
+                                                                                        let start_dir = if prof.engine_dir_override.trim().is_empty() {
+                                                                                            global_llama_dir.as_str()
+                                                                                        } else {
+                                                                                            prof.engine_dir_override.as_str()
+                                                                                        };
+                                                                                        let mut dlg = file_dialog_in(start_dir);
+                                                                                        if cfg!(windows) {
+                                                                                            dlg = dlg.add_filter("Executable", &["exe"]);
+                                                                                        }
+                                                                                        if let Some(p) = dlg.pick_file() {
+                                                                                            if let Some(par) = p.parent() {
+                                                                                                prof.engine_dir_override = par.to_string_lossy().to_string();
+                                                                                            }
+                                                                                            if let Some(fname) = p.file_name() {
+                                                                                                prof.engine_exe_override = fname.to_string_lossy().to_string();
+                                                                                            }
+                                                                                            if prof.engine_label.trim().is_empty()
+                                                                                                && let Some(stem) = p.file_stem()
+                                                                                            {
+                                                                                                prof.engine_label = stem.to_string_lossy().to_string();
+                                                                                            }
+                                                                                            trigger_save_msg = Some("Bound custom engine executable to sub-profile.".to_string());
+                                                                                        }
+                                                                                    }
+                                                                                    ui.label("Folder:");
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.engine_dir_override,
+                                                                                        210.0,
+                                                                                        &global_llama_dir,
+                                                                                    );
+                                                                                },
+                                                                            );
+
+                                                                            ui.label("Description:");
+                                                                            ui.add(
+                                                                                egui::TextEdit::multiline(&mut prof.packed_description)
+                                                                                    .desired_rows(2)
+                                                                                    .desired_width((right_insp_w - 56.0).max(220.0)),
+                                                                            );
+                                                                        }
                                                                     });
                                                                 ui.add_space(6.0);
+                                                            } else if let Some(prof) =
+                                                                grp.profiles.get(p_idx)
+                                                            {
+                                                                let bound_dir = prof
+                                                                    .effective_engine_dir(
+                                                                        &global_llama_dir,
+                                                                    );
+                                                                let ecol = engine_badge_color_for(
+                                                                    prof.engine_badge_name(),
+                                                                    &saved_engines_for_colors,
+                                                                );
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(
+                                                                            format!(
+                                                                                "Engine [{}]: {} -> {}",
+                                                                                prof.engine_badge_name(),
+                                                                                prof.effective_engine_exe(),
+                                                                                bound_dir
+                                                                            ),
+                                                                        )
+                                                                        .size(11.0)
+                                                                        .monospace()
+                                                                        .color(ecol),
+                                                                    )
+                                                                    .selectable(false),
+                                                                );
+                                                                ui.add_space(4.0);
+                                                                if !prof
+                                                                    .packed_description
+                                                                    .trim()
+                                                                    .is_empty()
+                                                                {
+                                                                    egui::Frame::new()
+                                                                        .fill(pal.well_bg)
+                                                                        .stroke(egui::Stroke::new(
+                                                                            1.0,
+                                                                            pal.item_border,
+                                                                        ))
+                                                                        .corner_radius(
+                                                                            egui::CornerRadius::same(8),
+                                                                        )
+                                                                        .inner_margin(
+                                                                            egui::Margin::same(8),
+                                                                        )
+                                                                        .show(ui, |ui| {
+                                                                            ui.label(
+                                                                                egui::RichText::new(
+                                                                                    &prof.packed_description,
+                                                                                )
+                                                                                .size(12.0)
+                                                                                .color(pal.text),
+                                                                            );
+                                                                        });
+                                                                    ui.add_space(6.0);
+                                                                }
                                                             }
-                                                        }
 
-                                                        if let Some(prof) =
-                                                            grp.profiles.get_mut(p_idx)
-                                                        {
-                                                            let (active_schema, active_probed) =
-                                                                crate::config::resolve_schema_and_probe_from_families(
-                                                                    &engine_families_snap,
-                                                                    prof,
-                                                                );
-                                                            let sec_rpc_ep = self
-                                                                .cfg
-                                                                .secondary_node
-                                                                .rpc_endpoint()
-                                                                .or_else(|| {
-                                                                    let legacy = prof
-                                                                        .single
-                                                                        .rpc_endpoint
-                                                                        .trim();
-                                                                    if !self.cfg.secondary_node.enabled
-                                                                        && self
-                                                                            .cfg
-                                                                            .secondary_node
-                                                                            .host
-                                                                            .trim()
-                                                                            .is_empty()
-                                                                        && !legacy.is_empty()
-                                                                    {
-                                                                        Some(legacy.to_string())
-                                                                    } else {
-                                                                        None
-                                                                    }
-                                                                });
-
-                                                            ui.horizontal(|ui| {
-                                                                let mut mode_flag =
-                                                                    prof.use_manual_flags;
-                                                                let mode_changed = segmented_toggle(
-                                                                    ui,
-                                                                    pal,
-                                                                    &mut mode_flag,
-                                                                    &[
-                                                                        (false, "Simple Mode"),
-                                                                        (
-                                                                            true,
-                                                                            "Advanced (Manual Flags)",
-                                                                        ),
-                                                                    ],
-                                                                );
-                                                                if mode_changed {
-                                                                    if !mode_flag {
-                                                                        if prof.use_manual_flags
-                                                                            && !prof
-                                                                                .manual_flags
+                                                            if let Some(prof) =
+                                                                grp.profiles.get_mut(p_idx)
+                                                            {
+                                                                let (active_schema, active_probed) =
+                                                                    crate::config::resolve_schema_and_probe_from_families(
+                                                                        &engine_families_snap,
+                                                                        prof,
+                                                                    );
+                                                                let sec_rpc_ep = self
+                                                                    .cfg
+                                                                    .secondary_node
+                                                                    .rpc_endpoint()
+                                                                    .or_else(|| {
+                                                                        let legacy = prof
+                                                                            .single
+                                                                            .rpc_endpoint
+                                                                            .trim();
+                                                                        if !self.cfg.secondary_node.enabled
+                                                                            && self
+                                                                                .cfg
+                                                                                .secondary_node
+                                                                                .host
                                                                                 .trim()
                                                                                 .is_empty()
+                                                                            && !legacy.is_empty()
                                                                         {
+                                                                            Some(legacy.to_string())
+                                                                        } else {
+                                                                            None
+                                                                        }
+                                                                    });
+
+                                                                ui.horizontal(|ui| {
+                                                                    let mut mode_flag =
+                                                                        prof.use_manual_flags;
+                                                                    let mode_changed =
+                                                                        segmented_toggle(
+                                                                            ui,
+                                                                            pal,
+                                                                            &mut mode_flag,
+                                                                            &[
+                                                                                (
+                                                                                    false,
+                                                                                    "Simple Mode",
+                                                                                ),
+                                                                                (
+                                                                                    true,
+                                                                                    "Advanced (Manual Flags)",
+                                                                                ),
+                                                                            ],
+                                                                        );
+                                                                    if mode_changed {
+                                                                        if !mode_flag {
+                                                                            if prof.use_manual_flags
+                                                                                && !prof
+                                                                                    .manual_flags
+                                                                                    .trim()
+                                                                                    .is_empty()
+                                                                            {
+                                                                                let mdirs =
+                                                                                    crate::config::ModelDirs {
+                                                                                        models: &models_dir,
+                                                                                        mmproj: &mmproj_dir,
+                                                                                        mtp: &mtp_dir,
+                                                                                    };
+                                                                                prof.sync_simple_from_manual_flags_for_schema(
+                                                                                    active_schema,
+                                                                                    mdirs,
+                                                                                );
+                                                                            }
+                                                                            prof.use_manual_flags =
+                                                                                false;
+                                                                        } else {
+                                                                            if active_schema
+                                                                                .schema_id
+                                                                                == "generic_custom"
+                                                                                && prof
+                                                                                    .single
+                                                                                    .extra_args
+                                                                                    .trim()
+                                                                                    .is_empty()
+                                                                                && prof
+                                                                                    .manual_flags
+                                                                                    .trim()
+                                                                                    .is_empty()
+                                                                            {
+                                                                                let lbl = prof
+                                                                                    .engine_label
+                                                                                    .trim();
+                                                                                let ex = prof
+                                                                                    .effective_engine_exe();
+                                                                                if let Some(eng) = saved_engines_snap.iter().find(|e| {
+                                                                                    (!lbl.is_empty() && e.label.eq_ignore_ascii_case(lbl))
+                                                                                        || e.exe_name.eq_ignore_ascii_case(ex)
+                                                                                }) && !eng.default_args.trim().is_empty()
+                                                                                {
+                                                                                    prof.single.extra_args = eng.default_args.clone();
+                                                                                }
+                                                                            }
+                                                                            let eff_rpc = if active_schema
+                                                                                .supports_rpc
+                                                                                && prof.single.use_rpc
+                                                                            {
+                                                                                sec_rpc_ep
+                                                                                    .as_deref()
+                                                                                    .or_else(|| {
+                                                                                        prof.single
+                                                                                            .legacy_rpc_opt()
+                                                                                    })
+                                                                            } else {
+                                                                                None
+                                                                            };
                                                                             let mdirs =
                                                                                 crate::config::ModelDirs {
                                                                                     models: &models_dir,
                                                                                     mmproj: &mmproj_dir,
                                                                                     mtp: &mtp_dir,
                                                                                 };
-                                                                            prof.sync_simple_from_manual_flags_for_schema(
-                                                                                active_schema,
-                                                                                mdirs,
-                                                                            );
+                                                                            prof.manual_flags = prof
+                                                                                .generate_manual_template_for_schema(
+                                                                                    active_schema,
+                                                                                    mdirs,
+                                                                                    eff_rpc,
+                                                                                    &active_probed,
+                                                                                );
+                                                                            if active_schema
+                                                                                .schema_id
+                                                                                == "generic_custom"
+                                                                            {
+                                                                                prof.single.extra_args =
+                                                                                    prof.manual_flags
+                                                                                        .clone();
+                                                                            }
+                                                                            prof.use_manual_flags =
+                                                                                true;
                                                                         }
-                                                                        prof.use_manual_flags =
-                                                                            false;
+                                                                    }
+                                                                    if prof.use_manual_flags {
+                                                                        ui.label(
+                                                                            egui::RichText::new(
+                                                                                "Two-way synced with Simple Mode",
+                                                                            )
+                                                                            .size(11.0)
+                                                                            .color(pal.muted),
+                                                                        );
+                                                                    }
+                                                                });
+                                                                ui.add_space(6.0);
+
+                                                                if prof.use_manual_flags {
+                                                                    render_advanced_inspector(
+                                                                        ui,
+                                                                        prof,
+                                                                        active_schema,
+                                                                        &active_probed,
+                                                                        edit_mode,
+                                                                        self.show_plain_hints,
+                                                                        is_light,
+                                                                        pal,
+                                                                        &models_dir,
+                                                                        &mmproj_dir,
+                                                                        &mtp_dir,
+                                                                        sec_rpc_ep.as_deref(),
+                                                                        &mut self.scanned_models,
+                                                                        &mut self.gguf_cache,
+                                                                        &mut trigger_save_msg,
+                                                                    );
+                                                                } else {
+                                                                    let sum_col = if edit_mode {
+                                                                        pal.edit_hl
                                                                     } else {
+                                                                        pal.accent
+                                                                    };
+                                                                    let summary_line = if active_schema
+                                                                        .uses_llama_cpp_inspector
+                                                                    {
+                                                                        format!(
+                                                                            "Active Flags: {}",
+                                                                            prof.single
+                                                                                .short_summary()
+                                                                        )
+                                                                    } else {
+                                                                        let opt_n = prof
+                                                                            .single
+                                                                            .engine_opts
+                                                                            .len();
+                                                                        format!(
+                                                                            "Active Engine: {} | ctx={} | {} tuning override(s)",
+                                                                            active_schema.display_name,
+                                                                            prof.single.ctx_size,
+                                                                            opt_n
+                                                                        )
+                                                                    };
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new(
+                                                                                summary_line,
+                                                                            )
+                                                                            .size(11.0)
+                                                                            .monospace()
+                                                                            .color(sum_col),
+                                                                        )
+                                                                        .selectable(false),
+                                                                    );
+
+                                                                    let prev_single =
+                                                                        prof.single.clone();
+                                                                    let prev_port = prof.port;
+                                                                    let prev_host =
+                                                                        prof.host.clone();
+
+                                                                    let mut port_copy = prof.port;
+                                                                    if active_schema
+                                                                        .uses_llama_cpp_inspector
+                                                                    {
+                                                                        let rpc_fallback = self
+                                                                            .cfg
+                                                                            .secondary_node
+                                                                            .rpc_fallback;
+                                                                        let local_vram_mib = self
+                                                                            .shared_telemetry
+                                                                            .lock()
+                                                                            .ok()
+                                                                            .and_then(|t| {
+                                                                                t.gpu_vram
+                                                                                    .as_ref()
+                                                                                    .map(|g| {
+                                                                                        g.pooled_total_mib()
+                                                                                    })
+                                                                            })
+                                                                            .filter(|&m| m > 0);
+                                                                        render_spec_inspector(
+                                                                            ui,
+                                                                            &mut prof.single,
+                                                                            edit_mode,
+                                                                            self.show_plain_hints,
+                                                                            is_light,
+                                                                            pal,
+                                                                            &models_dir,
+                                                                            &mmproj_dir,
+                                                                            &mtp_dir,
+                                                                            &mut self.scanned_models,
+                                                                            &mut self.scanned_mmproj,
+                                                                            &mut self.scanned_mtp,
+                                                                            &mut self.gguf_cache,
+                                                                            &mut port_copy,
+                                                                            sec_rpc_ep.as_deref(),
+                                                                            rpc_fallback,
+                                                                            &local_twin_candidates,
+                                                                            paired_rpc_partner_name
+                                                                                .as_deref(),
+                                                                            local_vram_mib,
+                                                                            "cc_single_slot",
+                                                                            &mut trigger_save_msg,
+                                                                        );
+                                                                    } else {
+                                                                        render_schema_spec_inspector(
+                                                                            ui,
+                                                                            &mut prof.single,
+                                                                            active_schema,
+                                                                            &active_probed,
+                                                                            edit_mode,
+                                                                            self.show_plain_hints,
+                                                                            is_light,
+                                                                            pal,
+                                                                            &models_dir,
+                                                                            &mmproj_dir,
+                                                                            &mtp_dir,
+                                                                            &mut self.scanned_models,
+                                                                            &self.scanned_mmproj,
+                                                                            &self.scanned_mtp,
+                                                                            &mut self.gguf_cache,
+                                                                            &mut port_copy,
+                                                                            "cc_schema_slot",
+                                                                            &mut trigger_save_msg,
+                                                                        );
+                                                                    }
+                                                                    prof.port = port_copy;
+
+                                                                    if prof.single != prev_single
+                                                                        || prof.port != prev_port
+                                                                        || prof.host != prev_host
+                                                                    {
                                                                         if active_schema.schema_id
                                                                             == "generic_custom"
                                                                             && prof
@@ -2413,233 +2586,32 @@ impl eframe::App for ControlCenterApp {
                                                                                 prof.manual_flags
                                                                                     .clone();
                                                                         }
-                                                                        prof.use_manual_flags =
-                                                                            true;
-                                                                    }
-                                                                }
-                                                                if prof.use_manual_flags {
-                                                                    ui.label(
-                                                                        egui::RichText::new(
-                                                                            "Two-way synced with Simple Mode",
-                                                                        )
-                                                                        .size(11.0)
-                                                                        .color(pal.muted),
-                                                                    );
-                                                                }
-                                                            });
-                                                            ui.add_space(6.0);
-
-                                                            if prof.use_manual_flags {
-                                                                render_advanced_inspector(
-                                                                    ui,
-                                                                    prof,
-                                                                    active_schema,
-                                                                    &active_probed,
-                                                                    edit_mode,
-                                                                    self.show_plain_hints,
-                                                                    is_light,
-                                                                    pal,
-                                                                    &models_dir,
-                                                                    &mmproj_dir,
-                                                                    &mtp_dir,
-                                                                    sec_rpc_ep.as_deref(),
-                                                                    &mut self.scanned_models,
-                                                                    &mut self.gguf_cache,
-                                                                    &mut trigger_save_msg,
-                                                                );
-                                                            } else {
-                                                                let sum_col = if edit_mode {
-                                                                    pal.edit_hl
-                                                                } else {
-                                                                    pal.accent
-                                                                };
-                                                                let summary_line = if active_schema
-                                                                    .uses_llama_cpp_inspector
-                                                                {
-                                                                    format!(
-                                                                        "Active Flags: {}",
-                                                                        prof.single.short_summary()
-                                                                    )
-                                                                } else {
-                                                                    let opt_n = prof
-                                                                        .single
-                                                                        .engine_opts
-                                                                        .len();
-                                                                    format!(
-                                                                        "Active Engine: {} | ctx={} | {} tuning override(s)",
-                                                                        active_schema.display_name,
-                                                                        prof.single.ctx_size,
-                                                                        opt_n
-                                                                    )
-                                                                };
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        egui::RichText::new(
-                                                                            summary_line,
-                                                                        )
-                                                                        .size(11.0)
-                                                                        .monospace()
-                                                                        .color(sum_col),
-                                                                    )
-                                                                    .selectable(false),
-                                                                );
-
-                                                                let prev_single =
-                                                                    prof.single.clone();
-                                                                let prev_port = prof.port;
-                                                                let prev_host = prof.host.clone();
-
-                                                                let mut port_copy = prof.port;
-                                                                if active_schema
-                                                                    .uses_llama_cpp_inspector
-                                                                {
-                                                                    let rpc_fallback = self
-                                                                        .cfg
-                                                                        .secondary_node
-                                                                        .rpc_fallback;
-                                                                    let local_vram_mib = self
-                                                                        .shared_telemetry
-                                                                        .lock()
-                                                                        .ok()
-                                                                        .and_then(|t| {
-                                                                            t.gpu_vram
-                                                                                .as_ref()
-                                                                                .map(|g| {
-                                                                                    g.pooled_total_mib()
-                                                                                })
-                                                                        })
-                                                                        .filter(|&m| m > 0);
-                                                                    render_spec_inspector(
-                                                                        ui,
-                                                                        &mut prof.single,
-                                                                        edit_mode,
-                                                                        self.show_plain_hints,
-                                                                        is_light,
-                                                                        pal,
-                                                                        &models_dir,
-                                                                        &mmproj_dir,
-                                                                        &mtp_dir,
-                                                                        &mut self.scanned_models,
-                                                                        &mut self.scanned_mmproj,
-                                                                        &mut self.scanned_mtp,
-                                                                        &mut self.gguf_cache,
-                                                                        &mut port_copy,
-                                                                        sec_rpc_ep.as_deref(),
-                                                                        rpc_fallback,
-                                                                        &local_twin_candidates,
-                                                                        paired_rpc_partner_name
-                                                                            .as_deref(),
-                                                                        local_vram_mib,
-                                                                        "cc_single_slot",
-                                                                        &mut trigger_save_msg,
-                                                                    );
-                                                                } else {
-                                                                    render_schema_spec_inspector(
-                                                                        ui,
-                                                                        &mut prof.single,
-                                                                        active_schema,
-                                                                        &active_probed,
-                                                                        edit_mode,
-                                                                        self.show_plain_hints,
-                                                                        is_light,
-                                                                        pal,
-                                                                        &models_dir,
-                                                                        &mmproj_dir,
-                                                                        &mtp_dir,
-                                                                        &mut self.scanned_models,
-                                                                        &self.scanned_mmproj,
-                                                                        &self.scanned_mtp,
-                                                                        &mut self.gguf_cache,
-                                                                        &mut port_copy,
-                                                                        "cc_schema_slot",
-                                                                        &mut trigger_save_msg,
-                                                                    );
-                                                                }
-                                                                prof.port = port_copy;
-
-                                                                if prof.single != prev_single
-                                                                    || prof.port != prev_port
-                                                                    || prof.host != prev_host
-                                                                {
-                                                                    if active_schema.schema_id
-                                                                        == "generic_custom"
-                                                                        && prof
-                                                                            .single
-                                                                            .extra_args
-                                                                            .trim()
-                                                                            .is_empty()
-                                                                        && prof
-                                                                            .manual_flags
-                                                                            .trim()
-                                                                            .is_empty()
-                                                                    {
-                                                                        let lbl = prof
-                                                                            .engine_label
-                                                                            .trim();
-                                                                        let ex = prof
-                                                                            .effective_engine_exe();
-                                                                        if let Some(eng) = saved_engines_snap.iter().find(|e| {
-                                                                            (!lbl.is_empty() && e.label.eq_ignore_ascii_case(lbl))
-                                                                                || e.exe_name.eq_ignore_ascii_case(ex)
-                                                                        }) && !eng.default_args.trim().is_empty()
-                                                                        {
-                                                                            prof.single.extra_args = eng.default_args.clone();
-                                                                        }
-                                                                    }
-                                                                    let eff_rpc = if active_schema
-                                                                        .supports_rpc
-                                                                        && prof.single.use_rpc
-                                                                    {
-                                                                        sec_rpc_ep
-                                                                            .as_deref()
-                                                                            .or_else(|| {
-                                                                                prof.single
-                                                                                    .legacy_rpc_opt()
-                                                                            })
-                                                                    } else {
-                                                                        None
-                                                                    };
-                                                                    let mdirs =
-                                                                        crate::config::ModelDirs {
-                                                                            models: &models_dir,
-                                                                            mmproj: &mmproj_dir,
-                                                                            mtp: &mtp_dir,
-                                                                        };
-                                                                    prof.manual_flags = prof
-                                                                        .generate_manual_template_for_schema(
-                                                                            active_schema,
-                                                                            mdirs,
-                                                                            eff_rpc,
-                                                                            &active_probed,
-                                                                        );
-                                                                    if active_schema.schema_id
-                                                                        == "generic_custom"
-                                                                    {
-                                                                        prof.single.extra_args =
-                                                                            prof.manual_flags
-                                                                                .clone();
                                                                     }
                                                                 }
                                                             }
                                                         }
-                                                    }
-                                                });
+                                                    });
+                                            });
+                                        },
+                                    );
+                                });
 
-                                            if revert_requested {
-                                                self.cfg = self.saved_cfg.clone();
-                                                self.sync_backend_exes();
-                                                self.status_msg =
-                                                    "Reverted all unsaved changes.".to_string();
-                                            } else if let Some(msg) = trigger_save_msg {
-                                                self.save_now(&msg);
-                                            }
-                                        });
-                                    },
-                                );
+                                if acc_out.sync_exes || set_out.sync_exes {
+                                    self.sync_backend_exes();
+                                }
+                                if revert_requested {
+                                    self.cfg = self.saved_cfg.clone();
+                                    self.sync_backend_exes();
+                                    self.status_msg = "Reverted all unsaved changes.".to_string();
+                                } else if let Some(note) =
+                                    trigger_save_msg.or(acc_out.save_note).or(set_out.save_note)
+                                {
+                                    self.save_now(&note);
+                                }
                             }
 
                             // =========================================================
-                            // VIEWS 3-5: SEPARATED SETUP PAGES (PATHS / ENGINES / LAN)
+                            // SEPARATED SETUP PAGES (PATHS / ENGINES / LAN)
                             // =========================================================
                             AppView::Paths | AppView::Engines | AppView::LanNodes => {
                                 let page_w = (ui.available_width() - 2.0).max(320.0);
@@ -2655,6 +2627,14 @@ impl eframe::App for ControlCenterApp {
                                             ui.set_min_width(p_in);
                                             ui.set_max_width(p_in);
                                             ui.horizontal(|ui| {
+                                                if ui
+                                                    .button("<- Back")
+                                                    .on_hover_text("Return to Main Dashboard")
+                                                    .clicked()
+                                                {
+                                                    self.active_view = AppView::Dashboard;
+                                                }
+                                                ui.add_space(4.0);
                                                 ui.add(
                                                     egui::Label::new(
                                                         egui::RichText::new(
@@ -2684,34 +2664,32 @@ impl eframe::App for ControlCenterApp {
                                                 .id_salt(("cc_setup_page_scroll", self.active_view))
                                                 .max_height((avail_height - 62.0).max(160.0))
                                                 .auto_shrink([false, false])
-                                                .show(ui, |ui| {
-                                                    match self.active_view {
-                                                        AppView::Paths => render_paths_setup(
-                                                            ui,
-                                                            pal,
-                                                            &mut self.cfg,
-                                                            &mut self.scanned_models,
-                                                            &mut self.scanned_mmproj,
-                                                            &mut self.scanned_mtp,
-                                                            &mut self.gguf_cache,
-                                                            &mut setup_out,
-                                                        ),
-                                                        AppView::Engines => render_engines_setup(
-                                                            ui,
-                                                            pal,
-                                                            &mut self.cfg,
-                                                            &mut self.sidebar_drafts,
-                                                            &mut setup_out,
-                                                        ),
-                                                        AppView::LanNodes => render_lan_nodes_setup(
-                                                            ui,
-                                                            pal,
-                                                            &mut self.cfg,
-                                                            &mut self.sidebar_drafts,
-                                                            &mut setup_out,
-                                                        ),
-                                                        _ => {}
-                                                    }
+                                                .show(ui, |ui| match self.active_view {
+                                                    AppView::Paths => render_paths_setup(
+                                                        ui,
+                                                        pal,
+                                                        &mut self.cfg,
+                                                        &mut self.scanned_models,
+                                                        &mut self.scanned_mmproj,
+                                                        &mut self.scanned_mtp,
+                                                        &mut self.gguf_cache,
+                                                        &mut setup_out,
+                                                    ),
+                                                    AppView::Engines => render_engines_setup(
+                                                        ui,
+                                                        pal,
+                                                        &mut self.cfg,
+                                                        &mut self.sidebar_drafts,
+                                                        &mut setup_out,
+                                                    ),
+                                                    AppView::LanNodes => render_lan_nodes_setup(
+                                                        ui,
+                                                        pal,
+                                                        &mut self.cfg,
+                                                        &mut self.sidebar_drafts,
+                                                        &mut setup_out,
+                                                    ),
+                                                    _ => {}
                                                 });
                                         });
                                     },
@@ -2731,7 +2709,7 @@ impl eframe::App for ControlCenterApp {
                             }
 
                             // =========================================================
-                            // VIEW 6: APPEARANCE & THEME PREFERENCES
+                            // APPEARANCE & PER-THEME ACCENT PREFERENCES
                             // =========================================================
                             AppView::Appearance => {
                                 let page_w = (ui.available_width() - 2.0).max(320.0);
@@ -2745,19 +2723,30 @@ impl eframe::App for ControlCenterApp {
                                             let p_in = (page_w - 26.0).max(240.0);
                                             ui.set_min_width(p_in);
                                             ui.set_max_width(p_in);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new("Appearance & Themes")
-                                                        .size(15.0)
-                                                        .family(semibold_family())
-                                                        .color(pal.text),
-                                                )
-                                                .selectable(false),
-                                            );
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .button("<- Back")
+                                                    .on_hover_text("Return to Main Dashboard")
+                                                    .clicked()
+                                                {
+                                                    self.active_view = AppView::Dashboard;
+                                                }
+                                                ui.add_space(4.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new("Appearance & Themes")
+                                                            .size(15.0)
+                                                            .family(semibold_family())
+                                                            .color(pal.text),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            });
+                                            ui.add_space(2.0);
                                             ui.add(
                                                 egui::Label::new(
                                                     egui::RichText::new(
-                                                        "OLED Black renders every surface in pure #000000 with theme-controlled boundary outlines.",
+                                                        "Each surface theme remembers its own accent color automatically when you switch.",
                                                     )
                                                     .size(11.5)
                                                     .color(pal.muted),
@@ -2773,9 +2762,10 @@ impl eframe::App for ControlCenterApp {
                                                 ui,
                                                 pal,
                                                 "Surface Theme",
-                                                "Choose pure OLED Black (#000000), 4-layer Dark Grey, or Warm Matte Light.",
+                                                "OLED Black (#000000), 4-layer Dark Grey, or Warm Matte Light.",
                                                 |ui| {
-                                                    theme_changed |= segmented_toggle(
+                                                    let prev_mode = self.cfg.theme_mode;
+                                                    if segmented_toggle(
                                                         ui,
                                                         pal,
                                                         &mut self.cfg.theme_mode,
@@ -2790,7 +2780,16 @@ impl eframe::App for ControlCenterApp {
                                                                 "Warm Matte Light",
                                                             ),
                                                         ],
-                                                    );
+                                                    ) {
+                                                        self.cfg.set_accent_for_theme(
+                                                            prev_mode,
+                                                            self.cfg.accent_rgb,
+                                                        );
+                                                        self.cfg.accent_rgb = self
+                                                            .cfg
+                                                            .accent_for_theme(self.cfg.theme_mode);
+                                                        theme_changed = true;
+                                                    }
                                                 },
                                             );
 
@@ -2798,11 +2797,16 @@ impl eframe::App for ControlCenterApp {
                                             ui.separator();
                                             ui.add_space(10.0);
 
+                                            let mode_tag = match self.cfg.theme_mode {
+                                                ThemeMode::OledBlack => "OLED Black",
+                                                ThemeMode::Grey => "Dark Grey",
+                                                ThemeMode::Light => "Warm Matte Light",
+                                            };
                                             fluent_setting_row(
                                                 ui,
                                                 pal,
-                                                "Accent & Outline Tint",
-                                                "Controls active borders, selection rails, and OLED outline accents.",
+                                                &format!("Accent Color ({mode_tag})"),
+                                                "Saved per theme — switching themes restores each theme's own accent color.",
                                                 |ui| {
                                                     let mut custom = egui::Color32::from_rgb(
                                                         self.cfg.accent_rgb[0],
@@ -2813,11 +2817,16 @@ impl eframe::App for ControlCenterApp {
                                                         .color_edit_button_srgba(&mut custom)
                                                         .changed()
                                                     {
-                                                        self.cfg.accent_rgb = [
+                                                        let rgb = [
                                                             custom.r(),
                                                             custom.g(),
                                                             custom.b(),
                                                         ];
+                                                        self.cfg.accent_rgb = rgb;
+                                                        self.cfg.set_accent_for_theme(
+                                                            self.cfg.theme_mode,
+                                                            rgb,
+                                                        );
                                                         theme_changed = true;
                                                     }
                                                     let presets: &[(&str, [u8; 3])] = &[
@@ -2851,6 +2860,10 @@ impl eframe::App for ControlCenterApp {
                                                             .clicked()
                                                         {
                                                             self.cfg.accent_rgb = *rgb;
+                                                            self.cfg.set_accent_for_theme(
+                                                                self.cfg.theme_mode,
+                                                                *rgb,
+                                                            );
                                                             theme_changed = true;
                                                         }
                                                     }
@@ -2881,7 +2894,13 @@ impl eframe::App for ControlCenterApp {
                                                 "VRAM / Shared 60s Sparkline",
                                                 "Display a rolling 24-sample sparkline (updated every 2.5s, 0% idle CPU) instead of solid telemetry bars.",
                                                 |ui| {
-                                                    if ui.checkbox(&mut self.cfg.show_vram_sparkline, "").changed() {
+                                                    if ui
+                                                        .checkbox(
+                                                            &mut self.cfg.show_vram_sparkline,
+                                                            "",
+                                                        )
+                                                        .changed()
+                                                    {
                                                         theme_changed = true;
                                                     }
                                                 },
@@ -2895,7 +2914,6 @@ impl eframe::App for ControlCenterApp {
                                 );
                             }
                         }
-
                         // SEPARATE COPYABLE ERROR LOG PANEL
                         if self.show_error_log {
                             let err_hdr_col = if is_light {

@@ -5,8 +5,7 @@ use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum AppView {
-    Launch,
-    Inspector,
+    Dashboard,
     Paths,
     Engines,
     LanNodes,
@@ -14,8 +13,6 @@ pub(crate) enum AppView {
 }
 
 impl AppView {
-    pub(crate) const PRIMARY: &'static [AppView] = &[AppView::Launch, AppView::Inspector];
-
     pub(crate) const SETUP: &'static [AppView] = &[
         AppView::Paths,
         AppView::Engines,
@@ -25,8 +22,7 @@ impl AppView {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            AppView::Launch => "Launch & Routing",
-            AppView::Inspector => "Profile Inspector",
+            AppView::Dashboard => "Main Dashboard",
             AppView::Paths => "Paths & Folders",
             AppView::Engines => "Engines & Schemas",
             AppView::LanNodes => "LAN & Nodes",
@@ -36,29 +32,23 @@ impl AppView {
 
     pub(crate) fn tooltip(self) -> &'static str {
         match self {
-            AppView::Launch => "Routing Sets, Load/Unload controls & Model Groups accordion",
-            AppView::Inspector => "Separated model flag settings with Save, Export & Import",
+            AppView::Dashboard => "Return to Launch, Routing Sets, Model Groups & Profile Inspector",
             AppView::Paths => "Global paths, folders, Frontend, Ports & Companion Services",
             AppView::Engines => "Engine Families, Versions, Probe Flags & engine_schemas.toml",
             AppView::LanNodes => "Secondary Node & LAN RPC / Peer orchestration",
-            AppView::Appearance => "Surface theme (True OLED / Dark / Light), accent & hints",
+            AppView::Appearance => "Surface theme (True OLED / Dark / Light), per-theme accents & hints",
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn is_setup_page(self) -> bool {
-        matches!(
-            self,
-            AppView::Paths | AppView::Engines | AppView::LanNodes | AppView::Appearance
-        )
+        !matches!(self, AppView::Dashboard)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NavIcon {
     Hamburger,
-    Launch,
-    Inspector,
+    Back,
     Paths,
     Engines,
     LanNodes,
@@ -78,7 +68,6 @@ pub(crate) struct NavRailInput {
     pub right_drawer: Option<RightDrawerTab>,
     pub show_error_log: bool,
     pub err_count: usize,
-    pub has_unsaved: bool,
 }
 
 #[derive(Default)]
@@ -106,23 +95,16 @@ fn paint_nav_icon(painter: &egui::Painter, rect: egui::Rect, icon: NavIcon, colo
                 );
             }
         }
-        NavIcon::Launch => {
-            let p1 = egui::pos2(c.x - s * 0.65, c.y - s * 0.85);
-            let p2 = egui::pos2(c.x + s * 0.90, c.y);
-            let p3 = egui::pos2(c.x - s * 0.65, c.y + s * 0.85);
-            painter.line_segment([p1, p2], st);
-            painter.line_segment([p2, p3], st);
-            painter.line_segment([p3, p1], st);
-        }
-        NavIcon::Inspector => {
-            let rows = [(-s * 0.65, -0.35), (0.0, 0.40), (s * 0.65, -0.15)];
-            for (dy, kx) in rows {
-                painter.line_segment(
-                    [egui::pos2(c.x - s, c.y + dy), egui::pos2(c.x + s, c.y + dy)],
-                    egui::Stroke::new(1.25, color),
-                );
-                painter.circle_filled(egui::pos2(c.x + s * kx, c.y + dy), 2.2, color);
-            }
+        NavIcon::Back => {
+            painter.line_segment([egui::pos2(c.x + s * 0.85, c.y), egui::pos2(c.x - s * 0.75, c.y)], st);
+            painter.line_segment(
+                [egui::pos2(c.x - s * 0.15, c.y - s * 0.65), egui::pos2(c.x - s * 0.80, c.y)],
+                st,
+            );
+            painter.line_segment(
+                [egui::pos2(c.x - s * 0.80, c.y), egui::pos2(c.x - s * 0.15, c.y + s * 0.65)],
+                st,
+            );
         }
         NavIcon::Paths => {
             let body = egui::Rect::from_min_max(
@@ -272,7 +254,6 @@ pub(crate) fn hamburger_toggle_button(
     pal: UiPalette,
     open: bool,
     has_errors: bool,
-    has_unsaved: bool,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 26.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
@@ -316,16 +297,10 @@ pub(crate) fn hamburger_toggle_button(
                 3.2,
                 egui::Color32::from_rgb(244, 63, 94),
             );
-        } else if has_unsaved {
-            ui.painter().circle_filled(
-                egui::pos2(rect.right() - 5.0, rect.top() + 5.0),
-                3.0,
-                egui::Color32::from_rgb(245, 158, 11),
-            );
         }
     }
     resp.on_hover_text(if open {
-        "Close navigation & setup menu (Esc)"
+        "Close menu (Esc)"
     } else {
         "Open menu: Setup pages (Paths, Engines, LAN, Appearance), Edit Mode, Hints, Code/YAML, Help & Error Log"
     })
@@ -435,8 +410,7 @@ fn drawer_nav_item(
 
 fn view_icon(v: AppView) -> NavIcon {
     match v {
-        AppView::Launch => NavIcon::Launch,
-        AppView::Inspector => NavIcon::Inspector,
+        AppView::Dashboard => NavIcon::Back,
         AppView::Paths => NavIcon::Paths,
         AppView::Engines => NavIcon::Engines,
         AppView::LanNodes => NavIcon::LanNodes,
@@ -522,49 +496,49 @@ pub(crate) fn render_hamburger_drawer(
                 .id_salt("cc_hamburger_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    section_heading(ui, pal, "WORKSPACE");
-                    for &view in AppView::PRIMARY {
-                        let badge = if view == AppView::Inspector && input.has_unsaved {
-                            Some(("*", egui::Color32::from_rgb(245, 158, 11)))
-                        } else {
-                            None
-                        };
+                    if input.active_view.is_setup_page() {
+                        ui.add_space(4.0);
                         if drawer_nav_item(
                             ui,
                             pal,
                             item_w,
-                            view_icon(view),
-                            view.label(),
-                            input.active_view == view,
+                            NavIcon::Back,
+                            "Back to Main",
+                            false,
                             pal.accent,
-                            badge,
-                            view.tooltip(),
+                            None,
+                            AppView::Dashboard.tooltip(),
                         )
                         .clicked()
                         {
-                            act.select_view = Some(view);
+                            act.select_view = Some(AppView::Dashboard);
                             act.close_menu = true;
                         }
+                        ui.add_space(4.0);
+                        ui.separator();
                     }
 
-                    ui.add_space(6.0);
-                    ui.separator();
                     section_heading(ui, pal, "SETUP");
                     for &view in AppView::SETUP {
+                        let is_active = input.active_view == view;
                         if drawer_nav_item(
                             ui,
                             pal,
                             item_w,
                             view_icon(view),
                             view.label(),
-                            input.active_view == view,
+                            is_active,
                             pal.accent,
                             None,
                             view.tooltip(),
                         )
                         .clicked()
                         {
-                            act.select_view = Some(view);
+                            act.select_view = Some(if is_active {
+                                AppView::Dashboard
+                            } else {
+                                view
+                            });
                             act.close_menu = true;
                         }
                     }
@@ -686,13 +660,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nav_views_partition_cleanly_between_primary_and_setup() {
-        assert_eq!(AppView::PRIMARY.len(), 2);
+    fn nav_views_expose_setup_pages_cleanly() {
+        assert!(!AppView::Dashboard.is_setup_page());
         assert_eq!(AppView::SETUP.len(), 4);
-        for &v in AppView::PRIMARY {
-            assert!(!v.is_setup_page());
-            assert!(!v.label().is_empty());
-        }
         for &v in AppView::SETUP {
             assert!(v.is_setup_page());
             assert!(!v.label().is_empty());
