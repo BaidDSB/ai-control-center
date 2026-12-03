@@ -461,6 +461,11 @@ impl ControlCenterApp {
                                 tip.push_str(&format!("\nSystem RAM: {ru:.1} / {rt:.1} GB"));
                             }
 
+                            let vram_hist = if self.show_vram_sparkline {
+                                Some(self.vram_history.as_slice())
+                            } else {
+                                None
+                            };
                             telemetry_meter(
                                 ui,
                                 pal,
@@ -468,7 +473,7 @@ impl ControlCenterApp {
                                 &vram_val,
                                 gpu.usage_ratio() as f32,
                                 138.0,
-                                None,
+                                vram_hist,
                                 &tip,
                             );
 
@@ -488,8 +493,13 @@ impl ControlCenterApp {
                                 } else {
                                     (sh_used_mib as f32 / 4096.0).clamp(0.0, 1.0)
                                 };
+                                let sh_hist = if self.show_vram_sparkline {
+                                    Some(self.shared_history.as_slice())
+                                } else {
+                                    None
+                                };
                                 telemetry_meter(
-                                    ui, pal, "Shared", &sh_val, sh_ratio, 134.0, None, &tip,
+                                    ui, pal, "Shared", &sh_val, sh_ratio, 134.0, sh_hist, &tip,
                                 );
                             }
 

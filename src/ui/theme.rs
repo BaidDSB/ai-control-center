@@ -376,19 +376,35 @@ pub(crate) fn pill_switch(
     tip: &str,
 ) -> bool {
     let label = if *value { on_text } else { off_text };
-    let fill = if *value {
-        if edit_mode {
+    let btn = if pal.is_oled {
+        let on_col = if edit_mode {
             pal.edit_hl
         } else {
-            egui::Color32::from_rgb(16, 125, 78)
-        }
+            egui::Color32::from_rgb(16, 185, 129)
+        };
+        let (fg, border) = if *value {
+            (on_col, on_col)
+        } else {
+            (pal.muted, pal.item_border)
+        };
+        egui::Button::new(egui::RichText::new(label).strong().color(fg))
+            .fill(egui::Color32::BLACK)
+            .stroke(egui::Stroke::new(if *value { 1.25 } else { 1.0 }, border))
+            .corner_radius(egui::CornerRadius::same(6))
     } else {
-        pal.btn_idle
+        let fill = if *value {
+            if edit_mode {
+                pal.edit_hl
+            } else {
+                egui::Color32::from_rgb(16, 125, 78)
+            }
+        } else {
+            pal.btn_idle
+        };
+        egui::Button::new(egui::RichText::new(label).strong().color(contrast_on(fill)))
+            .fill(fill)
+            .corner_radius(egui::CornerRadius::same(6))
     };
-    let text_color = contrast_on(fill);
-    let btn = egui::Button::new(egui::RichText::new(label).strong().color(text_color))
-        .fill(fill)
-        .corner_radius(egui::CornerRadius::same(14));
     let resp = ui.add(btn);
     let resp = if tip.is_empty() {
         resp

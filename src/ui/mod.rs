@@ -22,7 +22,9 @@ use fonts::semibold_family;
 use inspector::{render_advanced_inspector, render_schema_spec_inspector, render_spec_inspector};
 use nav::{render_nav_rail, AppView, NavRailInput};
 use setup::{render_engines_setup, render_lan_nodes_setup, render_paths_setup};
-use widgets::{elevated_card, fluent_setting_row, ghost_badge, segmented_toggle};
+use widgets::{
+    elevated_card, fluent_setting_row, ghost_badge, push_telemetry_sample, segmented_toggle,
+};
 
 use runtime::{
     active_backend_info, init_running_state, launch_routing_set_detailed,
@@ -117,6 +119,10 @@ struct ControlCenterApp {
     nav_expanded: bool,
     show_error_log: bool,
     show_plain_hints: bool,
+    show_vram_sparkline: bool,
+    last_tele_seq: u64,
+    vram_history: Vec<f32>,
+    shared_history: Vec<f32>,
     show_tools_menu: bool,
     right_drawer: Option<RightDrawerTab>,
     code_scope: CodePreviewScope,
@@ -385,6 +391,10 @@ impl ControlCenterApp {
          nav_expanded: true,
          show_error_log: false,
          show_plain_hints: true,
+         show_vram_sparkline: false,
+         last_tele_seq: 0,
+         vram_history: Vec::with_capacity(24),
+         shared_history: Vec::with_capacity(24),
          show_tools_menu: false,
          right_drawer: None,
          code_scope: CodePreviewScope::RoutingSet,
@@ -1055,7 +1065,22 @@ impl eframe::App for ControlCenterApp {
             .routing_sets
             .get(self.cfg.selected_set_idx)
             .and_then(|s| self.session_initial_pid.get(&s.id).map(|id| id.as_str()));
-        let live_rpc_online = self.current_telemetry().rpc_online;
+        let tele_tick = self.current_telemetry();
+        if tele_tick.poll_seq != self.last_tele_seq
+            && let Some(ref gpu) = tele_tick.gpu_vram
+        {
+            self.last_tele_seq = tele_tick.poll_seq;
+            push_telemetry_sample(&mut self.vram_history, gpu.usage_ratio() as f32, 24);
+            if let Some(sh_used) = gpu.shared_used_mib {
+                let sh_ratio = if let Some(st) = gpu.shared_total_mib.filter(|&v| v > 0) {
+                    sh_used as f32 / st as f32
+                } else {
+                    sh_used as f32 / 4096.0
+                };
+                push_telemetry_sample(&mut self.shared_history, sh_ratio, 24);
+            }
+        }
+        let live_rpc_online = tele_tick.rpc_online;
         let drawer_out = render_right_drawer(
             ui,
             pal,
@@ -2854,6 +2879,20 @@ impl eframe::App for ControlCenterApp {
                                                 "Show helpful inline guidance tags inside the Profile Inspector.",
                                                 |ui| {
                                                     ui.checkbox(&mut self.show_plain_hints, "");
+                                                },
+                                            );
+
+                                            ui.add_space(10.0);
+                                            ui.separator();
+                                            ui.add_space(10.0);
+
+                                            fluent_setting_row(
+                                                ui,
+                                                pal,
+                                                "VRAM / Shared 60s Sparkline",
+                                                "Display a rolling 24-sample sparkline (updated every 2.5s, 0% idle CPU) instead of solid telemetry bars.",
+                                                |ui| {
+                                                    ui.checkbox(&mut self.show_vram_sparkline, "");
                                                 },
                                             );
 

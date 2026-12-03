@@ -531,3 +531,211 @@ pub(crate) fn telemetry_meter(
         resp.on_hover_text(hover_text);
     }
 }
+/// Multi-widget Blender-style 2-column property row:
+/// Option name + monospace flag aligned on the LEFT, multi-widget control group cleanly aligned on the RIGHT half.
+pub(crate) fn property_row_wide(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    label: &str,
+    flag_hint: Option<&str>,
+    tooltip: &str,
+    add_controls: impl FnOnce(&mut egui::Ui),
+) {
+    let total_w = ui.available_width().max(260.0);
+    let label_w = (total_w * 0.36).clamp(135.0, 230.0);
+    let ctrl_w = (total_w - label_w - 10.0).max(120.0);
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(label_w, 24.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                let mut lresp = ui.add(
+                    egui::Label::new(egui::RichText::new(label).size(12.0).color(pal.text))
+                        .truncate()
+                        .selectable(false),
+                );
+                if let Some(flag) = flag_hint
+                    && !flag.is_empty()
+                {
+                    let fresp = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(flag)
+                                .size(10.5)
+                                .monospace()
+                                .color(pal.muted),
+                        )
+                        .selectable(false),
+                    );
+                    lresp = lresp.union(fresp);
+                }
+                if !tooltip.is_empty() {
+                    lresp.on_hover_text(tooltip);
+                }
+            },
+        );
+        ui.allocate_ui_with_layout(
+            egui::vec2(ctrl_w, 0.0),
+            egui::Layout::top_down(egui::Align::Max),
+            |ui| {
+                ui.set_min_width(ctrl_w);
+                ui.set_max_width(ctrl_w);
+                ui.horizontal_wrapped(|ui| {
+                    add_controls(ui);
+                });
+            },
+        );
+    });
+}
+
+/// Collapsible recessed sub-card for Inspector sections (Blender / Fluent interior panel).
+pub(crate) fn inspector_section(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    default_open: bool,
+    add_body: impl FnOnce(&mut egui::Ui),
+) {
+    recessed_subcard(ui, pal, |ui| {
+        ui.set_min_width(ui.available_width());
+        egui::CollapsingHeader::new(
+            egui::RichText::new(title)
+                .size(12.5)
+                .family(semibold_family())
+                .color(pal.text),
+        )
+        .id_salt(id_salt)
+        .default_open(default_open)
+        .show(ui, |ui| {
+            ui.add_space(4.0);
+            add_body(ui);
+        });
+    });
+    ui.add_space(6.0);
+}
+
+/// Mission Center segmented Pre-Launch VRAM Estimator bar (Weights | KV Cache | Overhead vs GPU capacity).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn vram_budget_bar(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    weights_gb: f64,
+    kv_gb: f64,
+    overhead_gb: f64,
+    ram_offload_gb: f64,
+    cap_gb: Option<f64>,
+    is_approximate: bool,
+    fit_tag: &str,
+    fit_col: egui::Color32,
+) {
+    let total_gb = weights_gb + kv_gb + overhead_gb;
+    let approx = if is_approximate { "~" } else { "" };
+    let denom = cap_gb.filter(|&c| c > 0.1).unwrap_or_else(|| total_gb.max(1.0));
+
+    let col_w = pal.accent;
+    let col_kv = egui::Color32::from_rgb(6, 182, 212); // Cyan
+    let col_oh = egui::Color32::from_rgb(245, 158, 11); // Amber
+
+    recessed_subcard(ui, pal, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("Est. VRAM: {approx}{total_gb:.1} GB"))
+                        .size(11.5)
+                        .monospace()
+                        .color(fit_col),
+                )
+                .selectable(false),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "(Weights {weights_gb:.1} + KV {kv_gb:.1} + Buf {overhead_gb:.1} GB)"
+                    ))
+                    .size(10.5)
+                    .monospace()
+                    .color(pal.muted),
+                )
+                .selectable(false),
+            );
+            if ram_offload_gb >= 0.05 {
+                ghost_badge(
+                    ui,
+                    pal,
+                    egui::Color32::from_rgb(168, 85, 247),
+                    &format!("RAM Offload: {ram_offload_gb:.1} GB"),
+                );
+            }
+            if !fit_tag.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ghost_badge(ui, pal, fit_col, fit_tag);
+                });
+            }
+        });
+
+        ui.add_space(4.0);
+        let bar_w = ui.available_width().max(120.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(bar_w, 7.0), egui::Sense::hover());
+        if ui.is_rect_visible(rect) {
+            let track = if pal.is_oled {
+                egui::Color32::BLACK
+            } else {
+                pal.card_bg
+            };
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(3), track);
+            ui.painter().rect_stroke(
+                rect,
+                egui::CornerRadius::same(3),
+                egui::Stroke::new(1.0, pal.item_border),
+                egui::StrokeKind::Inside,
+            );
+
+            let mut x = rect.left() + 1.0;
+            let max_x = rect.right() - 1.0;
+            let usable = (rect.width() - 2.0).max(1.0);
+            for &(seg_gb, seg_col) in &[(weights_gb, col_w), (kv_gb, col_kv), (overhead_gb, col_oh)] {
+                if seg_gb <= 0.0 || x >= max_x {
+                    continue;
+                }
+                let seg_w = ((seg_gb / denom) as f32 * usable).clamp(2.0, max_x - x);
+                let srect = egui::Rect::from_min_max(
+                    egui::pos2(x, rect.top() + 1.0),
+                    egui::pos2((x + seg_w).min(max_x), rect.bottom() - 1.0),
+                );
+                ui.painter()
+                    .rect_filled(srect, egui::CornerRadius::same(2), seg_col);
+                x += seg_w;
+            }
+        }
+    });
+}
+
+/// Push one normalized [0.0..=1.0] sample into a fixed-cap ring buffer (used by 2.5s telemetry ticks).
+pub(crate) fn push_telemetry_sample(buf: &mut Vec<f32>, val: f32, cap: usize) {
+    if cap == 0 {
+        return;
+    }
+    if buf.len() >= cap {
+        let excess = buf.len() + 1 - cap;
+        buf.drain(0..excess);
+    }
+    buf.push(val.clamp(0.0, 1.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_ring_buffer_caps_and_clamps_samples() {
+        let mut buf = Vec::new();
+        for i in 0..30 {
+            push_telemetry_sample(&mut buf, (i as f32) * 0.1 - 0.5, 24);
+        }
+        assert_eq!(buf.len(), 24);
+        assert!(buf.iter().all(|&v| (0.0..=1.0).contains(&v)));
+        assert_eq!(*buf.last().unwrap(), 1.0);
+    }
+}
