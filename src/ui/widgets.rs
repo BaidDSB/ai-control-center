@@ -598,14 +598,17 @@ pub(crate) fn property_row_wide(
             },
         );
         ui.allocate_ui_with_layout(
-            egui::vec2(ctrl_w, 0.0),
+            egui::vec2(ctrl_w, 24.0),
             egui::Layout::top_down(egui::Align::Max),
             |ui| {
                 ui.set_min_width(ctrl_w);
                 ui.set_max_width(ctrl_w);
-                ui.horizontal_wrapped(|ui| {
-                    add_controls(ui);
-                });
+                ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
+                    |ui| {
+                        add_controls(ui);
+                    },
+                );
             },
         );
     });

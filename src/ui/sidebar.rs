@@ -1,7 +1,7 @@
 use super::fonts::semibold_family;
 use super::theme::{
-    contrast_on, engine_badge_color_for, file_dialog_in, pasteable_singleline, themed_card,
-    UiPalette, ENGINE_COLOR_PALETTE,
+    contrast_on, engine_badge_color_for, file_dialog_in, pasteable_singleline, UiPalette,
+    ENGINE_COLOR_PALETTE,
 };
 use super::widgets::{accordion_group_header, elevated_card, ghost_badge, recessed_subcard};
 use crate::config::{
@@ -81,9 +81,9 @@ pub(crate) fn render_routing_sets_card(
         |ui| {
             ui.set_min_width(left_workspace_w);
             ui.set_max_width(left_workspace_w);
-            // TOP CARD: ROUTING SETS BAR
-            themed_card(pal).show(ui, |ui| {
-                let inner_w = (left_workspace_w - 26.0).max(200.0);
+            // EMBEDDED ROUTING SETS CONTENT (inside unified Launch & Routing card)
+            egui::Frame::NONE.show(ui, |ui| {
+                let inner_w = (left_workspace_w - 4.0).max(200.0);
                 ui.set_min_width(inner_w);
                 ui.set_max_width(inner_w);
                 let hdr_col = if edit_mode { pal.edit_hl } else { pal.muted };

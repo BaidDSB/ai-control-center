@@ -512,7 +512,6 @@ pub(crate) fn render_hamburger_drawer(
                         .clicked()
                         {
                             act.select_view = Some(AppView::Dashboard);
-                            act.close_menu = true;
                         }
                         ui.add_space(4.0);
                         ui.separator();
@@ -539,7 +538,6 @@ pub(crate) fn render_hamburger_drawer(
                             } else {
                                 view
                             });
-                            act.close_menu = true;
                         }
                     }
 
@@ -566,7 +564,6 @@ pub(crate) fn render_hamburger_drawer(
                     .clicked()
                     {
                         act.toggle_edit_mode = true;
-                        act.close_menu = true;
                     }
 
                     let hints_col = egui::Color32::from_rgb(16, 185, 129);
@@ -589,7 +586,6 @@ pub(crate) fn render_hamburger_drawer(
                     .clicked()
                     {
                         act.toggle_hints = true;
-                        act.close_menu = true;
                     }
 
                     if drawer_nav_item(
@@ -606,7 +602,6 @@ pub(crate) fn render_hamburger_drawer(
                     .clicked()
                     {
                         act.toggle_code_drawer = true;
-                        act.close_menu = true;
                     }
 
                     if cfg!(feature = "plus")
@@ -624,7 +619,6 @@ pub(crate) fn render_hamburger_drawer(
                         .clicked()
                     {
                         act.toggle_help_drawer = true;
-                        act.close_menu = true;
                     }
 
                     let err_badge_txt = if input.err_count > 0 {
@@ -652,7 +646,6 @@ pub(crate) fn render_hamburger_drawer(
                     .clicked()
                     {
                         act.toggle_error_log = true;
-                        act.close_menu = true;
                     }
                 });
         });

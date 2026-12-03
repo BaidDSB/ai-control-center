@@ -1,8 +1,8 @@
 use super::console::{console_notifier, llama_vp_id, owu_vp_id};
 use super::fonts::semibold_family;
 use super::nav::{hamburger_toggle_button, AppView};
-use super::theme::{contrast_on, UiPalette};
-use super::widgets::{elevated_card, ghost_badge, status_dot_pill, telemetry_meter};
+use super::theme::{blend_color, contrast_on, UiPalette};
+use super::widgets::{ghost_badge, status_dot_pill, telemetry_meter};
 use super::{effective_app_title, ControlCenterApp};
 #[cfg(feature = "plus")]
 use crate::config::ThemeMode;
@@ -15,6 +15,90 @@ use crate::runtime::{
 use eframe::egui;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+
+fn compact_strip_card(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    border_override: Option<egui::Color32>,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let border = border_override.unwrap_or(pal.card_border);
+    egui::Frame::NONE
+        .fill(pal.card_bg)
+        .stroke(egui::Stroke::new(1.0, border))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, add_contents);
+}
+
+fn tools_dropdown_button(ui: &mut egui::Ui, pal: UiPalette, open: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(72.0, 24.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let fill = if pal.is_oled {
+            egui::Color32::BLACK
+        } else if open {
+            blend_color(pal.card_bg, pal.accent, 0.16)
+        } else if hovered {
+            pal.row_hover
+        } else {
+            pal.btn_idle
+        };
+        let border = if open || hovered {
+            pal.accent
+        } else {
+            pal.item_border
+        };
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(6), fill);
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(if open || hovered { 1.25 } else { 1.0 }, border),
+            egui::StrokeKind::Inside,
+        );
+
+        let txt_col = if open {
+            pal.accent
+        } else if hovered || pal.is_oled {
+            pal.text
+        } else {
+            pal.btn_idle_text
+        };
+        let g = ui.painter().layout_no_wrap(
+            "Tools".to_string(),
+            egui::FontId::new(11.5, semibold_family()),
+            txt_col,
+        );
+        let tx = rect.left() + 10.0;
+        let ty = rect.center().y - g.size().y * 0.5;
+        ui.painter().galley(egui::pos2(tx, ty), g, txt_col);
+
+        let arrow_col = if pal.is_light && contrast_on(pal.accent) != egui::Color32::WHITE {
+            blend_color(egui::Color32::from_rgb(36, 32, 27), pal.accent, 0.70)
+        } else {
+            pal.accent
+        };
+        let cx = rect.right() - 13.0;
+        let cy = rect.center().y;
+        let pts = if open {
+            vec![
+                egui::pos2(cx, cy - 3.5),
+                egui::pos2(cx - 4.5, cy + 3.0),
+                egui::pos2(cx + 4.5, cy + 3.0),
+            ]
+        } else {
+            vec![
+                egui::pos2(cx - 4.5, cy - 2.5),
+                egui::pos2(cx + 4.5, cy - 2.5),
+                egui::pos2(cx, cy + 4.0),
+            ]
+        };
+        ui.painter()
+            .add(egui::Shape::convex_polygon(pts, arrow_col, egui::Stroke::NONE));
+    }
+    resp
+}
 
 fn strip_button(
     pal: UiPalette,
@@ -86,7 +170,7 @@ impl ControlCenterApp {
             |ui| {
                 ui.set_min_width(hdr_w);
                 ui.set_max_width(hdr_w);
-                elevated_card(ui, pal, strip1_border, |ui| {
+                compact_strip_card(ui, pal, strip1_border, |ui| {
                     let h_in = (hdr_w - 26.0).max(240.0);
                     ui.set_min_width(h_in);
                     ui.set_max_width(h_in);
@@ -439,7 +523,7 @@ impl ControlCenterApp {
             },
         );
 
-        ui.add_space(6.0);
+        ui.add_space(4.0);
 
         // =========================================================================
         // STRIP 2: TELEMETRY (VRAM / SHARED), SECONDARY NODE / RPC & TOOLS
@@ -450,7 +534,7 @@ impl ControlCenterApp {
             |ui| {
                 ui.set_min_width(hdr_w);
                 ui.set_max_width(hdr_w);
-                elevated_card(ui, pal, None, |ui| {
+                compact_strip_card(ui, pal, None, |ui| {
                     let h_in = (hdr_w - 26.0).max(240.0);
                     ui.set_min_width(h_in);
                     ui.set_max_width(h_in);
@@ -664,19 +748,9 @@ impl ControlCenterApp {
                             }
                         }
 
-                        // TOOLS POPOVER BUTTON (RIGHT-ALIGNED)
+                        // TOOLS POPOVER BUTTON (RIGHT-ALIGNED, FILLED ACCENT DOWNWARD ARROW)
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let tools_lbl = if self.show_tools_menu {
-                                "Tools ^".to_string()
-                            } else {
-                                "Tools v".to_string()
-                            };
-                            let tools_resp = ui.add(strip_button(
-                                pal,
-                                tools_lbl,
-                                self.show_tools_menu,
-                                pal.accent,
-                            ));
+                            let tools_resp = tools_dropdown_button(ui, pal, self.show_tools_menu);
                             tools_btn_rect = Some(tools_resp.rect);
                             if tools_resp.clicked() {
                                 self.show_tools_menu = !self.show_tools_menu;

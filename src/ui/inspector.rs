@@ -72,23 +72,6 @@ pub(crate) fn render_spec_inspector(
                 Some("-m"),
                 "Primary GGUF weight file inside your Models Folder.",
                 |ui| {
-                    let prev_model = spec.model_rel_path.clone();
-                    egui::ComboBox::from_id_salt((id_salt, "gguf_combo"))
-                        .width(275.0)
-                        .selected_text(&spec.model_rel_path)
-                        .show_ui(ui, |ui| {
-                            for m in scanned_models.iter() {
-                                ui.selectable_value(&mut spec.model_rel_path, m.clone(), m);
-                            }
-                        });
-                    if spec.model_rel_path != prev_model {
-                        *trigger_save_msg =
-                            Some(format!("Updated GGUF file to '{}'.", spec.model_rel_path));
-                    }
-                    if ui.button("Rescan").clicked() {
-                        *scanned_models = scan_gguf_models(models_dir);
-                        gguf_cache.clear();
-                    }
                     if ui.button("Pick...").clicked()
                         && let Some(p) = file_dialog_in(models_dir)
                             .add_filter("GGUF", &["gguf", "GGUF"])
@@ -102,6 +85,23 @@ pub(crate) fn render_spec_inspector(
                         *trigger_save_msg =
                             Some(format!("Linked GGUF '{}'.", spec.model_rel_path));
                     }
+                    if ui.button("Rescan").clicked() {
+                        *scanned_models = scan_gguf_models(models_dir);
+                        gguf_cache.clear();
+                    }
+                    let prev_model = spec.model_rel_path.clone();
+                    egui::ComboBox::from_id_salt((id_salt, "gguf_combo"))
+                        .width(275.0)
+                        .selected_text(&spec.model_rel_path)
+                        .show_ui(ui, |ui| {
+                            for m in scanned_models.iter() {
+                                ui.selectable_value(&mut spec.model_rel_path, m.clone(), m);
+                            }
+                        });
+                    if spec.model_rel_path != prev_model {
+                        *trigger_save_msg =
+                            Some(format!("Updated GGUF file to '{}'.", spec.model_rel_path));
+                    }
                 },
             );
 
@@ -112,8 +112,8 @@ pub(crate) fn render_spec_inspector(
                 Some("--alias"),
                 "Sets the model ID shown in Open WebUI & llama-swap routing.",
                 |ui| {
-                    ui.checkbox(&mut spec.use_alias, "Enable");
                     pasteable_singleline(ui, &mut spec.alias, 200.0, "Model alias...");
+                    ui.checkbox(&mut spec.use_alias, "Enable");
                 },
             );
 
@@ -156,20 +156,41 @@ pub(crate) fn render_spec_inspector(
             Some("--mmproj"),
             "Enable multimodal/vision support (--mmproj <path>). Set a dedicated mmproj folder in Setup -> Paths & Folders.",
             |ui| {
-                if ui.checkbox(&mut spec.use_mmproj, "Enable").changed()
-                    && spec.use_mmproj
-                    && spec.mmproj_rel_path.trim().is_empty()
-                    && let Some(auto_pick) =
-                        suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
-                {
-                    spec.mmproj_rel_path = auto_pick;
-                }
                 if spec.use_mmproj {
                     let eff_mm_dir = if mmproj_dir.trim().is_empty() {
                         models_dir
                     } else {
                         mmproj_dir
                     };
+                    if ui
+                        .button("Pick...")
+                        .on_hover_text("Pick any mmproj .gguf file from disk.")
+                        .clicked()
+                        && let Some(p) = file_dialog_in(eff_mm_dir)
+                            .add_filter("GGUF", &["gguf", "GGUF"])
+                            .pick_file()
+                    {
+                        spec.mmproj_rel_path = p
+                            .strip_prefix(eff_mm_dir)
+                            .map(|r| r.to_string_lossy().to_string())
+                            .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                    }
+                    if ui
+                        .button("Rescan")
+                        .on_hover_text("Rescan mmproj folder for .gguf files.")
+                        .clicked()
+                    {
+                        *scanned_mmproj = scan_gguf_models(eff_mm_dir);
+                    }
+                    if ui
+                        .button("Auto")
+                        .on_hover_text("Auto-match the closest mmproj .gguf for this model.")
+                        .clicked()
+                        && let Some(best) =
+                            suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
+                    {
+                        spec.mmproj_rel_path = best;
+                    }
                     let sel_txt = if spec.mmproj_rel_path.trim().is_empty() {
                         "(Select mmproj .gguf...)"
                     } else {
@@ -184,35 +205,14 @@ pub(crate) fn render_spec_inspector(
                                 ui.selectable_value(&mut spec.mmproj_rel_path, m.clone(), m);
                             }
                         });
-                    if ui
-                        .button("Auto")
-                        .on_hover_text("Auto-match the closest mmproj .gguf for this model.")
-                        .clicked()
-                        && let Some(best) =
-                            suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
-                    {
-                        spec.mmproj_rel_path = best;
-                    }
-                    if ui
-                        .button("Rescan")
-                        .on_hover_text("Rescan mmproj folder for .gguf files.")
-                        .clicked()
-                    {
-                        *scanned_mmproj = scan_gguf_models(eff_mm_dir);
-                    }
-                    if ui
-                        .button("Pick...")
-                        .on_hover_text("Pick any mmproj .gguf file from disk.")
-                        .clicked()
-                        && let Some(p) = file_dialog_in(eff_mm_dir)
-                            .add_filter("GGUF", &["gguf", "GGUF"])
-                            .pick_file()
-                    {
-                        spec.mmproj_rel_path = p
-                            .strip_prefix(eff_mm_dir)
-                            .map(|r| r.to_string_lossy().to_string())
-                            .unwrap_or_else(|_| p.to_string_lossy().to_string());
-                    }
+                }
+                if ui.checkbox(&mut spec.use_mmproj, "Enable").changed()
+                    && spec.use_mmproj
+                    && spec.mmproj_rel_path.trim().is_empty()
+                    && let Some(auto_pick) =
+                        suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
+                {
+                    spec.mmproj_rel_path = auto_pick;
                 }
             },
         );
@@ -306,6 +306,10 @@ pub(crate) fn render_spec_inspector(
         |ui| {
             let ngl_tip = "GPU Layers (-ngl): How many transformer blocks sit in GPU VRAM.\nUP: Faster tok/s, uses more VRAM.\nDOWN: Frees VRAM for bigger context.";
             property_row_wide(ui, pal, "GPU Layers", Some("-ngl"), ngl_tip, |ui| {
+                if spec.ngl_mode == "custom" {
+                    ui.add(egui::DragValue::new(&mut spec.ngl_layers).range(0..=999))
+                        .on_hover_text(ngl_tip);
+                }
                 egui::ComboBox::from_id_salt((id_salt, "ngl"))
                     .width(120.0)
                     .selected_text(&spec.ngl_mode)
@@ -314,14 +318,19 @@ pub(crate) fn render_spec_inspector(
                             ui.selectable_value(&mut spec.ngl_mode, choice.clone(), choice);
                         }
                     });
-                if spec.ngl_mode == "custom" {
-                    ui.add(egui::DragValue::new(&mut spec.ngl_layers).range(0..=999))
-                        .on_hover_text(ngl_tip);
-                }
             });
 
             let fit_tip = "Auto-Fit (-fit): Automatic VRAM balancer.\nON: Protects against OOM.\nOFF: Strict mode — obeys exact -c and -ngl.";
             property_row_wide(ui, pal, "Auto-Fit Balancer", Some("-fit"), fit_tip, |ui| {
+                if spec.fit_mode == "on" {
+                    ui.add(
+                        egui::DragValue::new(&mut spec.fit_target_mib)
+                            .range(256..=4096)
+                            .speed(64),
+                    )
+                    .on_hover_text(fit_tip);
+                    ui.label(egui::RichText::new("Margin MiB:").size(11.0).color(pal.muted));
+                }
                 egui::ComboBox::from_id_salt((id_salt, "fit"))
                     .width(145.0)
                     .selected_text(&spec.fit_mode)
@@ -335,15 +344,6 @@ pub(crate) fn render_spec_inspector(
                             ui.selectable_value(&mut spec.fit_mode, choice.clone(), lbl);
                         }
                     });
-                if spec.fit_mode == "on" {
-                    ui.label(egui::RichText::new("Margin MiB:").size(11.0).color(pal.muted));
-                    ui.add(
-                        egui::DragValue::new(&mut spec.fit_target_mib)
-                            .range(256..=4096)
-                            .speed(64),
-                    )
-                    .on_hover_text(fit_tip);
-                }
             });
 
             plain_help_row(
@@ -377,6 +377,11 @@ pub(crate) fn render_spec_inspector(
                     Some("--n-cpu-moe"),
                     "All MoE on CPU (-cmoe) vs exact --n-cpu-moe layer count.",
                     |ui| {
+                        if !spec.all_moe_cpu {
+                            ui.add(egui::DragValue::new(&mut spec.n_cpu_moe).range(1..=99))
+                                .on_hover_text(moe_tip);
+                            ui.label(egui::RichText::new("Layers:").size(11.0).color(pal.muted));
+                        }
                         pill_switch(
                             ui,
                             &mut spec.all_moe_cpu,
@@ -386,11 +391,6 @@ pub(crate) fn render_spec_inspector(
                             pal,
                             "All MoE on CPU (-cmoe) vs exact --n-cpu-moe count.",
                         );
-                        if !spec.all_moe_cpu {
-                            ui.label(egui::RichText::new("Layers:").size(11.0).color(pal.muted));
-                            ui.add(egui::DragValue::new(&mut spec.n_cpu_moe).range(1..=99))
-                                .on_hover_text(moe_tip);
-                        }
                     },
                 );
 
@@ -479,15 +479,6 @@ pub(crate) fn render_spec_inspector(
                 Some("--rpc"),
                 "Pools remote GPU VRAM from the centralized Secondary Node configured in Setup -> LAN & Nodes.",
                 |ui| {
-                    pill_switch(
-                        ui,
-                        &mut spec.use_rpc,
-                        "RPC: ON",
-                        "RPC: OFF",
-                        edit_mode,
-                        pal,
-                        "Pools remote GPU VRAM from the Secondary Node.",
-                    );
                     if spec.use_rpc {
                         if let Some(ep) = secondary_rpc_ep {
                             ghost_badge(ui, pal, c_vram, &format!("-> {ep}"));
@@ -502,6 +493,15 @@ pub(crate) fn render_spec_inspector(
                         };
                         ghost_badge(ui, pal, pair_col, &format!("Paired Twin for: {partner}"));
                     }
+                    pill_switch(
+                        ui,
+                        &mut spec.use_rpc,
+                        "RPC: ON",
+                        "RPC: OFF",
+                        edit_mode,
+                        pal,
+                        "Pools remote GPU VRAM from the Secondary Node.",
+                    );
                 },
             );
 
@@ -557,6 +557,14 @@ pub(crate) fn render_spec_inspector(
                                 .find(|(id, _)| id == &spec.rpc_fallback_profile_id)
                                 .map(|(_, lbl)| lbl.as_str())
                                 .unwrap_or("(Select local non-RPC profile...)");
+                            if let Some((_, twin_lbl)) = local_twin_candidates
+                                .iter()
+                                .find(|(id, _)| id == &spec.rpc_fallback_profile_id)
+                            {
+                                ghost_badge(ui, pal, c_speed, &format!("Twin: {twin_lbl}"));
+                            } else {
+                                ghost_badge(ui, pal, c_qual, "Pick a local twin");
+                            }
                             egui::ComboBox::from_id_salt((id_salt, "rpc_twin_combo"))
                                 .width(225.0)
                                 .selected_text(sel_label)
@@ -574,14 +582,6 @@ pub(crate) fn render_spec_inspector(
                                         );
                                     }
                                 });
-                            if let Some((_, twin_lbl)) = local_twin_candidates
-                                .iter()
-                                .find(|(id, _)| id == &spec.rpc_fallback_profile_id)
-                            {
-                                ghost_badge(ui, pal, c_speed, &format!("Twin: {twin_lbl}"));
-                            } else {
-                                ghost_badge(ui, pal, c_qual, "Pick a local twin");
-                            }
                         },
                     );
                 }
@@ -607,6 +607,24 @@ pub(crate) fn render_spec_inspector(
         |ui| {
             let ctx_tip = "Context Size (-c): Total conversation memory in tokens. Also replaces {ctx} in custom engines like RustingStrata.";
             property_row_wide(ui, pal, "Context Size", Some("-c"), ctx_tip, |ui| {
+                for &(lbl, val) in &[
+                    ("256k", 262144u32),
+                    ("128k", 131072),
+                    ("64k", 65536),
+                    ("32k", 32768),
+                    ("16k", 16384),
+                    ("8k", 8192),
+                ] {
+                    if ui.small_button(lbl).clicked() {
+                        spec.ctx_size = val;
+                    }
+                }
+                ui.add(
+                    egui::DragValue::new(&mut spec.ctx_size)
+                        .range(2048..=1_048_576)
+                        .speed(1024),
+                )
+                .on_hover_text(ctx_tip);
                 egui::ComboBox::from_id_salt((id_salt, "ctx"))
                     .selected_text(format!("Preset ({})", spec.ctx_size))
                     .width(120.0)
@@ -615,24 +633,6 @@ pub(crate) fn render_spec_inspector(
                             ui.selectable_value(&mut spec.ctx_size, c, c.to_string());
                         }
                     });
-                ui.add(
-                    egui::DragValue::new(&mut spec.ctx_size)
-                        .range(2048..=1_048_576)
-                        .speed(1024),
-                )
-                .on_hover_text(ctx_tip);
-                for &(lbl, val) in &[
-                    ("8k", 8192u32),
-                    ("16k", 16384),
-                    ("32k", 32768),
-                    ("64k", 65536),
-                    ("128k", 131072),
-                    ("256k", 262144),
-                ] {
-                    if ui.small_button(lbl).clicked() {
-                        spec.ctx_size = val;
-                    }
-                }
             });
 
             let kv_tip = "KV Cache Quantization (-ctk / -ctv): Higher (f16/q8_0) = sharper recall + more VRAM; Lower (q4_0/turbo3) = big VRAM savings.";
@@ -861,6 +861,7 @@ pub(crate) fn render_spec_inspector(
                     Some("--reasoning-format"),
                     "Tag format and preservation behavior for reasoning blocks.",
                     |ui| {
+                        ui.checkbox(&mut spec.reasoning_preserve, "Preserve Think");
                         egui::ComboBox::from_id_salt((id_salt, "rfmt"))
                             .selected_text(&spec.reasoning_format)
                             .width(105.0)
@@ -869,7 +870,6 @@ pub(crate) fn render_spec_inspector(
                                     ui.selectable_value(&mut spec.reasoning_format, rf.clone(), rf);
                                 }
                             });
-                        ui.checkbox(&mut spec.reasoning_preserve, "Preserve Think");
                     },
                 );
             }
@@ -883,6 +883,17 @@ pub(crate) fn render_spec_inspector(
                 Some("--spec-type"),
                 "Built-in speculative / MTP decoding acceleration.",
                 |ui| {
+                    if spec.effective_spec_type() != "off" {
+                        ui.add(
+                            egui::DragValue::new(&mut spec.mtp_draft_p_min)
+                                .range(0.0..=0.99)
+                                .speed(0.05)
+                                .fixed_decimals(2),
+                        );
+                        ui.label(egui::RichText::new("Min-P:").size(11.0).color(pal.muted));
+                        ui.add(egui::DragValue::new(&mut spec.mtp_draft_max).range(1..=16));
+                        ui.label(egui::RichText::new("Draft Max:").size(11.0).color(pal.muted));
+                    }
                     let mut cur_spec = spec.effective_spec_type().to_string();
                     let prev_spec = cur_spec.clone();
                     egui::ComboBox::from_id_salt((id_salt, "spectype"))
@@ -900,17 +911,6 @@ pub(crate) fn render_spec_inspector(
                     if cur_spec != prev_spec {
                         spec.set_spec_type(&cur_spec);
                     }
-                    if spec.effective_spec_type() != "off" {
-                        ui.label(egui::RichText::new("Draft Max:").size(11.0).color(pal.muted));
-                        ui.add(egui::DragValue::new(&mut spec.mtp_draft_max).range(1..=16));
-                        ui.label(egui::RichText::new("Min-P:").size(11.0).color(pal.muted));
-                        ui.add(
-                            egui::DragValue::new(&mut spec.mtp_draft_p_min)
-                                .range(0.0..=0.99)
-                                .speed(0.05)
-                                .fixed_decimals(2),
-                        );
-                    }
                 },
             );
 
@@ -923,22 +923,41 @@ pub(crate) fn render_spec_inspector(
                 mtp_tip,
                 |ui| {
                     let mut use_mtp_file = spec.is_mtp_draft_enabled();
-                    if ui.checkbox(&mut use_mtp_file, "Enable").changed() {
-                        spec.use_mtp_draft_model = Some(use_mtp_file);
-                        if use_mtp_file
-                            && spec.mtp_draft_model_rel.trim().is_empty()
-                            && let Some(auto_pick) =
-                                suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mtp, false)
-                        {
-                            spec.mtp_draft_model_rel = auto_pick;
-                        }
-                    }
                     if use_mtp_file {
                         let eff_mtp_dir = if mtp_dir.trim().is_empty() {
                             models_dir
                         } else {
                             mtp_dir
                         };
+                        if ui
+                            .button("Pick...")
+                            .on_hover_text("Pick any MTP / draft .gguf file from disk.")
+                            .clicked()
+                            && let Some(p) = file_dialog_in(eff_mtp_dir)
+                                .add_filter("GGUF", &["gguf", "GGUF"])
+                                .pick_file()
+                        {
+                            spec.mtp_draft_model_rel = p
+                                .strip_prefix(eff_mtp_dir)
+                                .map(|r| r.to_string_lossy().to_string())
+                                .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                        }
+                        if ui
+                            .button("Rescan")
+                            .on_hover_text("Rescan MTP / Draft folder for .gguf files.")
+                            .clicked()
+                        {
+                            *scanned_mtp = scan_gguf_models(eff_mtp_dir);
+                        }
+                        if ui
+                            .button("Auto")
+                            .on_hover_text("Auto-match the closest MTP / draft .gguf for this model.")
+                            .clicked()
+                            && let Some(best) =
+                                suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mtp, false)
+                        {
+                            spec.mtp_draft_model_rel = best;
+                        }
                         let sel_txt = if spec.mtp_draft_model_rel.trim().is_empty() {
                             "(Select MTP / draft .gguf...)"
                         } else {
@@ -957,34 +976,15 @@ pub(crate) fn render_spec_inspector(
                                     ui.selectable_value(&mut spec.mtp_draft_model_rel, m.clone(), m);
                                 }
                             });
-                        if ui
-                            .button("Auto")
-                            .on_hover_text("Auto-match the closest MTP / draft .gguf for this model.")
-                            .clicked()
-                            && let Some(best) =
+                    }
+                    if ui.checkbox(&mut use_mtp_file, "Enable").changed() {
+                        spec.use_mtp_draft_model = Some(use_mtp_file);
+                        if use_mtp_file
+                            && spec.mtp_draft_model_rel.trim().is_empty()
+                            && let Some(auto_pick) =
                                 suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mtp, false)
                         {
-                            spec.mtp_draft_model_rel = best;
-                        }
-                        if ui
-                            .button("Rescan")
-                            .on_hover_text("Rescan MTP / Draft folder for .gguf files.")
-                            .clicked()
-                        {
-                            *scanned_mtp = scan_gguf_models(eff_mtp_dir);
-                        }
-                        if ui
-                            .button("Pick...")
-                            .on_hover_text("Pick any MTP / draft .gguf file from disk.")
-                            .clicked()
-                            && let Some(p) = file_dialog_in(eff_mtp_dir)
-                                .add_filter("GGUF", &["gguf", "GGUF"])
-                                .pick_file()
-                        {
-                            spec.mtp_draft_model_rel = p
-                                .strip_prefix(eff_mtp_dir)
-                                .map(|r| r.to_string_lossy().to_string())
-                                .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                            spec.mtp_draft_model_rel = auto_pick;
                         }
                     }
                 },
@@ -1035,18 +1035,18 @@ pub(crate) fn render_spec_inspector(
                 Some("-b / -ub"),
                 "Logical batch size and physical micro-batch size for prompt processing.",
                 |ui| {
-                    ui.label(egui::RichText::new("Batch:").size(11.0).color(pal.muted));
-                    ui.add(
-                        egui::DragValue::new(&mut spec.batch_size)
-                            .range(128..=8192)
-                            .speed(128),
-                    );
-                    ui.label(egui::RichText::new("uBatch:").size(11.0).color(pal.muted));
                     ui.add(
                         egui::DragValue::new(&mut spec.ubatch_size)
                             .range(64..=4096)
                             .speed(64),
                     );
+                    ui.label(egui::RichText::new("uBatch:").size(11.0).color(pal.muted));
+                    ui.add(
+                        egui::DragValue::new(&mut spec.batch_size)
+                            .range(128..=8192)
+                            .speed(128),
+                    );
+                    ui.label(egui::RichText::new("Batch:").size(11.0).color(pal.muted));
                 },
             );
 
@@ -1057,10 +1057,10 @@ pub(crate) fn render_spec_inspector(
                 Some("-t / -tb"),
                 "Generation threads (-t) and batch/prefill threads (-tb, 0 = same as -t).",
                 |ui| {
-                    ui.label(egui::RichText::new("Gen (-t):").size(11.0).color(pal.muted));
-                    ui.add(egui::DragValue::new(&mut spec.threads).range(1..=32));
-                    ui.label(egui::RichText::new("Batch (-tb):").size(11.0).color(pal.muted));
                     ui.add(egui::DragValue::new(&mut spec.threads_batch).range(0..=32));
+                    ui.label(egui::RichText::new("Batch (-tb):").size(11.0).color(pal.muted));
+                    ui.add(egui::DragValue::new(&mut spec.threads).range(1..=32));
+                    ui.label(egui::RichText::new("Gen (-t):").size(11.0).color(pal.muted));
                 },
             );
 
@@ -1119,12 +1119,9 @@ pub(crate) fn render_spec_inspector(
                 None,
                 "For llama_cpp: appended at the end. For custom engines: used verbatim with {model}, {ctx}, {host}, {port}, {addr}.",
                 |ui| {
-                    pasteable_singleline(
-                        ui,
-                        &mut spec.extra_args,
-                        270.0,
-                        "Extra CLI flags or full custom engine command...",
-                    );
+                    if !spec.extra_args.is_empty() && ui.button("Clear").clicked() {
+                        spec.extra_args.clear();
+                    }
                     if ui.button("Paste").clicked()
                         && let Some(clip) = runtime::read_from_clipboard()
                     {
@@ -1138,9 +1135,12 @@ pub(crate) fn render_spec_inspector(
                             spec.extra_args.push_str(trimmed);
                         }
                     }
-                    if !spec.extra_args.is_empty() && ui.button("Clear").clicked() {
-                        spec.extra_args.clear();
-                    }
+                    pasteable_singleline(
+                        ui,
+                        &mut spec.extra_args,
+                        270.0,
+                        "Extra CLI flags or full custom engine command...",
+                    );
                 },
             );
 
@@ -1335,14 +1335,6 @@ fn render_live_sections(
                         Some(opt.cli_flag.as_str())
                     };
                     property_row(ui, pal, &opt.label, flag_opt, &opt.tooltip, |ui| {
-                        if show_hints && !opt.hint_tag.is_empty() {
-                            ghost_badge(
-                                ui,
-                                pal,
-                                tag_col,
-                                opt.hint_tag.trim_matches(['[', ']']),
-                            );
-                        }
                         match opt.kind_norm().to_ascii_lowercase().as_str() {
                             "bool" => {
                                 let default = opt.default_bool();
@@ -1465,6 +1457,14 @@ fn render_live_sections(
                                     }
                                 }
                             }
+                        }
+                        if show_hints && !opt.hint_tag.is_empty() {
+                            ghost_badge(
+                                ui,
+                                pal,
+                                tag_col,
+                                opt.hint_tag.trim_matches(['[', ']']),
+                            );
                         }
                     });
                     if show_hints && !opt.tooltip.is_empty() {
@@ -1669,31 +1669,6 @@ pub(crate) fn render_schema_spec_inspector(
                 Some(schema.model_flag),
                 "Model file filtered to formats supported by this engine.",
                 |ui| {
-                    let prev_model = spec.model_rel_path.clone();
-                    egui::ComboBox::from_id_salt((id_salt, "schema_model_combo", schema.schema_id))
-                        .width(270.0)
-                        .selected_text(&spec.model_rel_path)
-                        .show_ui(ui, |ui| {
-                            for m in &model_choices {
-                                ui.selectable_value(&mut spec.model_rel_path, m.clone(), m);
-                            }
-                        });
-                    if spec.model_rel_path != prev_model {
-                        *trigger_save_msg =
-                            Some(format!("Updated model file to '{}'.", spec.model_rel_path));
-                    }
-                    if ui.button("Rescan").clicked() {
-                        *scanned_models = scan_gguf_models(models_dir);
-                        model_choices = cached_models_for_format(
-                            ui,
-                            models_dir,
-                            schema.model_format,
-                            scanned_models,
-                            true,
-                        );
-                        let _ = &model_choices;
-                        gguf_cache.clear();
-                    }
                     if ui.button("Pick...").clicked()
                         && let Some(p) = file_dialog_in(models_dir)
                             .add_filter(
@@ -1710,6 +1685,31 @@ pub(crate) fn render_schema_spec_inspector(
                         *trigger_save_msg =
                             Some(format!("Linked model '{}'.", spec.model_rel_path));
                     }
+                    if ui.button("Rescan").clicked() {
+                        *scanned_models = scan_gguf_models(models_dir);
+                        model_choices = cached_models_for_format(
+                            ui,
+                            models_dir,
+                            schema.model_format,
+                            scanned_models,
+                            true,
+                        );
+                        let _ = &model_choices;
+                        gguf_cache.clear();
+                    }
+                    let prev_model = spec.model_rel_path.clone();
+                    egui::ComboBox::from_id_salt((id_salt, "schema_model_combo", schema.schema_id))
+                        .width(270.0)
+                        .selected_text(&spec.model_rel_path)
+                        .show_ui(ui, |ui| {
+                            for m in &model_choices {
+                                ui.selectable_value(&mut spec.model_rel_path, m.clone(), m);
+                            }
+                        });
+                    if spec.model_rel_path != prev_model {
+                        *trigger_save_msg =
+                            Some(format!("Updated model file to '{}'.", spec.model_rel_path));
+                    }
                 },
             );
 
@@ -1720,8 +1720,8 @@ pub(crate) fn render_schema_spec_inspector(
                 None,
                 "Sets the model ID exposed in Open WebUI & llama-swap routing.",
                 |ui| {
-                    ui.checkbox(&mut spec.use_alias, "Enable");
                     pasteable_singleline(ui, &mut spec.alias, 195.0, "Model alias...");
+                    ui.checkbox(&mut spec.use_alias, "Enable");
                 },
             );
 
@@ -1765,23 +1765,23 @@ pub(crate) fn render_schema_spec_inspector(
                 Some(schema.ctx_flag),
                 "Total token context window.",
                 |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut spec.ctx_size)
-                            .range(2048..=1_048_576)
-                            .speed(1024),
-                    );
                     for &(lbl, val) in &[
-                        ("8k", 8192u32),
-                        ("16k", 16384),
-                        ("32k", 32768),
-                        ("64k", 65536),
+                        ("256k", 262144u32),
                         ("128k", 131072),
-                        ("256k", 262144),
+                        ("64k", 65536),
+                        ("32k", 32768),
+                        ("16k", 16384),
+                        ("8k", 8192),
                     ] {
                         if ui.small_button(lbl).clicked() {
                             spec.ctx_size = val;
                         }
                     }
+                    ui.add(
+                        egui::DragValue::new(&mut spec.ctx_size)
+                            .range(2048..=1_048_576)
+                            .speed(1024),
+                    );
                 },
             );
         }
@@ -1807,20 +1807,32 @@ pub(crate) fn render_schema_spec_inspector(
                 Some(mm_flag),
                 "Attach a multimodal vision projector file.",
                 |ui| {
-                    if ui.checkbox(&mut spec.use_mmproj, "Enable").changed()
-                        && spec.use_mmproj
-                        && spec.mmproj_rel_path.trim().is_empty()
-                        && let Some(auto_pick) =
-                            suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
-                    {
-                        spec.mmproj_rel_path = auto_pick;
-                    }
                     if spec.use_mmproj {
                         let eff_mm_dir = if mmproj_dir.trim().is_empty() {
                             models_dir
                         } else {
                             mmproj_dir
                         };
+                        if ui.button("Pick...").clicked()
+                            && let Some(p) = file_dialog_in(eff_mm_dir)
+                                .add_filter("GGUF", &["gguf", "GGUF"])
+                                .pick_file()
+                        {
+                            spec.mmproj_rel_path = p
+                                .strip_prefix(eff_mm_dir)
+                                .or_else(|_| p.strip_prefix(models_dir))
+                                .map(|r| r.to_string_lossy().to_string())
+                                .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                        }
+                        if ui.button("Auto").clicked()
+                            && let Some(auto_pick) = suggest_matching_aux_gguf(
+                                &spec.model_rel_path,
+                                scanned_mmproj,
+                                true,
+                            )
+                        {
+                            spec.mmproj_rel_path = auto_pick;
+                        }
                         let sel_txt = if spec.mmproj_rel_path.trim().is_empty() {
                             "(Select mmproj .gguf...)"
                         } else {
@@ -1839,26 +1851,14 @@ pub(crate) fn render_schema_spec_inspector(
                                     ui.selectable_value(&mut spec.mmproj_rel_path, m.clone(), m);
                                 }
                             });
-                        if ui.button("Auto").clicked()
-                            && let Some(auto_pick) = suggest_matching_aux_gguf(
-                                &spec.model_rel_path,
-                                scanned_mmproj,
-                                true,
-                            )
-                        {
-                            spec.mmproj_rel_path = auto_pick;
-                        }
-                        if ui.button("Pick...").clicked()
-                            && let Some(p) = file_dialog_in(eff_mm_dir)
-                                .add_filter("GGUF", &["gguf", "GGUF"])
-                                .pick_file()
-                        {
-                            spec.mmproj_rel_path = p
-                                .strip_prefix(eff_mm_dir)
-                                .or_else(|_| p.strip_prefix(models_dir))
-                                .map(|r| r.to_string_lossy().to_string())
-                                .unwrap_or_else(|_| p.to_string_lossy().to_string());
-                        }
+                    }
+                    if ui.checkbox(&mut spec.use_mmproj, "Enable").changed()
+                        && spec.use_mmproj
+                        && spec.mmproj_rel_path.trim().is_empty()
+                        && let Some(auto_pick) =
+                            suggest_matching_aux_gguf(&spec.model_rel_path, scanned_mmproj, true)
+                    {
+                        spec.mmproj_rel_path = auto_pick;
                     }
                 },
             );
@@ -1878,10 +1878,24 @@ pub(crate) fn render_schema_spec_inspector(
                 "Optional external draft or MTP accelerator model.",
                 |ui| {
                     let mut draft_on = spec.is_mtp_draft_enabled();
-                    if ui.checkbox(&mut draft_on, "Enable").changed() {
-                        spec.use_mtp_draft_model = Some(draft_on);
-                        if draft_on
-                            && spec.mtp_draft_model_rel.trim().is_empty()
+                    if draft_on {
+                        let eff_mtp_dir = if mtp_dir.trim().is_empty() {
+                            models_dir
+                        } else {
+                            mtp_dir
+                        };
+                        if ui.button("Pick...").clicked()
+                            && let Some(p) = file_dialog_in(eff_mtp_dir)
+                                .add_filter("GGUF", &["gguf", "GGUF"])
+                                .pick_file()
+                        {
+                            spec.mtp_draft_model_rel = p
+                                .strip_prefix(eff_mtp_dir)
+                                .or_else(|_| p.strip_prefix(models_dir))
+                                .map(|r| r.to_string_lossy().to_string())
+                                .unwrap_or_else(|_| p.to_string_lossy().to_string());
+                        }
+                        if ui.button("Auto").clicked()
                             && let Some(auto_pick) = suggest_matching_aux_gguf(
                                 &spec.model_rel_path,
                                 scanned_mtp,
@@ -1890,13 +1904,6 @@ pub(crate) fn render_schema_spec_inspector(
                         {
                             spec.mtp_draft_model_rel = auto_pick;
                         }
-                    }
-                    if draft_on {
-                        let eff_mtp_dir = if mtp_dir.trim().is_empty() {
-                            models_dir
-                        } else {
-                            mtp_dir
-                        };
                         let sel_txt = if spec.mtp_draft_model_rel.trim().is_empty() {
                             "(Select draft/MTP .gguf...)"
                         } else {
@@ -1919,7 +1926,11 @@ pub(crate) fn render_schema_spec_inspector(
                                     );
                                 }
                             });
-                        if ui.button("Auto").clicked()
+                    }
+                    if ui.checkbox(&mut draft_on, "Enable").changed() {
+                        spec.use_mtp_draft_model = Some(draft_on);
+                        if draft_on
+                            && spec.mtp_draft_model_rel.trim().is_empty()
                             && let Some(auto_pick) = suggest_matching_aux_gguf(
                                 &spec.model_rel_path,
                                 scanned_mtp,
@@ -1927,17 +1938,6 @@ pub(crate) fn render_schema_spec_inspector(
                             )
                         {
                             spec.mtp_draft_model_rel = auto_pick;
-                        }
-                        if ui.button("Pick...").clicked()
-                            && let Some(p) = file_dialog_in(eff_mtp_dir)
-                                .add_filter("GGUF", &["gguf", "GGUF"])
-                                .pick_file()
-                        {
-                            spec.mtp_draft_model_rel = p
-                                .strip_prefix(eff_mtp_dir)
-                                .or_else(|_| p.strip_prefix(models_dir))
-                                .map(|r| r.to_string_lossy().to_string())
-                                .unwrap_or_else(|_| p.to_string_lossy().to_string());
                         }
                     }
                 },
