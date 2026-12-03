@@ -883,6 +883,16 @@ pub(crate) fn render_engines_setup(
                             {
                                 drafts.new_engine_label = stem.to_string_lossy().to_string();
                             }
+                            let inferred = config::infer_schema_id(
+                                &drafts.new_engine_label,
+                                "custom",
+                                &drafts.new_engine_exe,
+                            );
+                            if inferred != "generic_custom" {
+                                drafts.new_engine_kind = inferred.clone();
+                                drafts.new_engine_args =
+                                    config::default_args_for_schema(&inferred).to_string();
+                            }
                         }
                     }
                 });

@@ -168,9 +168,9 @@ pub fn default_args_for_schema(schema_id: &str) -> &'static str {
         "llama_cpp" => "",
         "rustingstrata" => "serve --model {model} --gpu --ctx {ctx} --addr {addr}",
         "polystrata" => "--engine strata-poly --model {model} --max-context {ctx} --port {port}",
-        "strata" => "--engine strata --model {model} --context {ctx} --port {port}",
+        "strata" => "--engine strata --model {model} --max-context {ctx} --port {port}",
         "basalt" => "serve {model} --max-context {ctx} --port {port}",
-        "maya" => "--model {model} --host {host} --port {port}",
+        "maya" => "--model {model} --max-context {ctx} --host {host} --port {port}",
         _ => "serve --model {model} --ctx {ctx} --addr {addr}",
     }
 }

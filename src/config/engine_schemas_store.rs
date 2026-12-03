@@ -516,7 +516,7 @@ impl EngineSchemasFile {
             engines.insert(s.schema_id.to_string(), LiveEngineSchema::from_static(s));
         }
         Self {
-            schema_version: 1,
+            schema_version: 2,
             llama_cpp: LlamaCppSchemaConfig::default(),
             engines,
         }
@@ -583,11 +583,78 @@ pub fn ensure_default_engine_schemas_file(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+fn merge_built_in_updates_if_older(parsed: &mut EngineSchemasFile) -> bool {
+    let builtin = EngineSchemasFile::built_in_default();
+    if parsed.schema_version >= builtin.schema_version {
+        return false;
+    }
+    // Upgrade Strata, Basalt, and Maya schemas non-destructively (add missing presets, sections, options & updated ctx_flag)
+    for sid in ["strata", "basalt", "maya"] {
+        if let Some(b_eng) = builtin.engines.get(sid) {
+            match parsed.engines.get_mut(sid) {
+                None => {
+                    parsed.engines.insert(sid.to_string(), b_eng.clone());
+                }
+                Some(u_eng) => {
+                    if u_eng.ctx_flag.is_empty() || u_eng.ctx_flag == "--context" {
+                        u_eng.ctx_flag = b_eng.ctx_flag.clone();
+                    }
+                    for bp in &b_eng.presets {
+                        if !u_eng.presets.iter().any(|p| p.id == bp.id) {
+                            u_eng.presets.push(bp.clone());
+                        }
+                    }
+                    let existing_keys: std::collections::HashSet<String> = u_eng
+                        .sections
+                        .iter()
+                        .flat_map(|s| s.options.iter().map(|o| o.key.clone()))
+                        .collect();
+                    for bsec in &b_eng.sections {
+                        let missing: Vec<LiveEngineOption> = bsec
+                            .options
+                            .iter()
+                            .filter(|o| !existing_keys.contains(&o.key))
+                            .cloned()
+                            .collect();
+                        if missing.is_empty() {
+                            continue;
+                        }
+                        if let Some(target_sec) = u_eng
+                            .sections
+                            .iter_mut()
+                            .find(|s| s.title.eq_ignore_ascii_case(&bsec.title))
+                        {
+                            target_sec.options.extend(missing);
+                        } else {
+                            u_eng.sections.push(LiveEngineSection {
+                                title: bsec.title.clone(),
+                                default_open: bsec.default_open,
+                                options: missing,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    parsed.schema_version = builtin.schema_version;
+    true
+}
+
 pub fn reload_engine_schemas_from(path: &Path) -> Result<usize, String> {
     let raw = fs::read_to_string(path)
         .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
-    let parsed = toml::from_str::<EngineSchemasFile>(&raw)
+    let mut parsed = toml::from_str::<EngineSchemasFile>(&raw)
         .map_err(|e| format!("TOML error in {ENGINE_SCHEMAS_FILENAME}: {e}"))?;
+    let mut upgraded_note = "";
+    if merge_built_in_updates_if_older(&mut parsed) {
+        let bak = path.with_extension("toml.v1.bak");
+        let _ = fs::copy(path, &bak);
+        if let Ok(updated_toml) = parsed.to_pretty_toml() {
+            let _ = fs::write(path, updated_toml);
+            upgraded_note = " (auto-upgraded v1 -> v2; backup: .v1.bak)";
+        }
+    }
     let engine_count = parsed.engines.len();
     let option_count: usize = parsed.llama_cpp.sections.iter().map(|s| s.options.len()).sum::<usize>()
         + parsed
@@ -600,7 +667,7 @@ pub fn reload_engine_schemas_from(path: &Path) -> Result<usize, String> {
         *guard = parsed;
     }
     set_status(format!(
-        "Loaded {engine_count} engines ({option_count} options) from {ENGINE_SCHEMAS_FILENAME}"
+        "Loaded {engine_count} engines ({option_count} options) from {ENGINE_SCHEMAS_FILENAME}{upgraded_note}"
     ));
     Ok(option_count)
 }
@@ -730,5 +797,25 @@ mod tests {
         assert!(kv_opt.options.contains(&"k8v4".to_string()));
         let rs = parsed.engines.get("rustingstrata").expect("rustingstrata engine");
         assert!(rs.find_option_by_flag("--vram-margin").is_some());
+
+        let strata = parsed.engines.get("strata").expect("strata engine");
+        assert_eq!(strata.ctx_flag, "--max-context");
+        assert!(!strata.presets.is_empty());
+        assert!(strata.find_option_by_flag("--kv-streaming").is_some());
+        assert!(strata.find_option_by_flag("--ple-io").is_some());
+        assert!(strata.find_option_by_flag("--adapt-swaps").is_some());
+
+        let basalt = parsed.engines.get("basalt").expect("basalt engine");
+        assert!(!basalt.presets.is_empty());
+        assert!(basalt.find_option_by_flag("--ram-reserve-mib").is_some());
+        assert!(basalt.find_option_by_flag("--prefill-cpu-share").is_some());
+        assert!(basalt.find_option_by_flag("--suffix-draft").is_some());
+
+        let maya = parsed.engines.get("maya").expect("maya engine");
+        assert_eq!(maya.ctx_flag, "--max-context");
+        assert!(!maya.presets.is_empty());
+        assert!(maya.find_option_by_flag("--kv").is_some());
+        assert!(maya.find_option_by_flag("--ple-io").is_some());
+        assert!(maya.find_option_by_flag("--vram-reserve-later-mib").is_some());
     }
 }
