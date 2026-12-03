@@ -3,6 +3,7 @@ mod drawer;
 mod fonts;
 mod header;
 mod inspector;
+mod nav;
 mod setup;
 mod sidebar;
 pub(crate) mod theme;
