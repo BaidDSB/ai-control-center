@@ -461,7 +461,7 @@ impl ControlCenterApp {
                                 tip.push_str(&format!("\nSystem RAM: {ru:.1} / {rt:.1} GB"));
                             }
 
-                            let vram_hist = if self.show_vram_sparkline {
+                            let vram_hist = if self.cfg.show_vram_sparkline {
                                 Some(self.vram_history.as_slice())
                             } else {
                                 None
@@ -493,7 +493,7 @@ impl ControlCenterApp {
                                 } else {
                                     (sh_used_mib as f32 / 4096.0).clamp(0.0, 1.0)
                                 };
-                                let sh_hist = if self.show_vram_sparkline {
+                                let sh_hist = if self.cfg.show_vram_sparkline {
                                     Some(self.shared_history.as_slice())
                                 } else {
                                     None

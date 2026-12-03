@@ -119,7 +119,6 @@ struct ControlCenterApp {
     nav_expanded: bool,
     show_error_log: bool,
     show_plain_hints: bool,
-    show_vram_sparkline: bool,
     last_tele_seq: u64,
     vram_history: Vec<f32>,
     shared_history: Vec<f32>,
@@ -391,7 +390,6 @@ impl ControlCenterApp {
          nav_expanded: true,
          show_error_log: false,
          show_plain_hints: true,
-         show_vram_sparkline: false,
          last_tele_seq: 0,
          vram_history: Vec::with_capacity(24),
          shared_history: Vec::with_capacity(24),
@@ -2892,7 +2890,9 @@ impl eframe::App for ControlCenterApp {
                                                 "VRAM / Shared 60s Sparkline",
                                                 "Display a rolling 24-sample sparkline (updated every 2.5s, 0% idle CPU) instead of solid telemetry bars.",
                                                 |ui| {
-                                                    ui.checkbox(&mut self.show_vram_sparkline, "");
+                                                    if ui.checkbox(&mut self.cfg.show_vram_sparkline, "").changed() {
+                                                        theme_changed = true;
+                                                    }
                                                 },
                                             );
 
@@ -2964,12 +2964,22 @@ impl eframe::App for ControlCenterApp {
                                                             &full_log,
                                                         );
                                                     }
-                                                    let copy_btn = egui::Button::new(
-                                                        egui::RichText::new("Copy Error Log")
-                                                            .strong()
-                                                            .color(pal.accent_text),
-                                                    )
-                                                    .fill(pal.accent);
+                                                    let copy_btn = if pal.is_oled {
+                                                        egui::Button::new(
+                                                            egui::RichText::new("Copy Error Log")
+                                                                .family(semibold_family())
+                                                                .color(pal.accent),
+                                                        )
+                                                        .fill(egui::Color32::BLACK)
+                                                        .stroke(egui::Stroke::new(1.2, pal.accent))
+                                                    } else {
+                                                        egui::Button::new(
+                                                            egui::RichText::new("Copy Error Log")
+                                                                .family(semibold_family())
+                                                                .color(pal.accent_text),
+                                                        )
+                                                        .fill(pal.accent)
+                                                    };
                                                     if ui.add(copy_btn).clicked()
                                                         && runtime::copy_to_clipboard(&full_log)
                                                     {

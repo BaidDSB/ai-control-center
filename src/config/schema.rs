@@ -888,6 +888,8 @@ pub struct StackConfig {
     pub theme_mode: ThemeMode,
     #[serde(default = "default_accent")]
     pub accent_rgb: [u8; 3],
+    #[serde(default)]
+    pub show_vram_sparkline: bool,
     pub llama_dir: String,
     pub llama_swap_exe: String,
     pub llama_swap_yaml_path: String,
@@ -1428,6 +1430,7 @@ impl Default for StackConfig {
             app_title: "AI Control Center".to_string(),
             theme_mode: ThemeMode::OledBlack,
             accent_rgb: default_accent(),
+            show_vram_sparkline: false,
             llama_dir: String::new(),
             llama_swap_exe: swap_exe,
             llama_swap_yaml_path: "llama-swap.yaml".to_string(),
