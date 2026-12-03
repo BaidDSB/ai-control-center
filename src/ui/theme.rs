@@ -416,36 +416,74 @@ pub(crate) fn pill_switch(
     tip: &str,
 ) -> bool {
     let label = if *value { on_text } else { off_text };
-    let btn = if pal.is_oled {
-        let on_col = if edit_mode {
-            pal.edit_hl
-        } else {
-            egui::Color32::from_rgb(16, 185, 129)
-        };
-        let (fg, border) = if *value {
-            (on_col, on_col)
-        } else {
-            (pal.muted, pal.item_border)
-        };
-        egui::Button::new(egui::RichText::new(label).strong().color(fg))
-            .fill(egui::Color32::BLACK)
-            .stroke(egui::Stroke::new(if *value { 1.25 } else { 1.0 }, border))
-            .corner_radius(egui::CornerRadius::same(6))
+    let on_col = if edit_mode {
+        pal.edit_hl
     } else {
-        let fill = if *value {
-            if edit_mode {
-                pal.edit_hl
-            } else {
-                egui::Color32::from_rgb(16, 125, 78)
-            }
+        egui::Color32::from_rgb(16, 185, 129)
+    };
+    let font = egui::FontId::new(10.5, super::fonts::semibold_family());
+    let g_on = ui
+        .painter()
+        .layout_no_wrap(on_text.to_string(), font.clone(), pal.text);
+    let g_off = ui
+        .painter()
+        .layout_no_wrap(off_text.to_string(), font.clone(), pal.muted);
+    let txt_w = g_on.size().x.max(g_off.size().x);
+    let total_w = txt_w + 46.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(total_w, 21.0), egui::Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let outer_fill = if pal.is_oled {
+            egui::Color32::BLACK
+        } else if *value {
+            blend_color(pal.card_bg, on_col, 0.13)
+        } else if hovered {
+            pal.row_hover
         } else {
             pal.btn_idle
         };
-        egui::Button::new(egui::RichText::new(label).strong().color(contrast_on(fill)))
-            .fill(fill)
-            .corner_radius(egui::CornerRadius::same(6))
-    };
-    let resp = ui.add(btn);
+        let outer_border = if *value {
+            if pal.is_oled {
+                on_col
+            } else {
+                blend_color(pal.item_border, on_col, 0.60)
+            }
+        } else if hovered {
+            pal.accent
+        } else {
+            pal.item_border
+        };
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(10), outer_fill);
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(10),
+            egui::Stroke::new(if *value && pal.is_oled { 1.15 } else { 1.0 }, outer_border),
+            egui::StrokeKind::Inside,
+        );
+
+        let txt_col = if *value {
+            if pal.is_oled { on_col } else { pal.text }
+        } else if hovered {
+            pal.text
+        } else {
+            pal.muted
+        };
+        let g = ui.painter().layout_no_wrap(label.to_string(), font, txt_col);
+        ui.painter().galley(
+            egui::pos2(rect.left() + 9.0, rect.center().y - g.size().y * 0.5),
+            g,
+            txt_col,
+        );
+
+        let cap_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 16.0, rect.center().y),
+            egui::vec2(26.0, 14.0),
+        );
+        super::widgets::paint_capsule_switch(ui, cap_rect, resp.id, pal, *value, on_col, hovered);
+    }
+
     let resp = if tip.is_empty() {
         resp
     } else {

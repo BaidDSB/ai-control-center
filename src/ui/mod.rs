@@ -1283,31 +1283,12 @@ impl eframe::App for ControlCenterApp {
                                                     .map(|s| s.name.clone())
                                                     .unwrap_or_else(|| "Set".to_string());
 
-                                                let load_set_btn = if pal.is_oled {
-                                                    egui::Button::new(
-                                                        egui::RichText::new(format!(
-                                                            "LAUNCH SET: {active_set_name}"
-                                                        ))
-                                                        .size(11.0)
-                                                        .family(semibold_family())
-                                                        .color(pal.accent),
-                                                    )
-                                                    .fill(egui::Color32::BLACK)
-                                                    .stroke(egui::Stroke::new(1.3, pal.accent))
-                                                } else {
-                                                    egui::Button::new(
-                                                        egui::RichText::new(format!(
-                                                            "LAUNCH SET: {active_set_name}"
-                                                        ))
-                                                        .size(11.0)
-                                                        .family(semibold_family())
-                                                        .color(pal.accent_text),
-                                                    )
-                                                    .fill(pal.accent)
-                                                };
-                                                if ui
-                                                    .add_sized([185.0, 23.0], load_set_btn)
-                                                    .clicked()
+                                                if widgets::hero_launch_button(
+                                                    ui,
+                                                    pal,
+                                                    &format!("LAUNCH SET: {active_set_name}"),
+                                                )
+                                                .clicked()
                                                 {
                                                     self.sync_backend_exes();
                                                     if let Some(set) = self
@@ -1369,9 +1350,10 @@ impl eframe::App for ControlCenterApp {
                                                         .family(semibold_family())
                                                         .color(pal.btn_idle_text),
                                                 )
-                                                .fill(pal.btn_idle);
+                                                .fill(pal.btn_idle)
+                                                .corner_radius(egui::CornerRadius::same(7));
                                                 if ui
-                                                    .add_sized([102.0, 23.0], direct_btn)
+                                                    .add_sized([102.0, 25.0], direct_btn)
                                                     .on_hover_text(
                                                         "Launch the currently selected sub-profile directly without llama-swap.",
                                                     )
@@ -1444,7 +1426,8 @@ impl eframe::App for ControlCenterApp {
                                                     .add_enabled(
                                                         can_soft,
                                                         egui::Button::new("Soft Unload")
-                                                            .min_size(egui::vec2(76.0, 23.0)),
+                                                            .corner_radius(egui::CornerRadius::same(7))
+                                                            .min_size(egui::vec2(78.0, 25.0)),
                                                     )
                                                     .on_hover_text(
                                                         "Unload active llama-swap model from VRAM without stopping the router.",
@@ -1465,6 +1448,7 @@ impl eframe::App for ControlCenterApp {
                                                     )
                                                     .fill(egui::Color32::BLACK)
                                                     .stroke(egui::Stroke::new(1.3, unload_col))
+                                                    .corner_radius(egui::CornerRadius::same(7))
                                                 } else {
                                                     egui::Button::new(
                                                         egui::RichText::new("UNLOAD")
@@ -1473,9 +1457,10 @@ impl eframe::App for ControlCenterApp {
                                                             .color(egui::Color32::WHITE),
                                                     )
                                                     .fill(egui::Color32::from_rgb(153, 27, 27))
+                                                    .corner_radius(egui::CornerRadius::same(7))
                                                 };
                                                 if ui
-                                                    .add_sized([72.0, 23.0], unload_btn)
+                                                    .add_sized([74.0, 25.0], unload_btn)
                                                     .clicked()
                                                 {
                                                     stop_tracked_backend();
@@ -2928,7 +2913,11 @@ impl eframe::App for ControlCenterApp {
                                                 "Plain-English Parameter Hints",
                                                 "Show helpful inline guidance tags inside the Profile Inspector.",
                                                 |ui| {
-                                                    ui.checkbox(&mut self.show_plain_hints, "");
+                                                    widgets::capsule_toggle(
+                                                        ui,
+                                                        pal,
+                                                        &mut self.show_plain_hints,
+                                                    );
                                                 },
                                             );
 
@@ -2942,12 +2931,12 @@ impl eframe::App for ControlCenterApp {
                                                 "VRAM / Shared 60s Sparkline",
                                                 "Display a rolling 24-sample sparkline (updated every 2.5s, 0% idle CPU) instead of solid telemetry bars.",
                                                 |ui| {
-                                                    if ui
-                                                        .checkbox(
-                                                            &mut self.cfg.show_vram_sparkline,
-                                                            "",
-                                                        )
-                                                        .changed()
+                                                    if widgets::capsule_toggle(
+                                                        ui,
+                                                        pal,
+                                                        &mut self.cfg.show_vram_sparkline,
+                                                    )
+                                                    .changed()
                                                     {
                                                         theme_changed = true;
                                                     }

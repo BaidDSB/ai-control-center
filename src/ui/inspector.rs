@@ -3,7 +3,8 @@ use super::theme::{
     contrast_on, file_dialog_in, pasteable_singleline, pill_switch, plain_help_row, UiPalette,
 };
 use super::widgets::{
-    ghost_badge, inspector_section, property_row, property_row_wide, recessed_subcard,
+    capsule_toggle, capsule_toggle_labeled, ghost_badge, inspector_section, property_row,
+    property_row_wide, recessed_subcard,
     vram_budget_bar,
 };
 use crate::config::{
@@ -113,7 +114,7 @@ pub(crate) fn render_spec_inspector(
                 "Sets the model ID shown in Open WebUI & llama-swap routing.",
                 |ui| {
                     pasteable_singleline(ui, &mut spec.alias, 200.0, "Model alias...");
-                    ui.checkbox(&mut spec.use_alias, "Enable");
+                    capsule_toggle_labeled(ui, pal, &mut spec.use_alias, "Enable");
                 },
             );
 
@@ -206,7 +207,7 @@ pub(crate) fn render_spec_inspector(
                             }
                         });
                 }
-                if ui.checkbox(&mut spec.use_mmproj, "Enable").changed()
+                if capsule_toggle_labeled(ui, pal, &mut spec.use_mmproj, "Enable").changed()
                     && spec.use_mmproj
                     && spec.mmproj_rel_path.trim().is_empty()
                     && let Some(auto_pick) =
@@ -675,7 +676,7 @@ pub(crate) fn render_spec_inspector(
                 Some("-nkvo"),
                 "Keep KV cache in system RAM instead of VRAM.",
                 |ui| {
-                    ui.checkbox(&mut spec.no_kv_offload, "");
+                    capsule_toggle(ui, pal, &mut spec.no_kv_offload);
                 },
             );
 
@@ -686,7 +687,7 @@ pub(crate) fn render_spec_inspector(
                 Some("-kvu"),
                 "Share a single unified KV buffer across parallel slots.",
                 |ui| {
-                    ui.checkbox(&mut spec.kv_unified, "");
+                    capsule_toggle(ui, pal, &mut spec.kv_unified);
                 },
             );
 
@@ -697,7 +698,7 @@ pub(crate) fn render_spec_inspector(
                 Some("--swa-full"),
                 "Keep full SWA history instead of rolling window eviction.",
                 |ui| {
-                    ui.checkbox(&mut spec.swa_full, "");
+                    capsule_toggle(ui, pal, &mut spec.swa_full);
                 },
             );
 
@@ -861,7 +862,7 @@ pub(crate) fn render_spec_inspector(
                     Some("--reasoning-format"),
                     "Tag format and preservation behavior for reasoning blocks.",
                     |ui| {
-                        ui.checkbox(&mut spec.reasoning_preserve, "Preserve Think");
+                        capsule_toggle_labeled(ui, pal, &mut spec.reasoning_preserve, "Preserve Think");
                         egui::ComboBox::from_id_salt((id_salt, "rfmt"))
                             .selected_text(&spec.reasoning_format)
                             .width(105.0)
@@ -977,7 +978,7 @@ pub(crate) fn render_spec_inspector(
                                 }
                             });
                     }
-                    if ui.checkbox(&mut use_mtp_file, "Enable").changed() {
+                    if capsule_toggle_labeled(ui, pal, &mut use_mtp_file, "Enable").changed() {
                         spec.use_mtp_draft_model = Some(use_mtp_file);
                         if use_mtp_file
                             && spec.mtp_draft_model_rel.trim().is_empty()
@@ -1071,7 +1072,7 @@ pub(crate) fn render_spec_inspector(
                 Some("--jinja"),
                 "Enable Jinja template evaluation for tool calling and structured thinking.",
                 |ui| {
-                    ui.checkbox(&mut spec.jinja, "");
+                    capsule_toggle(ui, pal, &mut spec.jinja);
                 },
             );
 
@@ -1082,7 +1083,7 @@ pub(crate) fn render_spec_inspector(
                 Some("--metrics"),
                 "Expose Prometheus /metrics endpoint on the server.",
                 |ui| {
-                    ui.checkbox(&mut spec.enable_metrics, "");
+                    capsule_toggle(ui, pal, &mut spec.enable_metrics);
                 },
             );
 
@@ -1721,7 +1722,7 @@ pub(crate) fn render_schema_spec_inspector(
                 "Sets the model ID exposed in Open WebUI & llama-swap routing.",
                 |ui| {
                     pasteable_singleline(ui, &mut spec.alias, 195.0, "Model alias...");
-                    ui.checkbox(&mut spec.use_alias, "Enable");
+                    capsule_toggle_labeled(ui, pal, &mut spec.use_alias, "Enable");
                 },
             );
 
@@ -1852,7 +1853,7 @@ pub(crate) fn render_schema_spec_inspector(
                                 }
                             });
                     }
-                    if ui.checkbox(&mut spec.use_mmproj, "Enable").changed()
+                    if capsule_toggle_labeled(ui, pal, &mut spec.use_mmproj, "Enable").changed()
                         && spec.use_mmproj
                         && spec.mmproj_rel_path.trim().is_empty()
                         && let Some(auto_pick) =
@@ -1927,7 +1928,7 @@ pub(crate) fn render_schema_spec_inspector(
                                 }
                             });
                     }
-                    if ui.checkbox(&mut draft_on, "Enable").changed() {
+                    if capsule_toggle_labeled(ui, pal, &mut draft_on, "Enable").changed() {
                         spec.use_mtp_draft_model = Some(draft_on);
                         if draft_on
                             && spec.mtp_draft_model_rel.trim().is_empty()
@@ -2042,7 +2043,7 @@ pub(crate) fn render_advanced_inspector(
                 }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut prof.single.use_alias, "OWU Alias:");
+            capsule_toggle_labeled(ui, pal, &mut prof.single.use_alias, "OWU Alias");
             pasteable_singleline(ui, &mut prof.single.alias, 180.0, "");
             ui.label("Context ({ctx}):");
             ui.add(egui::DragValue::new(&mut prof.single.ctx_size).range(2048..=1_048_576).speed(1024));

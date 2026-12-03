@@ -284,15 +284,14 @@ pub(crate) fn accordion_group_header(
         let badge_w = (count_str.len() as f32 * 6.8 + 14.0).max(22.0);
         let text_max_w = (inner.width() - badge_w - 24.0).max(60.0);
 
-        let chevron = if is_open { "v" } else { ">" };
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(chevron)
-                    .size(10.0)
-                    .monospace()
-                    .color(if is_open { pal.accent } else { pal.muted }),
-            )
-            .selectable(false),
+        let (chev_rect, _) =
+            ui.allocate_exact_size(egui::vec2(12.0, inner.height()), egui::Sense::hover());
+        paint_chevron(
+            ui.painter(),
+            chev_rect.center(),
+            3.3,
+            is_open,
+            if is_open { pal.accent } else { pal.muted },
         );
         ui.add_space(3.0);
         ui.allocate_ui_with_layout(
@@ -593,9 +592,9 @@ pub(crate) fn telemetry_meter(
                 });
 
                 let bar_h = if history.is_some_and(|h| h.len() >= 2) {
-                    10.0
+                    12.0
                 } else {
-                    5.0
+                    6.0
                 };
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(width, bar_h), egui::Sense::hover());
@@ -604,27 +603,57 @@ pub(crate) fn telemetry_meter(
                         && samples.len() >= 2
                     {
                         ui.painter()
-                            .rect_filled(rect, egui::CornerRadius::same(3), pal.well_bg);
+                            .rect_filled(rect, egui::CornerRadius::same(4), pal.well_bg);
                         ui.painter().rect_stroke(
                             rect,
-                            egui::CornerRadius::same(3),
+                            egui::CornerRadius::same(4),
                             egui::Stroke::new(1.0, pal.item_border),
                             egui::StrokeKind::Inside,
                         );
                         let n = (samples.len() - 1) as f32;
+                        let base_y = rect.bottom() - 1.0;
                         let pts: Vec<egui::Pos2> = samples
                             .iter()
                             .enumerate()
                             .map(|(idx, &v)| {
-                                let x = rect.left() + 1.0 + (idx as f32 / n) * (rect.width() - 2.0);
-                                let y = rect.bottom()
-                                    - 1.0
-                                    - v.clamp(0.0, 1.0) * (rect.height() - 2.0);
+                                let x = rect.left() + 1.5 + (idx as f32 / n) * (rect.width() - 3.0);
+                                let y = base_y - v.clamp(0.0, 1.0) * (rect.height() - 3.0);
                                 egui::pos2(x, y)
                             })
                             .collect();
+
+                        // Smooth translucent gradient underlay (egui::Mesh, zero idle CPU)
+                        let mut mesh = egui::Mesh::default();
+                        let top_col = egui::Color32::from_rgba_unmultiplied(
+                            bar_col.r(),
+                            bar_col.g(),
+                            bar_col.b(),
+                            if pal.is_light { 72 } else { 88 },
+                        );
+                        let bot_col = egui::Color32::from_rgba_unmultiplied(
+                            bar_col.r(),
+                            bar_col.g(),
+                            bar_col.b(),
+                            4,
+                        );
+                        for (i, p) in pts.iter().enumerate() {
+                            let ti = mesh.vertices.len() as u32;
+                            mesh.colored_vertex(*p, top_col);
+                            mesh.colored_vertex(egui::pos2(p.x, base_y), bot_col);
+                            if i > 0 {
+                                let prev_t = ti - 2;
+                                let prev_b = ti - 1;
+                                mesh.add_triangle(prev_t, prev_b, ti);
+                                mesh.add_triangle(prev_b, ti + 1, ti);
+                            }
+                        }
+                        ui.painter().add(egui::Shape::mesh(mesh));
+                        let last_pt = pts.last().copied();
                         ui.painter()
-                            .add(egui::Shape::line(pts, egui::Stroke::new(1.4, bar_col)));
+                            .add(egui::Shape::line(pts, egui::Stroke::new(1.5, bar_col)));
+                        if let Some(lp) = last_pt {
+                            ui.painter().circle_filled(lp, 2.0, bar_col);
+                        }
                     } else {
                         let track_fill = if pal.is_oled {
                             egui::Color32::BLACK
@@ -636,22 +665,22 @@ pub(crate) fn telemetry_meter(
                             egui::CornerRadius::same(3),
                             track_fill,
                         );
-                        if pal.is_oled {
-                            ui.painter().rect_stroke(
-                                rect,
-                                egui::CornerRadius::same(3),
-                                egui::Stroke::new(1.0, pal.item_border),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                        let fill_w = (rect.width() * clamped).max(if clamped > 0.01 { 3.0 } else { 0.0 });
+                        ui.painter().rect_stroke(
+                            rect,
+                            egui::CornerRadius::same(3),
+                            egui::Stroke::new(1.0, pal.item_border),
+                            egui::StrokeKind::Inside,
+                        );
+                        let inner_w = (rect.width() - 2.0).max(0.0);
+                        let fill_w =
+                            (inner_w * clamped).max(if clamped > 0.01 { 4.0 } else { 0.0 });
                         if fill_w > 0.0 {
                             let fill_rect = egui::Rect::from_min_size(
-                                rect.min,
-                                egui::vec2(fill_w, rect.height()),
+                                egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
+                                egui::vec2(fill_w.min(inner_w), (rect.height() - 2.0).max(2.0)),
                             );
                             ui.painter()
-                                .rect_filled(fill_rect, egui::CornerRadius::same(3), bar_col);
+                                .rect_filled(fill_rect, egui::CornerRadius::same(2), bar_col);
                         }
                     }
                 }
@@ -690,7 +719,7 @@ pub(crate) fn property_row_wide(
     paint_property_row_chrome(ui, pal, resp.response.rect);
 }
 
-/// Collapsible recessed sub-card for Inspector sections (Blender / Fluent interior panel).
+/// Bespoke macOS / Linear collapsible card for Inspector sections (edge-to-edge rows, painted chevron).
 pub(crate) fn inspector_section(
     ui: &mut egui::Ui,
     pal: UiPalette,
@@ -699,25 +728,113 @@ pub(crate) fn inspector_section(
     default_open: bool,
     add_body: impl FnOnce(&mut egui::Ui),
 ) {
+    let state_id = ui.make_persistent_id(("cc_insp_sec_open", &id_salt));
+    let mut is_open = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<bool>(state_id).unwrap_or(default_open));
+
     recessed_subcard(ui, pal, |ui| {
-        ui.set_min_width(ui.available_width());
-        egui::CollapsingHeader::new(
-            egui::RichText::new(title)
-                .size(11.5)
-                .family(semibold_family())
-                .color(pal.text),
-        )
-        .id_salt(id_salt)
-        .default_open(default_open)
-        .show(ui, |ui| {
+        let w = ui.available_width().max(220.0);
+        ui.set_min_width(w);
+
+        let (hdr_rect, hdr_resp) =
+            ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::click());
+        if hdr_resp.clicked() {
+            is_open = !is_open;
+            ui.ctx().data_mut(|d| d.insert_temp(state_id, is_open));
+        }
+
+        if ui.is_rect_visible(hdr_rect) {
+            let hovered = hdr_resp.hovered();
+            let hov_t = ui
+                .ctx()
+                .animate_bool_with_time(state_id.with("hov"), hovered, 0.08);
+            if hov_t > 0.02 {
+                let wash = if pal.is_oled {
+                    egui::Color32::from_rgba_unmultiplied(
+                        pal.accent.r(),
+                        pal.accent.g(),
+                        pal.accent.b(),
+                        (hov_t * 24.0) as u8,
+                    )
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(
+                        pal.row_hover.r(),
+                        pal.row_hover.g(),
+                        pal.row_hover.b(),
+                        (hov_t * 170.0) as u8,
+                    )
+                };
+                ui.painter().rect_filled(
+                    hdr_rect.expand2(egui::vec2(2.0, 1.0)),
+                    egui::CornerRadius::same(5),
+                    wash,
+                );
+            }
+
+            let dot_col = if is_open { pal.accent } else { pal.muted };
+            ui.painter().circle_filled(
+                egui::pos2(hdr_rect.left() + 5.0, hdr_rect.center().y),
+                2.2,
+                dot_col,
+            );
+
+            let title_col = if is_open || hovered {
+                pal.text
+            } else {
+                pal.muted
+            };
+            let g = ui.painter().layout_no_wrap(
+                title.to_string(),
+                egui::FontId::new(11.5, semibold_family()),
+                title_col,
+            );
+            ui.painter().galley(
+                egui::pos2(hdr_rect.left() + 13.0, hdr_rect.center().y - g.size().y * 0.5),
+                g,
+                title_col,
+            );
+
+            let chev_col = if hovered || is_open {
+                pal.accent
+            } else {
+                pal.muted
+            };
+            paint_chevron(
+                ui.painter(),
+                egui::pos2(hdr_rect.right() - 8.0, hdr_rect.center().y),
+                3.4,
+                is_open,
+                chev_col,
+            );
+        }
+
+        if is_open {
+            let div_col = if pal.is_oled {
+                pal.card_border
+            } else if pal.is_light {
+                egui::Color32::from_rgba_unmultiplied(31, 29, 26, 22)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+            };
             ui.add_space(2.0);
+            let (div_r, _) =
+                ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
+            ui.painter().line_segment(
+                [
+                    egui::pos2(div_r.left() + 2.0, div_r.center().y),
+                    egui::pos2(div_r.right() - 2.0, div_r.center().y),
+                ],
+                egui::Stroke::new(1.0, div_col),
+            );
+            ui.add_space(4.0);
             add_body(ui);
-        });
+        }
     });
-    ui.add_space(4.0);
+    ui.add_space(5.0);
 }
 
-/// Mission Center segmented Pre-Launch VRAM Estimator bar (Weights | KV Cache | Overhead vs GPU capacity).
+/// Apple macOS Storage-style segmented Pre-Launch VRAM Estimator bar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn vram_budget_bar(
     ui: &mut egui::Ui,
@@ -733,7 +850,11 @@ pub(crate) fn vram_budget_bar(
 ) {
     let total_gb = weights_gb + kv_gb + overhead_gb;
     let approx = if is_approximate { "~" } else { "" };
-    let denom = cap_gb.filter(|&c| c > 0.1).unwrap_or_else(|| total_gb.max(1.0));
+    let valid_cap = cap_gb.filter(|&c| c > 0.1);
+    let denom = match valid_cap {
+        Some(c) => total_gb.max(c),
+        None => total_gb.max(1.0),
+    };
 
     let col_w = pal.accent;
     let col_kv = egui::Color32::from_rgb(6, 182, 212); // Cyan
@@ -744,21 +865,10 @@ pub(crate) fn vram_budget_bar(
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(format!("Est. VRAM: {approx}{total_gb:.1} GB"))
+                    egui::RichText::new(format!("Est. VRAM  {approx}{total_gb:.1} GB"))
                         .size(11.5)
-                        .monospace()
+                        .family(semibold_family())
                         .color(fit_col),
-                )
-                .selectable(false),
-            );
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!(
-                        "(Weights {weights_gb:.1} + KV {kv_gb:.1} + Buf {overhead_gb:.1} GB)"
-                    ))
-                    .size(10.5)
-                    .monospace()
-                    .color(pal.muted),
                 )
                 .selectable(false),
             );
@@ -767,7 +877,7 @@ pub(crate) fn vram_budget_bar(
                     ui,
                     pal,
                     egui::Color32::from_rgb(168, 85, 247),
-                    &format!("RAM Offload: {ram_offload_gb:.1} GB"),
+                    &format!("RAM {ram_offload_gb:.1} GB"),
                 );
             }
             if !fit_tag.is_empty() {
@@ -777,9 +887,9 @@ pub(crate) fn vram_budget_bar(
             }
         });
 
-        ui.add_space(4.0);
+        ui.add_space(5.0);
         let bar_w = ui.available_width().max(120.0);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(bar_w, 7.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(bar_w, 10.0), egui::Sense::hover());
         if ui.is_rect_visible(rect) {
             let track = if pal.is_oled {
                 egui::Color32::BLACK
@@ -787,32 +897,320 @@ pub(crate) fn vram_budget_bar(
                 pal.card_bg
             };
             ui.painter()
-                .rect_filled(rect, egui::CornerRadius::same(3), track);
+                .rect_filled(rect, egui::CornerRadius::same(5), track);
             ui.painter().rect_stroke(
                 rect,
-                egui::CornerRadius::same(3),
+                egui::CornerRadius::same(5),
                 egui::Stroke::new(1.0, pal.item_border),
                 egui::StrokeKind::Inside,
             );
 
-            let mut x = rect.left() + 1.0;
-            let max_x = rect.right() - 1.0;
-            let usable = (rect.width() - 2.0).max(1.0);
-            for &(seg_gb, seg_col) in &[(weights_gb, col_w), (kv_gb, col_kv), (overhead_gb, col_oh)] {
+            let mut x = rect.left() + 1.5;
+            let max_x = rect.right() - 1.5;
+            let usable = (rect.width() - 3.0).max(1.0);
+            let gap = 1.5;
+            for &(seg_gb, seg_col) in &[(weights_gb, col_w), (kv_gb, col_kv), (overhead_gb, col_oh)]
+            {
                 if seg_gb <= 0.0 || x >= max_x {
                     continue;
                 }
-                let seg_w = ((seg_gb / denom) as f32 * usable).clamp(2.0, max_x - x);
+                let raw_w = (seg_gb / denom) as f32 * usable;
+                let seg_w = (raw_w - gap).clamp(3.0, (max_x - x).max(0.0));
                 let srect = egui::Rect::from_min_max(
-                    egui::pos2(x, rect.top() + 1.0),
-                    egui::pos2((x + seg_w).min(max_x), rect.bottom() - 1.0),
+                    egui::pos2(x, rect.top() + 1.5),
+                    egui::pos2((x + seg_w).min(max_x), rect.bottom() - 1.5),
                 );
                 ui.painter()
-                    .rect_filled(srect, egui::CornerRadius::same(2), seg_col);
-                x += seg_w;
+                    .rect_filled(srect, egui::CornerRadius::same(3), seg_col);
+                x = (x + seg_w + gap).min(max_x);
+            }
+
+            // Local GPU capacity ceiling tick when total exceeds local VRAM
+            if let Some(c) = valid_cap
+                && total_gb > c + 0.05
+            {
+                let tick_x = rect.left() + 1.5 + ((c / denom) as f32 * usable);
+                let tick_col = if pal.is_light {
+                    egui::Color32::from_rgb(31, 29, 26)
+                } else {
+                    egui::Color32::WHITE
+                };
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(tick_x, rect.top() - 1.0),
+                        egui::pos2(tick_x, rect.bottom() + 1.0),
+                    ],
+                    egui::Stroke::new(1.6, tick_col),
+                );
             }
         }
+
+        // Apple Storage-style dot legend row
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            for &(lbl, val, col) in &[
+                ("Weights", weights_gb, col_w),
+                ("KV Cache", kv_gb, col_kv),
+                ("Compute Buf", overhead_gb, col_oh),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let (drect, _) =
+                        ui.allocate_exact_size(egui::vec2(7.0, 12.0), egui::Sense::hover());
+                    ui.painter().circle_filled(drect.center(), 3.0, col);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("{lbl} {val:.1} GB"))
+                                .size(9.8)
+                                .monospace()
+                                .color(pal.muted),
+                        )
+                        .selectable(false),
+                    );
+                });
+            }
+        });
     });
+}
+
+/// Crisp painted vector chevron (right-pointing when closed, down-pointing when open).
+pub(crate) fn paint_chevron(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    size: f32,
+    open: bool,
+    color: egui::Color32,
+) {
+    let st = egui::Stroke::new(1.6, color);
+    if open {
+        let p1 = egui::pos2(center.x - size, center.y - size * 0.45);
+        let p2 = egui::pos2(center.x, center.y + size * 0.55);
+        let p3 = egui::pos2(center.x + size, center.y - size * 0.45);
+        painter.line_segment([p1, p2], st);
+        painter.line_segment([p2, p3], st);
+    } else {
+        let p1 = egui::pos2(center.x - size * 0.45, center.y - size);
+        let p2 = egui::pos2(center.x + size * 0.55, center.y);
+        let p3 = egui::pos2(center.x - size * 0.45, center.y + size);
+        painter.line_segment([p1, p2], st);
+        painter.line_segment([p2, p3], st);
+    }
+}
+
+/// Paints an Apple-style sliding capsule switch inside `rect` with 90ms smooth transition (0% idle CPU).
+pub(crate) fn paint_capsule_switch(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    pal: UiPalette,
+    on: bool,
+    active_col: egui::Color32,
+    hovered: bool,
+) {
+    let t = ui.ctx().animate_bool_with_time(id, on, 0.09);
+    let r = (rect.height() * 0.5).round() as u8;
+
+    let track_fill = if pal.is_oled {
+        if t > 0.05 {
+            egui::Color32::from_rgba_unmultiplied(
+                active_col.r(),
+                active_col.g(),
+                active_col.b(),
+                (t * 48.0) as u8,
+            )
+        } else {
+            egui::Color32::BLACK
+        }
+    } else {
+        let off_track = if pal.is_light {
+            egui::Color32::from_rgb(206, 197, 182)
+        } else {
+            egui::Color32::from_rgb(48, 53, 66)
+        };
+        blend_color(off_track, active_col, t)
+    };
+
+    let track_stroke = if pal.is_oled {
+        if on {
+            active_col
+        } else if hovered {
+            pal.muted
+        } else {
+            pal.item_border
+        }
+    } else if hovered {
+        active_col
+    } else {
+        blend_color(pal.item_border, active_col, t * 0.5)
+    };
+
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(r), track_fill);
+    ui.painter().rect_stroke(
+        rect,
+        egui::CornerRadius::same(r),
+        egui::Stroke::new(if pal.is_oled && on { 1.25 } else { 1.0 }, track_stroke),
+        egui::StrokeKind::Inside,
+    );
+
+    let pad = 2.5;
+    let thumb_r = (rect.height() * 0.5 - pad).max(4.0);
+    let min_x = rect.left() + pad + thumb_r;
+    let max_x = rect.right() - pad - thumb_r;
+    let cx = egui::lerp(min_x..=max_x, t);
+    let thumb_center = egui::pos2(cx, rect.center().y);
+
+    let thumb_col = if pal.is_oled {
+        if on { active_col } else { pal.muted }
+    } else {
+        egui::Color32::WHITE
+    };
+    if !pal.is_oled {
+        ui.painter().circle_filled(
+            egui::pos2(cx, rect.center().y + 0.8),
+            thumb_r,
+            egui::Color32::from_black_alpha(38),
+        );
+    }
+    ui.painter().circle_filled(thumb_center, thumb_r, thumb_col);
+}
+
+/// Standalone Apple-style animated capsule toggle switch (30x16 px).
+pub(crate) fn capsule_toggle(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    value: &mut bool,
+) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(30.0, 16.0), egui::Sense::click());
+    if resp.clicked() {
+        *value = !*value;
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        paint_capsule_switch(ui, rect, resp.id, pal, *value, pal.accent, resp.hovered());
+    }
+    resp
+}
+
+/// Self-contained labeled capsule toggle (reads Label -> [Capsule] even inside right-to-left rows).
+pub(crate) fn capsule_toggle_labeled(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    value: &mut bool,
+    label: &str,
+) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(10.8),
+        if *value { pal.text } else { pal.muted },
+    );
+    let total_w = g.size().x + 6.0 + 30.0;
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(total_w, 18.0), egui::Sense::click());
+    if resp.clicked() {
+        *value = !*value;
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let lbl_col = if *value || resp.hovered() {
+            pal.text
+        } else {
+            pal.muted
+        };
+        let g2 = ui.painter().layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(10.8),
+            lbl_col,
+        );
+        ui.painter().galley(
+            egui::pos2(rect.left(), rect.center().y - g2.size().y * 0.5),
+            g2,
+            lbl_col,
+        );
+        let cap_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 15.0, rect.center().y),
+            egui::vec2(30.0, 16.0),
+        );
+        paint_capsule_switch(ui, cap_rect, resp.id, pal, *value, pal.accent, resp.hovered());
+    }
+    resp
+}
+
+/// Sleek Hero Launch Pill with painted geometric play icon (OLED & Sequoia Dark/Light tuned).
+pub(crate) fn hero_launch_button(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    label: &str,
+) -> egui::Response {
+    let font = egui::FontId::new(11.2, semibold_family());
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), pal.text);
+    let w = (g.size().x + 34.0).clamp(165.0, 260.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 25.0), egui::Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let hov_t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("hero_hov"), hovered, 0.08);
+        let fill = if pal.is_oled {
+            if hov_t > 0.02 {
+                egui::Color32::from_rgba_unmultiplied(
+                    pal.accent.r(),
+                    pal.accent.g(),
+                    pal.accent.b(),
+                    (hov_t * 36.0) as u8,
+                )
+            } else {
+                egui::Color32::BLACK
+            }
+        } else {
+            blend_color(pal.accent, egui::Color32::WHITE, 0.08 * hov_t)
+        };
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(7), fill);
+        if pal.is_oled {
+            ui.painter().rect_stroke(
+                rect,
+                egui::CornerRadius::same(7),
+                egui::Stroke::new(1.35 + 0.25 * hov_t, pal.accent),
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            let top_y = rect.top() + 1.0;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.left() + 7.0, top_y),
+                    egui::pos2(rect.right() - 7.0, top_y),
+                ],
+                egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 75)),
+            );
+        }
+
+        let fg = if pal.is_oled {
+            pal.accent
+        } else {
+            pal.accent_text
+        };
+        let cx = rect.left() + 13.0;
+        let cy = rect.center().y;
+        let play_tri = vec![
+            egui::pos2(cx - 2.8, cy - 4.0),
+            egui::pos2(cx - 2.8, cy + 4.0),
+            egui::pos2(cx + 4.2, cy),
+        ];
+        ui.painter()
+            .add(egui::Shape::convex_polygon(play_tri, fg, egui::Stroke::NONE));
+
+        let g2 = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+        ui.painter().galley(
+            egui::pos2(rect.left() + 23.0, rect.center().y - g2.size().y * 0.5),
+            g2,
+            fg,
+        );
+    }
+    resp
 }
 
 /// Push one normalized [0.0..=1.0] sample into a fixed-cap ring buffer (used by 2.5s telemetry ticks).
