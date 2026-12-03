@@ -19,7 +19,7 @@ pub(crate) fn elevated_card<R>(
     } else {
         egui::Shadow {
             offset: [0, 2],
-            blur: 8,
+            blur: 10,
             spread: 0,
             color: pal.shadow_color,
         }
@@ -27,14 +27,14 @@ pub(crate) fn elevated_card<R>(
     let resp = egui::Frame::NONE
         .fill(pal.card_bg)
         .stroke(egui::Stroke::new(1.0, border))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(9, 7))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(10, 8))
         .shadow(shadow)
         .show(ui, add_contents);
 
     if !pal.is_oled {
         let r = resp.response.rect;
-        let y = r.top() + 0.5;
+        let y = r.top() + 1.0;
         ui.painter().line_segment(
             [egui::pos2(r.left() + 10.0, y), egui::pos2(r.right() - 10.0, y)],
             egui::Stroke::new(1.0, pal.card_top_hl),
@@ -49,11 +49,16 @@ pub(crate) fn recessed_subcard<R>(
     pal: UiPalette,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
+    let sub_border = if pal.is_oled {
+        pal.card_border
+    } else {
+        blend_color(pal.well_bg, pal.card_border, 0.65)
+    };
     egui::Frame::NONE
         .fill(pal.well_bg)
-        .stroke(egui::Stroke::new(1.0, pal.item_border))
-        .corner_radius(egui::CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(8, 5))
+        .stroke(egui::Stroke::new(1.0, sub_border))
+        .corner_radius(egui::CornerRadius::same(7))
+        .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, add_contents)
 }
 
@@ -113,19 +118,26 @@ pub(crate) fn status_dot_pill(
 
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered();
+        let hover_t = ui.ctx().animate_bool_with_time(
+            ui.make_persistent_id(("cc_sdp_hov", label)),
+            hovered,
+            0.08,
+        );
         let fill = if pal.is_oled {
             egui::Color32::BLACK
         } else if active {
-            blend_color(pal.card_bg, dot_color, 0.15)
-        } else if hovered {
-            pal.row_hover
+            blend_color(pal.card_bg, dot_color, 0.13 + 0.05 * hover_t)
         } else {
-            pal.btn_idle
+            blend_color(pal.btn_idle, pal.row_hover, hover_t)
         };
         let border = if active {
-            dot_color
-        } else if hovered {
-            pal.accent
+            if pal.is_oled {
+                dot_color
+            } else {
+                blend_color(pal.item_border, dot_color, 0.65)
+            }
+        } else if hover_t > 0.05 {
+            blend_color(pal.item_border, pal.accent, hover_t)
         } else {
             pal.item_border
         };
@@ -134,20 +146,32 @@ pub(crate) fn status_dot_pill(
         ui.painter().rect_stroke(
             rect,
             egui::CornerRadius::same(6),
-            egui::Stroke::new(if active || hovered { 1.2 } else { 1.0 }, border),
+            egui::Stroke::new(if active || hovered { 1.15 } else { 1.0 }, border),
             egui::StrokeKind::Inside,
         );
 
-        let dot_center = egui::pos2(rect.left() + 10.0, rect.center().y);
-        let eff_dot = if active {
-            dot_color
+        let dot_center = egui::pos2(rect.left() + 10.5, rect.center().y);
+        if active {
+            let halo = egui::Color32::from_rgba_unmultiplied(
+                dot_color.r(),
+                dot_color.g(),
+                dot_color.b(),
+                if pal.is_light { 58 } else { 78 },
+            );
+            ui.painter()
+                .circle_stroke(dot_center, 5.2, egui::Stroke::new(1.2, halo));
+            ui.painter().circle_filled(dot_center, 3.2, dot_color);
         } else {
-            pal.muted.linear_multiply(0.55)
-        };
-        ui.painter().circle_filled(dot_center, 3.4, eff_dot);
+            ui.painter()
+                .circle_filled(dot_center, 2.9, pal.muted.linear_multiply(0.50));
+        }
 
-        let text_pos = egui::pos2(rect.left() + 19.0, rect.center().y - galley.size().y * 0.5);
-        let txt_col = if active { pal.text } else { pal.muted };
+        let text_pos = egui::pos2(rect.left() + 20.0, rect.center().y - galley.size().y * 0.5);
+        let txt_col = if active || hovered {
+            pal.text
+        } else {
+            pal.muted
+        };
         let g2 = ui.painter().layout_no_wrap(
             label.to_string(),
             egui::FontId::new(11.0, semibold_family()),
@@ -177,38 +201,48 @@ pub(crate) fn fluent_select_row(
 
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered();
+        let hover_t = ui.ctx().animate_bool_with_time(resp.id.with("hov"), hovered, 0.08);
         let fill = if pal.is_oled {
             egui::Color32::BLACK
         } else if selected {
-            pal.item_sel_bg
-        } else if hovered {
-            pal.row_hover
+            blend_color(pal.item_sel_bg, pal.row_hover, 0.25 * hover_t)
+        } else if hover_t > 0.02 {
+            egui::Color32::from_rgba_unmultiplied(
+                pal.row_hover.r(),
+                pal.row_hover.g(),
+                pal.row_hover.b(),
+                (hover_t * 215.0) as u8,
+            )
         } else {
             egui::Color32::TRANSPARENT
         };
         if fill != egui::Color32::TRANSPARENT {
             ui.painter()
-                .rect_filled(rect, egui::CornerRadius::same(7), fill);
+                .rect_filled(rect, egui::CornerRadius::same(6), fill);
         }
         if pal.is_oled && (selected || hovered) {
-            let stroke_col = if selected { accent_bar } else { pal.item_border };
+            let stroke_col = if selected {
+                accent_bar
+            } else {
+                blend_color(pal.card_border, pal.muted, 0.55)
+            };
             ui.painter().rect_stroke(
                 rect,
-                egui::CornerRadius::same(7),
-                egui::Stroke::new(if selected { 1.25 } else { 1.0 }, stroke_col),
+                egui::CornerRadius::same(6),
+                egui::Stroke::new(if selected { 1.2 } else { 1.0 }, stroke_col),
                 egui::StrokeKind::Inside,
             );
         } else if selected {
             ui.painter().rect_stroke(
                 rect,
-                egui::CornerRadius::same(7),
-                egui::Stroke::new(1.0, blend_color(pal.card_border, accent_bar, 0.5)),
+                egui::CornerRadius::same(6),
+                egui::Stroke::new(1.0, blend_color(pal.card_border, accent_bar, 0.45)),
                 egui::StrokeKind::Inside,
             );
         }
         if selected {
             let bar = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + 3.0, rect.top() + 5.0),
+                egui::pos2(rect.left() + 3.5, rect.top() + 5.0),
                 egui::pos2(rect.left() + 6.0, rect.bottom() - 5.0),
             );
             ui.painter()
@@ -388,12 +422,35 @@ fn paint_property_label(
     if let Some(flag) = flag_hint
         && !flag.is_empty()
     {
+        let chip_bg = if pal.is_oled {
+            egui::Color32::TRANSPARENT
+        } else if pal.is_light {
+            egui::Color32::from_rgba_unmultiplied(31, 29, 26, 13)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 11)
+        };
+        let chip_fg = egui::Color32::from_rgba_unmultiplied(
+            pal.muted.r(),
+            pal.muted.g(),
+            pal.muted.b(),
+            if pal.is_light { 195 } else { 175 },
+        );
         job.append(
-            &format!("  {flag}"),
+            "  ",
             0.0,
             egui::TextFormat {
-                font_id: egui::FontId::monospace(9.5),
+                font_id: egui::FontId::proportional(9.0),
                 color: pal.muted,
+                ..Default::default()
+            },
+        );
+        job.append(
+            &format!(" {flag} "),
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::monospace(9.2),
+                color: chip_fg,
+                background: chip_bg,
                 ..Default::default()
             },
         );
@@ -402,6 +459,35 @@ fn paint_property_label(
     if !tooltip.is_empty() {
         resp.on_hover_text(tooltip);
     }
+}
+
+fn paint_property_row_chrome(ui: &mut egui::Ui, pal: UiPalette, row_rect: egui::Rect) {
+    let hovered = ui.rect_contains_pointer(row_rect);
+    if hovered && !pal.is_oled {
+        let wash = egui::Color32::from_rgba_unmultiplied(
+            pal.row_hover.r(),
+            pal.row_hover.g(),
+            pal.row_hover.b(),
+            if pal.is_light { 120 } else { 95 },
+        );
+        ui.painter()
+            .rect_filled(row_rect.expand2(egui::vec2(2.0, 1.0)), egui::CornerRadius::same(5), wash);
+    }
+    let hair = if pal.is_oled {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+    } else if pal.is_light {
+        egui::Color32::from_rgba_unmultiplied(31, 29, 26, 16)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 11)
+    };
+    let y = row_rect.bottom() + 1.5;
+    ui.painter().line_segment(
+        [
+            egui::pos2(row_rect.left() + 4.0, y),
+            egui::pos2(row_rect.right() - 4.0, y),
+        ],
+        egui::Stroke::new(0.8, hair),
+    );
 }
 
 pub(crate) fn property_row(
@@ -414,7 +500,7 @@ pub(crate) fn property_row(
 ) {
     let total_w = ui.available_width().max(240.0);
     let label_w = (total_w * 0.42).clamp(135.0, 240.0);
-    ui.horizontal(|ui| {
+    let resp = ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(label_w, 20.0),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -426,6 +512,7 @@ pub(crate) fn property_row(
             add_control(ui);
         });
     });
+    paint_property_row_chrome(ui, pal, resp.response.rect);
 }
 
 /// WinUI 3 Fluent setting row (Title + muted subtitle on the left, control on the right).
@@ -588,7 +675,7 @@ pub(crate) fn property_row_wide(
 ) {
     let total_w = ui.available_width().max(240.0);
     let label_w = (total_w * 0.31).clamp(125.0, 210.0);
-    ui.horizontal(|ui| {
+    let resp = ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(label_w, 20.0),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -600,6 +687,7 @@ pub(crate) fn property_row_wide(
             add_controls(ui);
         });
     });
+    paint_property_row_chrome(ui, pal, resp.response.rect);
 }
 
 /// Collapsible recessed sub-card for Inspector sections (Blender / Fluent interior panel).

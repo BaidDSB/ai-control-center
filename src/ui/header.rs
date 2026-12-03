@@ -23,12 +23,32 @@ fn compact_strip_card(
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     let border = border_override.unwrap_or(pal.card_border);
-    egui::Frame::NONE
+    let shadow = if pal.is_oled {
+        egui::Shadow::NONE
+    } else {
+        egui::Shadow {
+            offset: [0, 1],
+            blur: 6,
+            spread: 0,
+            color: pal.shadow_color,
+        }
+    };
+    let resp = egui::Frame::NONE
         .fill(pal.card_bg)
         .stroke(egui::Stroke::new(1.0, border))
-        .corner_radius(egui::CornerRadius::same(7))
-        .inner_margin(egui::Margin::symmetric(8, 4))
+        .corner_radius(egui::CornerRadius::same(9))
+        .inner_margin(egui::Margin::symmetric(9, 4))
+        .shadow(shadow)
         .show(ui, add_contents);
+
+    if !pal.is_oled {
+        let r = resp.response.rect;
+        let y = r.top() + 1.0;
+        ui.painter().line_segment(
+            [egui::pos2(r.left() + 9.0, y), egui::pos2(r.right() - 9.0, y)],
+            egui::Stroke::new(1.0, pal.card_top_hl),
+        );
+    }
 }
 
 fn tools_dropdown_button(ui: &mut egui::Ui, pal: UiPalette, open: bool) -> egui::Response {
@@ -196,26 +216,54 @@ impl ControlCenterApp {
                                         self.nav_expanded = !self.nav_expanded;
                                     }
 
-                                    let title_str = format!(
-                                        "{} {}",
-                                        effective_app_title(&self.cfg, &self.patch),
-                                        self.patch.effective_version()
-                                    );
-                                    let title_resp = ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(title_str)
-                                                .size(13.0)
-                                                .family(semibold_family())
-                                                .color(if edit_mode {
-                                                    pal.edit_hl
-                                                } else {
-                                                    pal.text
-                                                }),
+                                    let app_name = effective_app_title(&self.cfg, &self.patch);
+                                    let ver_str = self.patch.effective_version();
+                                    let mut wordmark_clicked = ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new(app_name)
+                                                    .size(13.0)
+                                                    .family(semibold_family())
+                                                    .color(if edit_mode {
+                                                        pal.edit_hl
+                                                    } else {
+                                                        pal.text
+                                                    }),
+                                            )
+                                            .sense(egui::Sense::click())
+                                            .selectable(false),
                                         )
-                                        .sense(egui::Sense::click())
-                                        .selectable(false),
-                                    );
-                                    if title_resp.clicked() {
+                                        .clicked();
+                                    let ver_fill = if pal.is_oled {
+                                        egui::Color32::BLACK
+                                    } else {
+                                        pal.well_bg
+                                    };
+                                    let ver_frame = egui::Frame::NONE
+                                        .fill(ver_fill)
+                                        .stroke(egui::Stroke::new(1.0, pal.item_border))
+                                        .corner_radius(egui::CornerRadius::same(5))
+                                        .inner_margin(egui::Margin::symmetric(5, 1))
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(ver_str)
+                                                        .size(9.5)
+                                                        .monospace()
+                                                        .color(if edit_mode {
+                                                            pal.edit_hl
+                                                        } else {
+                                                            pal.muted
+                                                        }),
+                                                )
+                                                .sense(egui::Sense::click())
+                                                .selectable(false),
+                                            )
+                                        });
+                                    if ver_frame.inner.clicked() {
+                                        wordmark_clicked = true;
+                                    }
+                                    if wordmark_clicked {
                                         self.edit_mode = !self.edit_mode;
                                         self.status_msg = if self.edit_mode {
                                             "Edit Mode UNLOCKED — edit Routing Sets, Families, Sub-Profiles, Engines & paths."

@@ -322,25 +322,35 @@ fn drawer_nav_item(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered();
+        let hover_t = ui.ctx().animate_bool_with_time(
+            ui.make_persistent_id(("cc_nav_hov", label)),
+            hovered,
+            0.08,
+        );
         let fill = if pal.is_oled {
             egui::Color32::BLACK
         } else if active {
-            blend_color(pal.card_bg, accent, 0.18)
-        } else if hovered {
-            pal.row_hover
+            blend_color(pal.card_bg, accent, 0.15 + 0.05 * hover_t)
+        } else if hover_t > 0.02 {
+            egui::Color32::from_rgba_unmultiplied(
+                pal.row_hover.r(),
+                pal.row_hover.g(),
+                pal.row_hover.b(),
+                (hover_t * 215.0) as u8,
+            )
         } else {
             egui::Color32::TRANSPARENT
         };
         if fill != egui::Color32::TRANSPARENT {
             ui.painter()
-                .rect_filled(rect, egui::CornerRadius::same(7), fill);
+                .rect_filled(rect, egui::CornerRadius::same(6), fill);
         }
         if pal.is_oled && (active || hovered) {
             ui.painter().rect_stroke(
                 rect,
-                egui::CornerRadius::same(7),
+                egui::CornerRadius::same(6),
                 egui::Stroke::new(
-                    if active { 1.25 } else { 1.0 },
+                    if active { 1.2 } else { 1.0 },
                     if active { accent } else { pal.item_border },
                 ),
                 egui::StrokeKind::Inside,
@@ -348,8 +358,8 @@ fn drawer_nav_item(
         } else if active {
             ui.painter().rect_stroke(
                 rect,
-                egui::CornerRadius::same(7),
-                egui::Stroke::new(1.0, blend_color(pal.card_border, accent, 0.55)),
+                egui::CornerRadius::same(6),
+                egui::Stroke::new(1.0, blend_color(pal.card_border, accent, 0.45)),
                 egui::StrokeKind::Inside,
             );
         }
@@ -463,6 +473,16 @@ pub(crate) fn render_hamburger_drawer(
             egui::Frame::new()
                 .fill(pal.card_bg)
                 .stroke(egui::Stroke::new(1.0, border))
+                .shadow(if pal.is_oled {
+                    egui::Shadow::NONE
+                } else {
+                    egui::Shadow {
+                        offset: [4, 0],
+                        blur: 14,
+                        spread: 0,
+                        color: pal.shadow_color,
+                    }
+                })
                 .inner_margin(egui::Margin::symmetric(10, 10)),
         )
         .show(ui, |ui| {

@@ -1254,11 +1254,22 @@ impl eframe::App for ControlCenterApp {
                                     |ui| {
                                         ui.set_min_width(full_w);
                                         ui.set_max_width(full_w);
-                                        egui::Frame::NONE
+                                        let card_shadow = if pal.is_oled {
+                                            egui::Shadow::NONE
+                                        } else {
+                                            egui::Shadow {
+                                                offset: [0, 2],
+                                                blur: 8,
+                                                spread: 0,
+                                                color: pal.shadow_color,
+                                            }
+                                        };
+                                        let launch_card = egui::Frame::NONE
                                             .fill(pal.card_bg)
                                             .stroke(egui::Stroke::new(1.0, pal.card_border))
-                                            .corner_radius(egui::CornerRadius::same(7))
-                                            .inner_margin(egui::Margin::symmetric(8, 5))
+                                            .corner_radius(egui::CornerRadius::same(9))
+                                            .inner_margin(egui::Margin::symmetric(9, 6))
+                                            .shadow(card_shadow)
                                             .show(ui, |ui| {
                                             let d_in = (full_w - 18.0).max(240.0);
                                             ui.set_min_width(d_in);
@@ -1537,6 +1548,17 @@ impl eframe::App for ControlCenterApp {
                                                 );
                                             }
                                         });
+                                        if !pal.is_oled {
+                                            let r = launch_card.response.rect;
+                                            let y = r.top() + 1.0;
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::pos2(r.left() + 9.0, y),
+                                                    egui::pos2(r.right() - 9.0, y),
+                                                ],
+                                                egui::Stroke::new(1.0, pal.card_top_hl),
+                                            );
+                                        }
                                     },
                                 );
 
