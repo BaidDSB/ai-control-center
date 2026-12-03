@@ -1,6 +1,6 @@
 use super::console::{console_notifier, llama_vp_id, owu_vp_id};
 use super::fonts::semibold_family;
-use super::nav::{hamburger_toggle_button, AppView};
+use super::nav::hamburger_toggle_button;
 use super::theme::{blend_color, contrast_on, UiPalette};
 use super::widgets::{ghost_badge, status_dot_pill, telemetry_meter};
 use super::{effective_app_title, ControlCenterApp};
@@ -215,8 +215,15 @@ impl ControlCenterApp {
                                         .sense(egui::Sense::click())
                                         .selectable(false),
                                     );
-                                    if title_resp.clicked() && self.active_view.is_setup_page() {
-                                        self.active_view = AppView::Dashboard;
+                                    if title_resp.clicked() {
+                                        self.edit_mode = !self.edit_mode;
+                                        self.status_msg = if self.edit_mode {
+                                            "Edit Mode UNLOCKED — edit Routing Sets, Families, Sub-Profiles, Engines & paths."
+                                                .to_string()
+                                        } else {
+                                            "Edit Mode LOCKED — back to clean Daily Mode."
+                                                .to_string()
+                                        };
                                     }
 
                                     if edit_mode {
