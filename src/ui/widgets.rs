@@ -27,8 +27,8 @@ pub(crate) fn elevated_card<R>(
     let resp = egui::Frame::NONE
         .fill(pal.card_bg)
         .stroke(egui::Stroke::new(1.0, border))
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(12, 10))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(9, 7))
         .shadow(shadow)
         .show(ui, add_contents);
 
@@ -52,8 +52,8 @@ pub(crate) fn recessed_subcard<R>(
     egui::Frame::NONE
         .fill(pal.well_bg)
         .stroke(egui::Stroke::new(1.0, pal.item_border))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(10, 8))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, add_contents)
 }
 
@@ -79,13 +79,13 @@ pub(crate) fn ghost_badge(ui: &mut egui::Ui, pal: UiPalette, color: egui::Color3
     egui::Frame::NONE
         .fill(fill)
         .stroke(egui::Stroke::new(1.0, stroke_col))
-        .corner_radius(egui::CornerRadius::same(5))
-        .inner_margin(egui::Margin::symmetric(6, 2))
+        .corner_radius(egui::CornerRadius::same(4))
+        .inner_margin(egui::Margin::symmetric(5, 1))
         .show(ui, |ui| {
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(label)
-                        .size(10.5)
+                        .size(9.5)
                         .family(semibold_family())
                         .color(txt_col),
                 )
@@ -103,12 +103,12 @@ pub(crate) fn status_dot_pill(
     dot_color: egui::Color32,
     tooltip: &str,
 ) -> egui::Response {
-    let desired_h = 26.0;
-    let font = egui::FontId::new(12.0, semibold_family());
+    let desired_h = 22.0;
+    let font = egui::FontId::new(11.0, semibold_family());
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font, pal.text);
-    let desired_w = (galley.size().x + 30.0).max(68.0);
+    let desired_w = (galley.size().x + 26.0).max(60.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(desired_w, desired_h), egui::Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -138,19 +138,19 @@ pub(crate) fn status_dot_pill(
             egui::StrokeKind::Inside,
         );
 
-        let dot_center = egui::pos2(rect.left() + 11.0, rect.center().y);
+        let dot_center = egui::pos2(rect.left() + 10.0, rect.center().y);
         let eff_dot = if active {
             dot_color
         } else {
             pal.muted.linear_multiply(0.55)
         };
-        ui.painter().circle_filled(dot_center, 3.8, eff_dot);
+        ui.painter().circle_filled(dot_center, 3.4, eff_dot);
 
-        let text_pos = egui::pos2(rect.left() + 21.0, rect.center().y - galley.size().y * 0.5);
+        let text_pos = egui::pos2(rect.left() + 19.0, rect.center().y - galley.size().y * 0.5);
         let txt_col = if active { pal.text } else { pal.muted };
         let g2 = ui.painter().layout_no_wrap(
             label.to_string(),
-            egui::FontId::new(12.0, semibold_family()),
+            egui::FontId::new(11.0, semibold_family()),
             txt_col,
         );
         ui.painter().galley(text_pos, g2, txt_col);
@@ -245,22 +245,22 @@ pub(crate) fn accordion_group_header(
         pal.item_border
     };
 
-    let resp = fluent_select_row(ui, pal, is_open, accent, 36.0, |ui, inner| {
+    let resp = fluent_select_row(ui, pal, is_open, accent, 28.0, |ui, inner| {
         let count_str = sub_count.to_string();
-        let badge_w = (count_str.len() as f32 * 7.5 + 16.0).max(26.0);
-        let text_max_w = (inner.width() - badge_w - 28.0).max(60.0);
+        let badge_w = (count_str.len() as f32 * 6.8 + 14.0).max(22.0);
+        let text_max_w = (inner.width() - badge_w - 24.0).max(60.0);
 
         let chevron = if is_open { "v" } else { ">" };
         ui.add(
             egui::Label::new(
                 egui::RichText::new(chevron)
-                    .size(11.0)
+                    .size(10.0)
                     .monospace()
                     .color(if is_open { pal.accent } else { pal.muted }),
             )
             .selectable(false),
         );
-        ui.add_space(4.0);
+        ui.add_space(3.0);
         ui.allocate_ui_with_layout(
             egui::vec2(text_max_w, inner.height()),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -268,7 +268,7 @@ pub(crate) fn accordion_group_header(
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(title)
-                            .size(13.0)
+                            .size(11.5)
                             .family(semibold_family())
                             .color(pal.text),
                     )
@@ -291,13 +291,13 @@ pub(crate) fn accordion_group_header(
             egui::Frame::NONE
                 .fill(count_fill)
                 .stroke(egui::Stroke::new(1.0, pal.accent))
-                .corner_radius(egui::CornerRadius::same(5))
-                .inner_margin(egui::Margin::symmetric(6, 2))
+                .corner_radius(egui::CornerRadius::same(4))
+                .inner_margin(egui::Margin::symmetric(5, 1))
                 .show(ui, |ui| {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(&count_str)
-                                .size(10.5)
+                                .size(9.5)
                                 .family(semibold_family())
                                 .color(count_txt_col),
                         )
@@ -349,7 +349,7 @@ pub(crate) fn segmented_toggle<T: Copy + PartialEq>(
                     };
                     let btn = egui::Button::new(
                         egui::RichText::new(label)
-                            .size(11.5)
+                            .size(10.5)
                             .family(semibold_family())
                             .color(txt),
                     )
@@ -380,7 +380,7 @@ fn paint_property_label(
         label,
         0.0,
         egui::TextFormat {
-            font_id: egui::FontId::proportional(12.0),
+            font_id: egui::FontId::proportional(11.0),
             color: pal.text,
             ..Default::default()
         },
@@ -392,7 +392,7 @@ fn paint_property_label(
             &format!("  {flag}"),
             0.0,
             egui::TextFormat {
-                font_id: egui::FontId::monospace(10.5),
+                font_id: egui::FontId::monospace(9.5),
                 color: pal.muted,
                 ..Default::default()
             },
@@ -412,11 +412,11 @@ pub(crate) fn property_row(
     tooltip: &str,
     add_control: impl FnOnce(&mut egui::Ui),
 ) {
-    let total_w = ui.available_width().max(260.0);
-    let label_w = (total_w * 0.44).clamp(150.0, 290.0);
+    let total_w = ui.available_width().max(240.0);
+    let label_w = (total_w * 0.42).clamp(135.0, 240.0);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
-            egui::vec2(label_w, 24.0),
+            egui::vec2(label_w, 20.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 paint_property_label(ui, pal, label, flag_hint, tooltip);
@@ -586,31 +586,19 @@ pub(crate) fn property_row_wide(
     tooltip: &str,
     add_controls: impl FnOnce(&mut egui::Ui),
 ) {
-    let total_w = ui.available_width().max(260.0);
-    let label_w = (total_w * 0.38).clamp(150.0, 265.0);
-    let ctrl_w = (total_w - label_w - 10.0).max(120.0);
-    ui.horizontal_top(|ui| {
+    let total_w = ui.available_width().max(240.0);
+    let label_w = (total_w * 0.31).clamp(125.0, 210.0);
+    ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
-            egui::vec2(label_w, 24.0),
+            egui::vec2(label_w, 20.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 paint_property_label(ui, pal, label, flag_hint, tooltip);
             },
         );
-        ui.allocate_ui_with_layout(
-            egui::vec2(ctrl_w, 24.0),
-            egui::Layout::top_down(egui::Align::Max),
-            |ui| {
-                ui.set_min_width(ctrl_w);
-                ui.set_max_width(ctrl_w);
-                ui.with_layout(
-                    egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),
-                    |ui| {
-                        add_controls(ui);
-                    },
-                );
-            },
-        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            add_controls(ui);
+        });
     });
 }
 
@@ -627,18 +615,18 @@ pub(crate) fn inspector_section(
         ui.set_min_width(ui.available_width());
         egui::CollapsingHeader::new(
             egui::RichText::new(title)
-                .size(12.5)
+                .size(11.5)
                 .family(semibold_family())
                 .color(pal.text),
         )
         .id_salt(id_salt)
         .default_open(default_open)
         .show(ui, |ui| {
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             add_body(ui);
         });
     });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 }
 
 /// Mission Center segmented Pre-Launch VRAM Estimator bar (Weights | KV Cache | Overhead vs GPU capacity).

@@ -255,7 +255,7 @@ pub(crate) fn hamburger_toggle_button(
     open: bool,
     has_errors: bool,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 26.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(26.0, 22.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered();
         let fill = if pal.is_oled {

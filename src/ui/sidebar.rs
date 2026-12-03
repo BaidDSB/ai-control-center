@@ -136,7 +136,7 @@ pub(crate) fn render_routing_sets_card(
                         let is_active = sidx == cfg.selected_set_idx;
                         let pill = egui::Button::new(
                             egui::RichText::new(format!("{} ({})", set.name, set.profile_ids.len()))
-                                .size(12.0)
+                                .size(11.0)
                                 .strong()
                                 .color(if is_active {
                                     pal.accent_text
@@ -1208,20 +1208,20 @@ pub(crate) fn render_model_groups_accordion(
                                                             ))
                                                             .corner_radius(egui::CornerRadius::same(7))
                                                             .inner_margin(egui::Margin {
-                                                                left: 12,
-                                                                right: 8,
-                                                                top: 6,
-                                                                bottom: 6,
+                                                                left: 10,
+                                                                right: 6,
+                                                                top: 4,
+                                                                bottom: 4,
                                                             })
                                                             .show(ui, |ui| {
                                                                 ui.set_min_width(
-                                                                    (indent_w - 44.0).max(120.0),
+                                                                    (indent_w - 40.0).max(120.0),
                                                                 );
-                                                                ui.spacing_mut().item_spacing.y = 3.0;
+                                                                ui.spacing_mut().item_spacing.y = 2.0;
                                                                 ui.add(
                                                                     egui::Label::new(
                                                                         egui::RichText::new(&pname)
-                                                                            .size(12.5)
+                                                                            .size(11.5)
                                                                             .family(semibold_family())
                                                                             .color(pal.text),
                                                                     )

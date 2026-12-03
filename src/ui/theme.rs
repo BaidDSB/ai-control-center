@@ -352,9 +352,30 @@ pub(crate) fn apply_app_theme(
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style_of(egui_theme)).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.window_margin = egui::Margin::same(14);
+    style.text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::proportional(14.5),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        egui::FontId::proportional(11.5),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Button,
+        egui::FontId::proportional(11.5),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Monospace,
+        egui::FontId::monospace(10.5),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::proportional(9.5),
+    );
+    style.spacing.item_spacing = egui::vec2(6.0, 3.5);
+    style.spacing.button_padding = egui::vec2(7.0, 2.5);
+    style.spacing.interact_size.y = 20.0;
+    style.spacing.window_margin = egui::Margin::same(8);
     ctx.set_style_of(egui_theme, style);
 }
 

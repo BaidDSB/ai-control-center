@@ -1158,7 +1158,7 @@ impl eframe::App for ControlCenterApp {
                         );
 
                         // DEDICATED COMPACT STATUS BAR
-                        ui.add_space(4.0);
+                        ui.add_space(3.0);
                         let status_w = (ui.available_width() - 2.0).max(320.0);
                         ui.allocate_ui_with_layout(
                             egui::vec2(status_w, 0.0),
@@ -1169,8 +1169,8 @@ impl eframe::App for ControlCenterApp {
                                 egui::Frame::new()
                                     .fill(pal.card_bg)
                                     .stroke(egui::Stroke::new(1.0, pal.card_border))
-                                    .corner_radius(egui::CornerRadius::same(7))
-                                    .inner_margin(egui::Margin::symmetric(10, 3))
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(8, 2))
                                     .show(ui, |ui| {
                                         let inner_w = (status_w - 26.0).max(200.0);
                                         ui.set_min_width(inner_w);
@@ -1221,7 +1221,7 @@ impl eframe::App for ControlCenterApp {
                             },
                         );
 
-                        ui.add_space(5.0);
+                        ui.add_space(4.0);
                         let log_reserve = if self.show_error_log { 155.0 } else { 0.0 };
                         let avail_height = (ui.available_height() - log_reserve).max(220.0);
                         let loaded_col = if is_light {
@@ -1245,13 +1245,9 @@ impl eframe::App for ControlCenterApp {
                             AppView::Dashboard => {
                                 let full_w = (ui.available_width() - 2.0).max(520.0);
                                 let tele_now = self.current_telemetry();
-                                let dash_avail_h = (ui.available_height() - log_reserve).max(320.0);
-                                let min_bottom_h = (dash_avail_h * 0.64).max(260.0);
-                                let rs_cap = (dash_avail_h - min_bottom_h - 54.0)
-                                    .clamp(68.0, if edit_mode { 185.0 } else { 112.0 });
                                 let mut set_out = sidebar::SidebarOutcome::default();
 
-                                // UNIFIED COMPACT LAUNCH DECK + ROUTING SETS CARD
+                                // UNIFIED COMPACT LAUNCH DECK + FULL ROUTING SETS CARD
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(full_w, 0.0),
                                     egui::Layout::top_down(egui::Align::Min),
@@ -1261,10 +1257,10 @@ impl eframe::App for ControlCenterApp {
                                         egui::Frame::NONE
                                             .fill(pal.card_bg)
                                             .stroke(egui::Stroke::new(1.0, pal.card_border))
-                                            .corner_radius(egui::CornerRadius::same(8))
-                                            .inner_margin(egui::Margin::symmetric(10, 7))
+                                            .corner_radius(egui::CornerRadius::same(7))
+                                            .inner_margin(egui::Margin::symmetric(8, 5))
                                             .show(ui, |ui| {
-                                            let d_in = (full_w - 22.0).max(240.0);
+                                            let d_in = (full_w - 18.0).max(240.0);
                                             ui.set_min_width(d_in);
                                             ui.set_max_width(d_in);
 
@@ -1279,25 +1275,27 @@ impl eframe::App for ControlCenterApp {
                                                 let load_set_btn = if pal.is_oled {
                                                     egui::Button::new(
                                                         egui::RichText::new(format!(
-                                                            "> LAUNCH SET: {active_set_name}"
+                                                            "LAUNCH SET: {active_set_name}"
                                                         ))
+                                                        .size(11.0)
                                                         .family(semibold_family())
                                                         .color(pal.accent),
                                                     )
                                                     .fill(egui::Color32::BLACK)
-                                                    .stroke(egui::Stroke::new(1.4, pal.accent))
+                                                    .stroke(egui::Stroke::new(1.3, pal.accent))
                                                 } else {
                                                     egui::Button::new(
                                                         egui::RichText::new(format!(
-                                                            "> LAUNCH SET: {active_set_name}"
+                                                            "LAUNCH SET: {active_set_name}"
                                                         ))
+                                                        .size(11.0)
                                                         .family(semibold_family())
                                                         .color(pal.accent_text),
                                                     )
                                                     .fill(pal.accent)
                                                 };
                                                 if ui
-                                                    .add_sized([205.0, 27.0], load_set_btn)
+                                                    .add_sized([185.0, 23.0], load_set_btn)
                                                     .clicked()
                                                 {
                                                     self.sync_backend_exes();
@@ -1355,13 +1353,14 @@ impl eframe::App for ControlCenterApp {
                                                 }
 
                                                 let direct_btn = egui::Button::new(
-                                                    egui::RichText::new("> Load Selected")
+                                                    egui::RichText::new("Load Selected")
+                                                        .size(11.0)
                                                         .family(semibold_family())
                                                         .color(pal.btn_idle_text),
                                                 )
                                                 .fill(pal.btn_idle);
                                                 if ui
-                                                    .add_sized([118.0, 27.0], direct_btn)
+                                                    .add_sized([102.0, 23.0], direct_btn)
                                                     .on_hover_text(
                                                         "Launch the currently selected sub-profile directly without llama-swap.",
                                                     )
@@ -1434,7 +1433,7 @@ impl eframe::App for ControlCenterApp {
                                                     .add_enabled(
                                                         can_soft,
                                                         egui::Button::new("Soft Unload")
-                                                            .min_size(egui::vec2(84.0, 27.0)),
+                                                            .min_size(egui::vec2(76.0, 23.0)),
                                                     )
                                                     .on_hover_text(
                                                         "Unload active llama-swap model from VRAM without stopping the router.",
@@ -1448,7 +1447,8 @@ impl eframe::App for ControlCenterApp {
                                                     egui::Color32::from_rgb(220, 38, 38);
                                                 let unload_btn = if pal.is_oled {
                                                     egui::Button::new(
-                                                        egui::RichText::new("X UNLOAD")
+                                                        egui::RichText::new("UNLOAD")
+                                                            .size(11.0)
                                                             .family(semibold_family())
                                                             .color(unload_col),
                                                     )
@@ -1456,14 +1456,15 @@ impl eframe::App for ControlCenterApp {
                                                     .stroke(egui::Stroke::new(1.3, unload_col))
                                                 } else {
                                                     egui::Button::new(
-                                                        egui::RichText::new("X UNLOAD")
+                                                        egui::RichText::new("UNLOAD")
+                                                            .size(11.0)
                                                             .family(semibold_family())
                                                             .color(egui::Color32::WHITE),
                                                     )
                                                     .fill(egui::Color32::from_rgb(153, 27, 27))
                                                 };
                                                 if ui
-                                                    .add_sized([88.0, 27.0], unload_btn)
+                                                    .add_sized([72.0, 23.0], unload_btn)
                                                     .clicked()
                                                 {
                                                     stop_tracked_backend();
@@ -1498,33 +1499,48 @@ impl eframe::App for ControlCenterApp {
                                                 );
                                             });
 
-                                            ui.add_space(4.0);
-                                            ui.separator();
                                             ui.add_space(3.0);
+                                            ui.separator();
+                                            ui.add_space(2.0);
 
-                                            egui::ScrollArea::vertical()
-                                                .id_salt("cc_fullwidth_routing_scroll")
-                                                .max_height(rs_cap)
-                                                .auto_shrink([false, true])
-                                                .show(ui, |ui| {
-                                                    set_out = render_routing_sets_card(
-                                                        ui,
-                                                        d_in,
-                                                        edit_mode,
-                                                        pal,
-                                                        &mut self.cfg,
-                                                        &mut self.saved_cfg,
-                                                        &mut self.sidebar_drafts,
-                                                        &mut self.session_initial_pid,
-                                                        live_rpc_online,
-                                                        &mut self.status_msg,
-                                                    );
-                                                });
+                                            if edit_mode {
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("cc_fullwidth_routing_scroll")
+                                                    .max_height(260.0)
+                                                    .auto_shrink([false, true])
+                                                    .show(ui, |ui| {
+                                                        set_out = render_routing_sets_card(
+                                                            ui,
+                                                            d_in,
+                                                            edit_mode,
+                                                            pal,
+                                                            &mut self.cfg,
+                                                            &mut self.saved_cfg,
+                                                            &mut self.sidebar_drafts,
+                                                            &mut self.session_initial_pid,
+                                                            live_rpc_online,
+                                                            &mut self.status_msg,
+                                                        );
+                                                    });
+                                            } else {
+                                                set_out = render_routing_sets_card(
+                                                    ui,
+                                                    d_in,
+                                                    edit_mode,
+                                                    pal,
+                                                    &mut self.cfg,
+                                                    &mut self.saved_cfg,
+                                                    &mut self.sidebar_drafts,
+                                                    &mut self.session_initial_pid,
+                                                    live_rpc_online,
+                                                    &mut self.status_msg,
+                                                );
+                                            }
                                         });
                                     },
                                 );
 
-                                ui.add_space(6.0);
+                                ui.add_space(5.0);
 
                                 // BOTTOM 32% / 68% MASTER-DETAIL SPLIT: MODEL GROUPS ACCORDION | PROFILE INSPECTOR
                                 let split_h = (ui.available_height() - log_reserve).max(220.0);
@@ -1599,7 +1615,7 @@ impl eframe::App for ControlCenterApp {
                                                     ui.add(
                                                         egui::Label::new(
                                                             egui::RichText::new(cur_title)
-                                                                .size(14.0)
+                                                                .size(12.5)
                                                                 .family(semibold_family())
                                                                 .color(pal.text),
                                                         )
@@ -1821,7 +1837,7 @@ impl eframe::App for ControlCenterApp {
                                                                 .fill(fill)
                                                             };
                                                             if ui
-                                                                .add_sized([108.0, 26.0], save_btn)
+                                                                .add_sized([96.0, 22.0], save_btn)
                                                                 .clicked()
                                                             {
                                                                 trigger_save_msg = Some(

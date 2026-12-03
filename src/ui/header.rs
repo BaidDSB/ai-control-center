@@ -26,13 +26,13 @@ fn compact_strip_card(
     egui::Frame::NONE
         .fill(pal.card_bg)
         .stroke(egui::Stroke::new(1.0, border))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(10, 6))
+        .corner_radius(egui::CornerRadius::same(7))
+        .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, add_contents);
 }
 
 fn tools_dropdown_button(ui: &mut egui::Ui, pal: UiPalette, open: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(72.0, 24.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(64.0, 21.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered();
         let fill = if pal.is_oled {
@@ -67,7 +67,7 @@ fn tools_dropdown_button(ui: &mut egui::Ui, pal: UiPalette, open: bool) -> egui:
         };
         let g = ui.painter().layout_no_wrap(
             "Tools".to_string(),
-            egui::FontId::new(11.5, semibold_family()),
+            egui::FontId::new(10.5, semibold_family()),
             txt_col,
         );
         let tx = rect.left() + 10.0;
@@ -175,7 +175,7 @@ impl ControlCenterApp {
                     ui.set_min_width(h_in);
                     ui.set_max_width(h_in);
 
-                    let stop_slot_w = 88.0;
+                    let stop_slot_w = 78.0;
                     let left_controls_w = (h_in - stop_slot_w - 10.0).max(180.0);
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(
@@ -204,7 +204,7 @@ impl ControlCenterApp {
                                     let title_resp = ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(title_str)
-                                                .size(14.5)
+                                                .size(13.0)
                                                 .family(semibold_family())
                                                 .color(if edit_mode {
                                                     pal.edit_hl
@@ -497,12 +497,12 @@ impl ControlCenterApp {
 
                         // Dedicated right-pinned slot so Stop All NEVER wraps near the top-left [ ≡ ] button
                         ui.allocate_ui_with_layout(
-                            egui::vec2(stop_slot_w, 26.0),
+                            egui::vec2(stop_slot_w, 22.0),
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
                                 if ui
                                     .add_sized(
-                                        [82.0, 26.0],
+                                        [72.0, 22.0],
                                         strip_button(pal, "Stop All".to_string(), true, crimson),
                                     )
                                     .on_hover_text(

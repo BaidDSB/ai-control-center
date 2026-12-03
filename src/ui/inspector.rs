@@ -91,7 +91,7 @@ pub(crate) fn render_spec_inspector(
                     }
                     let prev_model = spec.model_rel_path.clone();
                     egui::ComboBox::from_id_salt((id_salt, "gguf_combo"))
-                        .width(275.0)
+                        .width(235.0)
                         .selected_text(&spec.model_rel_path)
                         .show_ui(ui, |ui| {
                             for m in scanned_models.iter() {
@@ -197,7 +197,7 @@ pub(crate) fn render_spec_inspector(
                         spec.mmproj_rel_path.as_str()
                     };
                     egui::ComboBox::from_id_salt((id_salt, "mmproj_combo"))
-                        .width(230.0)
+                        .width(190.0)
                         .selected_text(sel_txt)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut spec.mmproj_rel_path, String::new(), "(None)");
@@ -566,7 +566,7 @@ pub(crate) fn render_spec_inspector(
                                 ghost_badge(ui, pal, c_qual, "Pick a local twin");
                             }
                             egui::ComboBox::from_id_salt((id_salt, "rpc_twin_combo"))
-                                .width(225.0)
+                                .width(190.0)
                                 .selected_text(sel_label)
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(
@@ -964,7 +964,7 @@ pub(crate) fn render_spec_inspector(
                             spec.mtp_draft_model_rel.as_str()
                         };
                         egui::ComboBox::from_id_salt((id_salt, "mtp_draft_combo"))
-                            .width(225.0)
+                            .width(190.0)
                             .selected_text(sel_txt)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
@@ -1699,7 +1699,7 @@ pub(crate) fn render_schema_spec_inspector(
                     }
                     let prev_model = spec.model_rel_path.clone();
                     egui::ComboBox::from_id_salt((id_salt, "schema_model_combo", schema.schema_id))
-                        .width(270.0)
+                        .width(235.0)
                         .selected_text(&spec.model_rel_path)
                         .show_ui(ui, |ui| {
                             for m in &model_choices {
@@ -1839,7 +1839,7 @@ pub(crate) fn render_schema_spec_inspector(
                             spec.mmproj_rel_path.as_str()
                         };
                         egui::ComboBox::from_id_salt((id_salt, "schema_mmproj_combo"))
-                            .width(225.0)
+                            .width(190.0)
                             .selected_text(sel_txt)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
@@ -1910,7 +1910,7 @@ pub(crate) fn render_schema_spec_inspector(
                             spec.mtp_draft_model_rel.as_str()
                         };
                         egui::ComboBox::from_id_salt((id_salt, "schema_mtp_combo"))
-                            .width(225.0)
+                            .width(190.0)
                             .selected_text(sel_txt)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
