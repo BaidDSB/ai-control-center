@@ -59,6 +59,7 @@ pub(crate) fn render_left_workspace(
     col1_w: f32,
     col2_w: f32,
     edit_mode: bool,
+    show_inline_setup: bool,
     pal: UiPalette,
     cfg: &mut StackConfig,
     saved_cfg: &mut StackConfig,
@@ -831,8 +832,8 @@ pub(crate) fn render_left_workspace(
                                 .max_height((browser_h - 24.0).max(120.0))
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    // EDIT MODE: PATHS & SAVED ENGINES
-                                    if edit_mode {
+                                    // EDIT MODE: PATHS & SAVED ENGINES (detached to Hamburger Setup views in v1.6)
+                                    if edit_mode && show_inline_setup {
                                         render_setup_card(
                                             ui,
                                             pal,
