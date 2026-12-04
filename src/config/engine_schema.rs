@@ -788,13 +788,17 @@ static STRATA_PRESETS: &[EnginePresetMacro] = &[
     EnginePresetMacro {
         id: "qfn_32gb_8gb",
         label: "32 GB RAM / 8 GB VRAM (QFN)",
-        tooltip: "Applies --kv int8 --resident-budget-gib 15 --spec 4 --spec-min-p 0.50 --expert-cache auto --prefill auto --ple-io direct.",
+        tooltip: "Unlocks GPU expert slots + 15 GiB RAM resident tier on 8 GB cards: --draft off --vram-reserve-mib 600 --kv q4_0 --kv-resident 20480 --resident-budget-gib 15 --conversation-cache-mib 512 --reasoning-effort medium --lookup-max-t 0 --expert-cache auto --prefill auto --ple-io direct.",
         reset_others: false,
         values: &[
-            ("kv", "int8"),
+            ("draft", "off"),
+            ("reasoning_effort", "medium"),
+            ("kv", "q4_0"),
+            ("kv_resident", "20480"),
+            ("vram_reserve_mib", "600"),
             ("resident_budget_gib", "15"),
-            ("spec", "4"),
-            ("spec_min_p", "0.50"),
+            ("conversation_cache_mib", "512"),
+            ("lookup_max_t", "0"),
             ("expert_cache", "auto"),
             ("prefill", "auto"),
             ("ple_io", "direct"),
@@ -1457,6 +1461,34 @@ static STRATA_TIER_OPTS: &[EngineOptionSpec] = &[
 
 static STRATA_DRAFT_ADAPT_OPTS: &[EngineOptionSpec] = &[
     EngineOptionSpec {
+        key: "reasoning_effort",
+        label: "Reasoning / Thinking Effort",
+        tooltip: "Default thinking level written to Strata JSON (`none` = no thinking, `low`, `medium`, `high`; clients can still override per request). Default if omitted is `high`.",
+        hint_tag: "[Quality]",
+        cli_flag: "--reasoning-effort",
+        aliases: &["--thinking"],
+        kind: EngineOptionKind::Select {
+            options: &["default", "none", "low", "medium", "high"],
+            default: "default",
+        },
+        required_probed_flag: None,
+    },
+    EngineOptionSpec {
+        key: "reasoning_budget_tokens",
+        label: "Reasoning Token Budget",
+        tooltip: "Optional hard cap on thinking tokens written to Strata JSON (`reasoning_budget_tokens`; `0` = no hard cap).",
+        hint_tag: "[Speed]",
+        cli_flag: "--reasoning-budget-tokens",
+        aliases: &[],
+        kind: EngineOptionKind::IntRange {
+            min: 0,
+            max: 65536,
+            default: 0,
+            omit_default: true,
+        },
+        required_probed_flag: None,
+    },
+    EngineOptionSpec {
         key: "spec",
         label: "Speculative Window",
         tooltip: "MTP/speculative verify window size: tokens proposed per check (setup writes `4`; `0` = omit/default).",
@@ -1490,12 +1522,12 @@ static STRATA_DRAFT_ADAPT_OPTS: &[EngineOptionSpec] = &[
     EngineOptionSpec {
         key: "draft",
         label: "Drafter Engine",
-        tooltip: "Speculative draft source: `mtp`, `dflash2` (Flash-Next, needs `--draft-model`), or `auto`.",
-        hint_tag: "[Speed]",
+        tooltip: "Speculative draft source: `off` (frees ~1.18 GiB VRAM for GPU expert cache + RAM tier on 8 GB cards), `mtp`, `dflash2`, or `auto`.",
+        hint_tag: "[VRAM]",
         cli_flag: "--draft",
-        aliases: &[],
+        aliases: &["--drafter"],
         kind: EngineOptionKind::Select {
-            options: &["default", "mtp", "dflash2", "auto"],
+            options: &["default", "off", "mtp", "dflash2", "auto"],
             default: "default",
         },
         required_probed_flag: None,
@@ -2393,7 +2425,7 @@ static STRATA_SECTIONS: &[EngineSectionSpec] = &[
         options: STRATA_TIER_OPTS,
     },
     EngineSectionSpec {
-        title: "Speculative Drafting (MTP / DFlash2 / Lookup) & Adaptive Cache",
+        title: "Reasoning / Thinking, Speculative Drafting & Adaptive Cache",
         default_open: true,
         options: STRATA_DRAFT_ADAPT_OPTS,
     },
