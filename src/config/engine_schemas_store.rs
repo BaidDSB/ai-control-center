@@ -516,7 +516,7 @@ impl EngineSchemasFile {
             engines.insert(s.schema_id.to_string(), LiveEngineSchema::from_static(s));
         }
         Self {
-            schema_version: 6,
+            schema_version: 7,
             llama_cpp: LlamaCppSchemaConfig::default(),
             engines,
         }
@@ -710,7 +710,7 @@ fn merge_built_in_updates_if_older(parsed: &mut EngineSchemasFile) -> bool {
 
     // For Strata (< v4), replace fragmented legacy v1-v3 sections/types with the verified v4 layout
     // while preserving any custom user-authored options not in the built-in or retired legacy set.
-    if parsed.schema_version < 6
+    if parsed.schema_version < 7
         && let Some(b_strata) = builtin.engines.get("strata")
     {
         let retired: std::collections::HashSet<&str> = [

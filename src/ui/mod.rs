@@ -1254,13 +1254,23 @@ impl eframe::App for ControlCenterApp {
                                 let tele_now = self.current_telemetry();
                                 let mut set_out = sidebar::SidebarOutcome::default();
 
-                                // UNIFIED COMPACT LAUNCH DECK + FULL ROUTING SETS CARD
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(full_w, 0.0),
-                                    egui::Layout::top_down(egui::Align::Min),
+                                // LIVE PERCENTAGE-BASED VERTICAL SPLIT: TOP DECK (24% DAILY / 32% EDIT) vs BOTTOM PANELS (76% / 68%)
+                                let dash_panel_rect = ui.max_rect();
+                                let dash_body_top = ui.cursor().top();
+                                let dash_body_h = (dash_panel_rect.bottom() - dash_body_top - log_reserve - 2.0)
+                                    .max(260.0);
+                                let deck_h = if edit_mode {
+                                    (dash_body_h * 0.32).floor().clamp(160.0, 380.0)
+                                } else {
+                                    (dash_body_h * 0.24).floor().clamp(112.0, 240.0)
+                                };
+                                let (_, deck_rect) = ui.allocate_space(egui::vec2(full_w, deck_h));
+
+                                ui.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .max_rect(deck_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
                                     |ui| {
-                                        ui.set_min_width(full_w);
-                                        ui.set_max_width(full_w);
                                         let card_shadow = if pal.is_oled {
                                             egui::Shadow::NONE
                                         } else {
@@ -1271,6 +1281,7 @@ impl eframe::App for ControlCenterApp {
                                                 color: pal.shadow_color,
                                             }
                                         };
+                                        let deck_inner_h = (deck_h - 14.0).max(88.0);
                                         let launch_card = egui::Frame::NONE
                                             .fill(pal.card_bg)
                                             .stroke(egui::Stroke::new(1.0, pal.card_border))
@@ -1279,8 +1290,12 @@ impl eframe::App for ControlCenterApp {
                                             .shadow(card_shadow)
                                             .show(ui, |ui| {
                                             let d_in = (full_w - 18.0).max(240.0);
+                                            let deck_top = ui.cursor().top();
+                                            let deck_bottom = deck_top + deck_inner_h;
                                             ui.set_min_width(d_in);
                                             ui.set_max_width(d_in);
+                                            ui.set_min_height(deck_inner_h);
+                                            ui.set_max_height(deck_inner_h);
 
                                             ui.horizontal_wrapped(|ui| {
                                                 let active_set_name = self
@@ -1506,40 +1521,26 @@ impl eframe::App for ControlCenterApp {
                                             ui.separator();
                                             ui.add_space(2.0);
 
-                                            if edit_mode {
-                                                let edit_route_cap = (win_h * 0.28).clamp(160.0, 340.0);
-                                                egui::ScrollArea::vertical()
-                                                    .id_salt("cc_fullwidth_routing_scroll")
-                                                    .max_height(edit_route_cap)
-                                                    .auto_shrink([false, true])
-                                                    .show(ui, |ui| {
-                                                        set_out = render_routing_sets_card(
-                                                            ui,
-                                                            d_in,
-                                                            edit_mode,
-                                                            pal,
-                                                            &mut self.cfg,
-                                                            &mut self.saved_cfg,
-                                                            &mut self.sidebar_drafts,
-                                                            &mut self.session_initial_pid,
-                                                            live_rpc_online,
-                                                            &mut self.status_msg,
-                                                        );
-                                                    });
-                                            } else {
-                                                set_out = render_routing_sets_card(
-                                                    ui,
-                                                    d_in,
-                                                    edit_mode,
-                                                    pal,
-                                                    &mut self.cfg,
-                                                    &mut self.saved_cfg,
-                                                    &mut self.sidebar_drafts,
-                                                    &mut self.session_initial_pid,
-                                                    live_rpc_online,
-                                                    &mut self.status_msg,
-                                                );
-                                            }
+                                            let route_scroll_h = (deck_bottom - ui.cursor().top() - 2.0).max(40.0);
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("cc_fullwidth_routing_scroll")
+                                                .min_scrolled_height(route_scroll_h)
+                                                .max_height(route_scroll_h)
+                                                .auto_shrink([false, false])
+                                                .show(ui, |ui| {
+                                                    set_out = render_routing_sets_card(
+                                                        ui,
+                                                        (d_in - 8.0).max(220.0),
+                                                        edit_mode,
+                                                        pal,
+                                                        &mut self.cfg,
+                                                        &mut self.saved_cfg,
+                                                        &mut self.sidebar_drafts,
+                                                        &mut self.session_initial_pid,
+                                                        live_rpc_online,
+                                                        &mut self.status_msg,
+                                                    );
+                                                });
                                         });
                                         if !pal.is_oled {
                                             let r = launch_card.response.rect;
@@ -3137,7 +3138,7 @@ impl eframe::App for ControlCenterApp {
                                         ui.add_space(4.0);
                                         egui::ScrollArea::vertical()
                                             .id_salt("cc_err_scroll")
-                                            .max_height(88.0)
+                                            .max_height((log_reserve - 58.0).max(60.0))
                                             .show(ui, |ui| {
                                                 let mut slice: &str = full_log.as_str();
                                                 ui.add(
