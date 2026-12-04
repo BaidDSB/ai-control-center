@@ -1557,13 +1557,31 @@ impl eframe::App for ControlCenterApp {
 
                                 ui.add_space(5.0);
 
-                                // BOTTOM PERCENTAGE-BASED 30% / 70% MASTER-DETAIL SPLIT (SCALES FROM MIN FLOOR TO FULL SCREEN)
-                                let split_h = (ui.available_height() - log_reserve - 2.0).max(200.0);
+                                // LIVE PERCENTAGE-BASED 30% / 70% MASTER-DETAIL SPLIT (EXACT PANEL RECT, MIN TO FULL SCREEN)
+                                let panel_rect = ui.max_rect();
+                                let split_top = ui.cursor().top();
+                                let split_h = (panel_rect.bottom() - split_top - log_reserve - 2.0)
+                                    .max(180.0);
                                 let col_gap = 10.0;
-                                let max_left_w = ((full_w - col_gap) * 0.38).clamp(280.0, 620.0);
-                                let left_acc_w =
-                                    ((full_w - col_gap) * 0.30).floor().clamp(250.0, max_left_w);
-                                let right_insp_w = (full_w - col_gap - left_acc_w).max(340.0);
+                                let split_w = (panel_rect.width() - 2.0).max(520.0);
+                                let left_acc_w = ((split_w - col_gap) * 0.30)
+                                    .floor()
+                                    .clamp(240.0, (split_w - col_gap - 340.0).max(240.0));
+                                let right_insp_w = (split_w - col_gap - left_acc_w).max(340.0);
+
+                                let (_, split_rect) =
+                                    ui.allocate_space(egui::vec2(split_w, split_h));
+                                let left_rect = egui::Rect::from_min_size(
+                                    split_rect.min,
+                                    egui::vec2(left_acc_w, split_h),
+                                );
+                                let right_rect = egui::Rect::from_min_size(
+                                    egui::pos2(
+                                        split_rect.min.x + left_acc_w + col_gap,
+                                        split_rect.min.y,
+                                    ),
+                                    egui::vec2(right_insp_w, split_h),
+                                );
 
                                 let saved_engines_snap = self.cfg.saved_engines.clone();
                                 let engine_families_snap = self.cfg.engine_families.clone();
@@ -1574,37 +1592,42 @@ impl eframe::App for ControlCenterApp {
                                 let mut trigger_save_msg: Option<String> = None;
                                 let mut revert_requested = false;
 
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = col_gap;
+                                // LEFT 30%: MODEL GROUPS ACCORDION
+                                ui.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .max_rect(left_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                    |ui| {
+                                        acc_out = render_model_groups_accordion(
+                                            ui,
+                                            left_acc_w,
+                                            split_h,
+                                            edit_mode,
+                                            pal,
+                                            &mut self.cfg,
+                                            &mut self.saved_cfg,
+                                            &mut self.sidebar_drafts,
+                                            &self.scanned_models,
+                                            &mut self.status_msg,
+                                        );
+                                    },
+                                );
 
-                                    // LEFT 25%: MODEL GROUPS ACCORDION
-                                    acc_out = render_model_groups_accordion(
-                                        ui,
-                                        left_acc_w,
-                                        split_h,
-                                        edit_mode,
-                                        pal,
-                                        &mut self.cfg,
-                                        &mut self.saved_cfg,
-                                        &mut self.sidebar_drafts,
-                                        &self.scanned_models,
-                                        &mut self.status_msg,
-                                    );
-
-                                    // RIGHT 75%: FULL PROFILE INSPECTOR
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(right_insp_w, split_h),
-                                        egui::Layout::top_down(egui::Align::Min),
-                                        |ui| {
-                                            ui.set_min_width(right_insp_w);
-                                            ui.set_max_width(right_insp_w);
-                                            elevated_card(ui, pal, None, |ui| {
-                                                let r_in = (right_insp_w - 26.0).max(240.0);
-                                                let r_in_h = (split_h - 18.0).max(180.0);
-                                                ui.set_min_width(r_in);
-                                                ui.set_max_width(r_in);
-                                                ui.set_min_height(r_in_h);
-                                                ui.set_max_height(r_in_h);
+                                // RIGHT 70%: FULL PROFILE INSPECTOR
+                                ui.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .max_rect(right_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                    |ui| {
+                                        elevated_card(ui, pal, None, |ui| {
+                                            let r_in = (right_insp_w - 26.0).max(240.0);
+                                            let r_in_h = (split_h - 18.0).max(140.0);
+                                            let insp_card_top = ui.cursor().top();
+                                            let insp_card_bottom = insp_card_top + r_in_h;
+                                            ui.set_min_width(r_in);
+                                            ui.set_max_width(r_in);
+                                            ui.set_min_height(r_in_h);
+                                            ui.set_max_height(r_in_h);
                                                 let g_idx = self.cfg.selected_group_idx;
                                                 let p_idx = self.cfg.selected_profile_idx;
                                                 let models_dir = self.cfg.models_dir.clone();
@@ -1905,7 +1928,7 @@ impl eframe::App for ControlCenterApp {
 
                                                 let g_idx = self.cfg.selected_group_idx;
                                                 let p_idx = self.cfg.selected_profile_idx;
-                                                let insp_scroll_h = (ui.available_height() - 2.0).max(120.0);
+                                                let insp_scroll_h = (insp_card_bottom - ui.cursor().top() - 2.0).max(80.0);
 
                                                 egui::ScrollArea::vertical()
                                                     .id_salt("right_inspector_scroll")
@@ -2694,7 +2717,6 @@ impl eframe::App for ControlCenterApp {
                                             });
                                         },
                                     );
-                                });
 
                                 if acc_out.sync_exes || set_out.sync_exes {
                                     self.sync_backend_exes();
@@ -3151,7 +3173,8 @@ pub fn run_app(patch: AppPatch) -> eframe::Result<()> {
     );
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 860.0])
-        .with_min_inner_size([1020.0, 620.0]);
+        .with_min_inner_size([1020.0, 620.0])
+        .with_resizable(true);
     if let Some(icon) = load_window_icon(&cfg.favicon_path, patch.embedded_icon_bytes) {
         viewport = viewport.with_icon(icon);
     }
