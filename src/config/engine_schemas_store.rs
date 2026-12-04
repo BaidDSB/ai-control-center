@@ -516,16 +516,17 @@ impl EngineSchemasFile {
             engines.insert(s.schema_id.to_string(), LiveEngineSchema::from_static(s));
         }
         Self {
-            schema_version: 2,
+            schema_version: 3,
             llama_cpp: LlamaCppSchemaConfig::default(),
             engines,
         }
     }
 
     pub fn to_pretty_toml(&self) -> Result<String, String> {
-        let body = toml::to_string_pretty(self)
+        let raw_body = toml::to_string_pretty(self)
             .map_err(|e| format!("Failed serializing {ENGINE_SCHEMAS_FILENAME}: {e}"))?;
-        Ok(format!("{FILE_HEADER_COMMENT}{body}"))
+        let annotated = annotate_engine_schemas_toml(&raw_body);
+        Ok(format!("{FILE_HEADER_COMMENT}{annotated}"))
     }
 }
 
@@ -583,12 +584,130 @@ pub fn ensure_default_engine_schemas_file(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+fn engine_banner_comment(engine_id: &str) -> &'static str {
+    match engine_id {
+        "basalt" => "\n\
+# ==============================================================================\n\
+# ENGINE: BASALT  (jesdga95/basalt — Blackwell sm_120, serves .basalt packs)\n\
+# Launch style: basalt serve <model.basalt> --max-context <ctx> --port <port>\n\
+# Edit presets or options below, save, and click \"Reload Schemas\" in the app.\n\
+# ==============================================================================\n",
+        "generic_custom" => "\n\
+# ==============================================================================\n\
+# ENGINE: GENERIC / CUSTOM CLI  (Fallback for any arbitrary user backend)\n\
+# Uses Extra/Custom Flags template ({model}, {ctx}, {host}, {port}, {addr}).\n\
+# ==============================================================================\n",
+        "llama_cpp" => "\n\
+# ==============================================================================\n\
+# ENGINE: LLAMA.CPP  (Metadata entry — main dropdowns & extra flags are above\n\
+# under the top-level [llama_cpp] block.)\n\
+# ==============================================================================\n",
+        "maya" => "\n\
+# ==============================================================================\n\
+# ENGINE: PROJECT MAYA  (mw00/project-maya — maya / maya-ik2)\n\
+# Launch style: START-MAYA.bat --model <gguf/json> --max-context <ctx> --host <h> --port <p>\n\
+# ==============================================================================\n",
+        "polystrata" => "\n\
+# ==============================================================================\n\
+# ENGINE: POLYSTRATA  (strata-poly — Inkling / Qwen / MoE)\n\
+# Launch style: strata --engine strata-poly --model <gguf> --max-context <ctx> --port <p>\n\
+# ==============================================================================\n",
+        "rustingstrata" => "\n\
+# ==============================================================================\n\
+# ENGINE: RUSTINGSTRATA  (Rust MoE / GGUF server)\n\
+# Launch style: rustingstrata serve --model <gguf> --gpu --ctx <ctx> --addr <h:p>\n\
+# ==============================================================================\n",
+        "strata" => "\n\
+# ==============================================================================\n\
+# ENGINE: STRATA  (Niko1221/Strata — Qwen3.8-Flash-Next / QFN & MoE)\n\
+# Multi-file / 3-shard GGUF note:\n\
+#   - Pick ONLY Shard 1 (...-00001-of-00003.gguf) in Model File; keep all shards\n\
+#     in the same folder and Strata loads the remaining shards automatically.\n\
+#   - If you have a separate PLE table GGUF, set it in --ple-gguf.\n\
+#   - If launching via server.py, pass your strata-<model>.json in --config.\n\
+# ==============================================================================\n",
+        _ => "\n\
+# ==============================================================================\n\
+# CUSTOM USER ENGINE SCHEMA\n\
+# ==============================================================================\n",
+    }
+}
+
+fn engine_short_tag(engine_id: &str) -> &'static str {
+    match engine_id {
+        "basalt" => "BASALT",
+        "generic_custom" => "GENERIC / CUSTOM",
+        "llama_cpp" => "LLAMA.CPP",
+        "maya" => "PROJECT MAYA",
+        "polystrata" => "POLYSTRATA",
+        "rustingstrata" => "RUSTINGSTRATA",
+        "strata" => "STRATA (Niko1221 / QFN)",
+        _ => "CUSTOM ENGINE",
+    }
+}
+
+fn annotate_engine_schemas_toml(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4096);
+    out.push_str(
+        "# ------------------------------------------------------------------------------\n\
+# QUICK EDIT GUIDE:\n\
+#   - Every engine below is clearly separated by a `# === ENGINE: ... ===` banner.\n\
+#   - Add new dropdown items inside `options = [...]` or new `[[engines.<id>.sections.options]]`.\n\
+#   - Save this file and click \"Reload Schemas\" in Setup -> Engines & Schemas.\n\
+# ------------------------------------------------------------------------------\n\n",
+    );
+
+    let mut seen_preset_hdr: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[llama_cpp]" {
+            out.push_str(
+                "\n# ==============================================================================\n\
+# ENGINE: LLAMA.CPP  (Mainline / TurboQuant / ik_llama)\n\
+# Controls Simple Mode dropdowns (ctx_presets, kv_cache_types, flash_attn,\n\
+# load_modes, reasoning, spec_types) and optional extra sections below.\n\
+# ==============================================================================\n",
+            );
+        } else if trimmed == "[[llama_cpp.sections]]" {
+            out.push_str("\n# --- [LLAMA.CPP] Extra Simple Mode Section ---\n");
+        } else if let Some(rest) = trimmed.strip_prefix("[engines.")
+            && let Some(eid) = rest.strip_suffix(']')
+            && !eid.contains('.')
+        {
+            out.push_str(engine_banner_comment(eid));
+        } else if let Some(rest) = trimmed.strip_prefix("[[engines.")
+            && let Some(eid) = rest.strip_suffix(".presets]]")
+            && !eid.contains('.')
+        {
+            if seen_preset_hdr.insert(eid.to_string()) {
+                out.push_str(&format!(
+                    "\n# --- [{}] One-Click Presets (shown at top of Profile Inspector) ---\n",
+                    engine_short_tag(eid)
+                ));
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("[[engines.")
+            && let Some(eid) = rest.strip_suffix(".sections]]")
+            && !eid.contains('.')
+        {
+            out.push_str(&format!(
+                "\n# --- [{}] Inspector Collapsible Section ---\n",
+                engine_short_tag(eid)
+            ));
+        }
+
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 fn merge_built_in_updates_if_older(parsed: &mut EngineSchemasFile) -> bool {
     let builtin = EngineSchemasFile::built_in_default();
     if parsed.schema_version >= builtin.schema_version {
         return false;
     }
-    // Upgrade Strata, Basalt, and Maya schemas non-destructively (add missing presets, sections, options & updated ctx_flag)
+    // Upgrade Strata, Basalt, and Maya schemas non-destructively (add missing presets, sections, options, select choices & ctx_flag)
     for sid in ["strata", "basalt", "maya"] {
         if let Some(b_eng) = builtin.engines.get(sid) {
             match parsed.engines.get_mut(sid) {
@@ -600,8 +719,28 @@ fn merge_built_in_updates_if_older(parsed: &mut EngineSchemasFile) -> bool {
                         u_eng.ctx_flag = b_eng.ctx_flag.clone();
                     }
                     for bp in &b_eng.presets {
-                        if !u_eng.presets.iter().any(|p| p.id == bp.id) {
+                        if let Some(existing) = u_eng.presets.iter_mut().find(|p| p.id == bp.id) {
+                            for (k, v) in &bp.values {
+                                existing.values.entry(k.clone()).or_insert_with(|| v.clone());
+                            }
+                        } else {
                             u_eng.presets.push(bp.clone());
+                        }
+                    }
+                    // Append any new dropdown choices on already-existing options
+                    for bsec in &b_eng.sections {
+                        for bopt in &bsec.options {
+                            if !bopt.options.is_empty() {
+                                for usec in &mut u_eng.sections {
+                                    if let Some(uopt) = usec.options.iter_mut().find(|o| o.key == bopt.key) {
+                                        for choice in &bopt.options {
+                                            if !uopt.options.iter().any(|c| c.eq_ignore_ascii_case(choice)) {
+                                                uopt.options.push(choice.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     let existing_keys: std::collections::HashSet<String> = u_eng
@@ -646,13 +785,18 @@ pub fn reload_engine_schemas_from(path: &Path) -> Result<usize, String> {
         .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
     let mut parsed = toml::from_str::<EngineSchemasFile>(&raw)
         .map_err(|e| format!("TOML error in {ENGINE_SCHEMAS_FILENAME}: {e}"))?;
-    let mut upgraded_note = "";
+    let old_ver = parsed.schema_version;
+    let mut upgraded_note = String::new();
     if merge_built_in_updates_if_older(&mut parsed) {
-        let bak = path.with_extension("toml.v1.bak");
+        let bak_ext = format!("toml.v{old_ver}.bak");
+        let bak = path.with_extension(&bak_ext);
         let _ = fs::copy(path, &bak);
         if let Ok(updated_toml) = parsed.to_pretty_toml() {
             let _ = fs::write(path, updated_toml);
-            upgraded_note = " (auto-upgraded v1 -> v2; backup: .v1.bak)";
+            upgraded_note = format!(
+                " (auto-upgraded v{old_ver} -> v{}; backup: .{bak_ext})",
+                parsed.schema_version
+            );
         }
     }
     let engine_count = parsed.engines.len();
@@ -798,12 +942,51 @@ mod tests {
         let rs = parsed.engines.get("rustingstrata").expect("rustingstrata engine");
         assert!(rs.find_option_by_flag("--vram-margin").is_some());
 
+        assert!(toml_str.contains("# ENGINE: STRATA"));
+        assert!(toml_str.contains("# ENGINE: BASALT"));
+        assert!(toml_str.contains("# ENGINE: PROJECT MAYA"));
+        assert!(toml_str.contains("# --- [STRATA (Niko1221 / QFN)]"));
+
         let strata = parsed.engines.get("strata").expect("strata engine");
         assert_eq!(strata.ctx_flag, "--max-context");
         assert!(!strata.presets.is_empty());
-        assert!(strata.find_option_by_flag("--kv-streaming").is_some());
-        assert!(strata.find_option_by_flag("--ple-io").is_some());
-        assert!(strata.find_option_by_flag("--adapt-swaps").is_some());
+        for flag in [
+            "--config",
+            "--pack",
+            "--native",
+            "--ple-gguf",
+            "--ple-io",
+            "--vision",
+            "--kv",
+            "--kv-streaming",
+            "--kv-resident",
+            "--kv-grow",
+            "--conv-cache",
+            "--yarn-orig-ctx",
+            "--rope-freq-base",
+            "--rope-freq-scale",
+            "--low-ram",
+            "--resident-experts",
+            "--mmap-experts",
+            "--expert-profile-save",
+            "--expert-profile-save-every",
+            "--dump-routing",
+            "--draft-conf",
+            "--adapt-swaps",
+            "--adapt-async",
+            "--remote-expert-opt",
+            "--batch",
+            "--batch-groups",
+            "--tune",
+            "--access",
+            "--api-key",
+            "--no-api-key",
+        ] {
+            assert!(
+                strata.find_option_by_flag(flag).is_some(),
+                "Strata schema missing expected flag {flag}"
+            );
+        }
 
         let basalt = parsed.engines.get("basalt").expect("basalt engine");
         assert!(!basalt.presets.is_empty());
