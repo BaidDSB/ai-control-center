@@ -857,8 +857,11 @@ pub(crate) fn render_model_groups_accordion(
 
             elevated_card(ui, pal, None, |ui| {
                 let inner_w = (width - 26.0).max(160.0);
+                let inner_h = (avail_height - 18.0).max(180.0);
                 ui.set_min_width(inner_w);
                 ui.set_max_width(inner_w);
+                ui.set_min_height(inner_h);
+                ui.set_max_height(inner_h);
 
                 let hdr_col = if edit_mode { pal.edit_hl } else { pal.text };
                 ui.add(
@@ -929,7 +932,6 @@ pub(crate) fn render_model_groups_accordion(
                 ui.separator();
                 ui.add_space(4.0);
 
-                let scroll_trim = if edit_mode { 116.0 } else { 84.0 };
                 let mut swap_groups: Option<(usize, usize)> = None;
                 let mut del_group_idx: Option<usize> = None;
                 let mut select_prof: Option<(usize, usize)> = None;
@@ -943,10 +945,12 @@ pub(crate) fn render_model_groups_accordion(
                 let filter_q = drafts.search_query.trim().to_string();
                 let glen = cfg.groups.len();
                 let mut matched_families = 0usize;
+                let acc_scroll_h = (ui.available_height() - 2.0).max(120.0);
 
                 egui::ScrollArea::vertical()
                     .id_salt("cc_accordion_groups_scroll")
-                    .max_height((avail_height - scroll_trim).max(140.0))
+                    .min_scrolled_height(acc_scroll_h)
+                    .max_height(acc_scroll_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for idx in 0..glen {

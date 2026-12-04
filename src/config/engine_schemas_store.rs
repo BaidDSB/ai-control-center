@@ -516,7 +516,7 @@ impl EngineSchemasFile {
             engines.insert(s.schema_id.to_string(), LiveEngineSchema::from_static(s));
         }
         Self {
-            schema_version: 3,
+            schema_version: 4,
             llama_cpp: LlamaCppSchemaConfig::default(),
             engines,
         }
@@ -707,8 +707,51 @@ fn merge_built_in_updates_if_older(parsed: &mut EngineSchemasFile) -> bool {
     if parsed.schema_version >= builtin.schema_version {
         return false;
     }
-    // Upgrade Strata, Basalt, and Maya schemas non-destructively (add missing presets, sections, options, select choices & ctx_flag)
-    for sid in ["strata", "basalt", "maya"] {
+
+    // For Strata (< v4), replace fragmented legacy v1-v3 sections/types with the verified v4 layout
+    // while preserving any custom user-authored options not in the built-in or retired legacy set.
+    if parsed.schema_version < 4
+        && let Some(b_strata) = builtin.engines.get("strata")
+    {
+        let retired: std::collections::HashSet<&str> = [
+            "conv_cache",
+            "kv_streaming",
+            "low_ram",
+            "gpu_roles",
+            "tune",
+            "access",
+        ]
+        .into_iter()
+        .collect();
+        let builtin_keys: std::collections::HashSet<&str> = b_strata
+            .sections
+            .iter()
+            .flat_map(|s| s.options.iter().map(|o| o.key.as_str()))
+            .collect();
+        let mut custom_opts: Vec<LiveEngineOption> = Vec::new();
+        if let Some(old_strata) = parsed.engines.get("strata") {
+            for sec in &old_strata.sections {
+                for opt in &sec.options {
+                    let k = opt.key.as_str();
+                    if !builtin_keys.contains(k) && !retired.contains(k) {
+                        custom_opts.push(opt.clone());
+                    }
+                }
+            }
+        }
+        let mut upgraded = b_strata.clone();
+        if !custom_opts.is_empty() {
+            upgraded.sections.push(LiveEngineSection {
+                title: "Custom User Options".to_string(),
+                default_open: false,
+                options: custom_opts,
+            });
+        }
+        parsed.engines.insert("strata".to_string(), upgraded);
+    }
+
+    // Upgrade Basalt and Maya schemas non-destructively (add missing presets, sections, options, select choices & ctx_flag)
+    for sid in ["basalt", "maya"] {
         if let Some(b_eng) = builtin.engines.get(sid) {
             match parsed.engines.get_mut(sid) {
                 None => {
@@ -727,7 +770,6 @@ fn merge_built_in_updates_if_older(parsed: &mut EngineSchemasFile) -> bool {
                             u_eng.presets.push(bp.clone());
                         }
                     }
-                    // Append any new dropdown choices on already-existing options
                     for bsec in &b_eng.sections {
                         for bopt in &bsec.options {
                             if !bopt.options.is_empty() {
@@ -949,6 +991,7 @@ mod tests {
 
         let strata = parsed.engines.get("strata").expect("strata engine");
         assert_eq!(strata.ctx_flag, "--max-context");
+        assert_eq!(strata.default_check_endpoint, "/health");
         assert!(!strata.presets.is_empty());
         for flag in [
             "--config",
@@ -956,37 +999,61 @@ mod tests {
             "--native",
             "--ple-gguf",
             "--ple-io",
+            "--ple-row-cache",
             "--vision",
             "--kv",
-            "--kv-streaming",
             "--kv-resident",
             "--kv-grow",
-            "--conv-cache",
+            "--vram-reserve-mib",
+            "--vram-elastic",
             "--yarn-orig-ctx",
             "--rope-freq-base",
             "--rope-freq-scale",
-            "--low-ram",
+            "--resident-budget-gib",
+            "--ram-keep-gib",
             "--resident-experts",
             "--mmap-experts",
+            "--expert-cache",
             "--expert-profile-save",
-            "--expert-profile-save-every",
-            "--dump-routing",
+            "--spec",
+            "--spec-min-p",
+            "--draft",
             "--draft-conf",
+            "--mtp-q4",
+            "--suffix-draft",
             "--adapt-swaps",
             "--adapt-async",
-            "--remote-expert-opt",
+            "--deterministic",
+            "--prompt-cache",
+            "--conversation-cache-mib",
+            "--conversation-cache-slots",
+            "--gpu",
+            "--peer-device",
             "--batch",
+            "--batch-mtp",
             "--batch-groups",
-            "--tune",
-            "--access",
+            "--idle-unload",
+            "--lazy",
+            "--strict-model",
             "--api-key",
             "--no-api-key",
         ] {
+            let opt = strata
+                .find_option_by_flag(flag)
+                .unwrap_or_else(|| panic!("Strata schema missing expected flag {flag}"));
             assert!(
-                strata.find_option_by_flag(flag).is_some(),
-                "Strata schema missing expected flag {flag}"
+                opt.required_probed_flag.is_none(),
+                "Strata flag {flag} should not be gated on strata generate --help probing"
             );
         }
+        assert_eq!(
+            strata.find_option_by_flag("--spec").unwrap().kind_norm(),
+            "int"
+        );
+        assert_eq!(
+            strata.find_option_by_flag("--resident-budget-gib").unwrap().kind_norm(),
+            "int"
+        );
 
         let basalt = parsed.engines.get("basalt").expect("basalt engine");
         assert!(!basalt.presets.is_empty());

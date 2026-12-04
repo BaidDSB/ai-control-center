@@ -1290,11 +1290,30 @@ fn render_live_sections(
     id_salt: &str,
 ) {
     let (c_vram, c_speed, c_qual, c_ram) = hint_tag_colors(is_light);
+    let search_q = super::widgets::active_inspector_search_query(ui.ctx());
     for (sidx, sec) in sections.iter().enumerate() {
         let visible_opts: Vec<&LiveEngineOption> = sec
             .options
             .iter()
-            .filter(|o| o.is_visible_for_probed(probed_flags))
+            .filter(|o| {
+                if !o.is_visible_for_probed(probed_flags) {
+                    return false;
+                }
+                if search_q.is_empty() {
+                    return true;
+                }
+                let mut extras: Vec<&str> = vec![o.key.as_str(), sec.title.as_str()];
+                for a in &o.aliases {
+                    extras.push(a.as_str());
+                }
+                super::widgets::matches_inspector_search_text(
+                    &search_q,
+                    &o.label,
+                    Some(o.cli_flag.as_str()),
+                    &extras,
+                    &o.tooltip,
+                )
+            })
             .collect();
         if visible_opts.is_empty() {
             continue;
@@ -1307,6 +1326,9 @@ fn render_live_sections(
             sec.default_open,
             |ui| {
                 for opt in visible_opts {
+                    if !search_q.is_empty() {
+                        super::widgets::record_inspector_search_hit(ui.ctx());
+                    }
                     let tag_col = match opt.hint_tag.as_str() {
                         "[VRAM]" => c_vram,
                         "[Speed]" => c_speed,
@@ -1318,7 +1340,13 @@ fn render_live_sections(
                     } else {
                         Some(opt.cli_flag.as_str())
                     };
-                    property_row(ui, pal, &opt.label, flag_opt, &opt.tooltip, |ui| {
+                    super::widgets::property_row_unfiltered(
+                        ui,
+                        pal,
+                        &opt.label,
+                        flag_opt,
+                        &opt.tooltip,
+                        |ui| {
                         match opt.kind_norm().to_ascii_lowercase().as_str() {
                             "bool" => {
                                 let default = opt.default_bool();

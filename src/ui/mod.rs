@@ -127,6 +127,7 @@ struct ControlCenterApp {
     code_scope: CodePreviewScope,
     live_code_select_mode: bool,
     copied_code_at: f64,
+    inspector_search: String,
     edit_mode: bool,
     applied_theme_sig: (ThemeMode, [u8; 3], bool),
     status_msg: String,
@@ -399,6 +400,7 @@ impl ControlCenterApp {
          code_scope: CodePreviewScope::RoutingSet,
          live_code_select_mode: false,
          copied_code_at: -10.0,
+         inspector_search: String::new(),
          edit_mode: false,
          applied_theme_sig: sig,
          status_msg: ready_msg,
@@ -1222,8 +1224,13 @@ impl eframe::App for ControlCenterApp {
                         );
 
                         ui.add_space(4.0);
-                        let log_reserve = if self.show_error_log { 155.0 } else { 0.0 };
-                        let avail_height = (ui.available_height() - log_reserve).max(220.0);
+                        let win_h = ui.ctx().content_rect().height().max(620.0);
+                        let log_reserve = if self.show_error_log {
+                            (win_h * 0.20).clamp(145.0, 260.0)
+                        } else {
+                            0.0
+                        };
+                        let avail_height = (ui.available_height() - log_reserve - 2.0).max(200.0);
                         let loaded_col = if is_light {
                             egui::Color32::from_rgb(14, 124, 78)
                         } else {
@@ -1500,9 +1507,10 @@ impl eframe::App for ControlCenterApp {
                                             ui.add_space(2.0);
 
                                             if edit_mode {
+                                                let edit_route_cap = (win_h * 0.28).clamp(160.0, 340.0);
                                                 egui::ScrollArea::vertical()
                                                     .id_salt("cc_fullwidth_routing_scroll")
-                                                    .max_height(260.0)
+                                                    .max_height(edit_route_cap)
                                                     .auto_shrink([false, true])
                                                     .show(ui, |ui| {
                                                         set_out = render_routing_sets_card(
@@ -1549,12 +1557,13 @@ impl eframe::App for ControlCenterApp {
 
                                 ui.add_space(5.0);
 
-                                // BOTTOM 32% / 68% MASTER-DETAIL SPLIT: MODEL GROUPS ACCORDION | PROFILE INSPECTOR
-                                let split_h = (ui.available_height() - log_reserve).max(220.0);
+                                // BOTTOM PERCENTAGE-BASED 30% / 70% MASTER-DETAIL SPLIT (SCALES FROM MIN FLOOR TO FULL SCREEN)
+                                let split_h = (ui.available_height() - log_reserve - 2.0).max(200.0);
                                 let col_gap = 10.0;
+                                let max_left_w = ((full_w - col_gap) * 0.38).clamp(280.0, 620.0);
                                 let left_acc_w =
-                                    ((full_w - col_gap) * 0.32).floor().clamp(270.0, 440.0);
-                                let right_insp_w = (full_w - col_gap - left_acc_w).max(360.0);
+                                    ((full_w - col_gap) * 0.30).floor().clamp(250.0, max_left_w);
+                                let right_insp_w = (full_w - col_gap - left_acc_w).max(340.0);
 
                                 let saved_engines_snap = self.cfg.saved_engines.clone();
                                 let engine_families_snap = self.cfg.engine_families.clone();
@@ -1591,8 +1600,11 @@ impl eframe::App for ControlCenterApp {
                                             ui.set_max_width(right_insp_w);
                                             elevated_card(ui, pal, None, |ui| {
                                                 let r_in = (right_insp_w - 26.0).max(240.0);
+                                                let r_in_h = (split_h - 18.0).max(180.0);
                                                 ui.set_min_width(r_in);
                                                 ui.set_max_width(r_in);
+                                                ui.set_min_height(r_in_h);
+                                                ui.set_max_height(r_in_h);
                                                 let g_idx = self.cfg.selected_group_idx;
                                                 let p_idx = self.cfg.selected_profile_idx;
                                                 let models_dir = self.cfg.models_dir.clone();
@@ -1856,15 +1868,49 @@ impl eframe::App for ControlCenterApp {
                                                     );
                                                 });
 
-                                                ui.add_space(6.0);
+                                                let cur_is_manual = self
+                                                    .cfg
+                                                    .groups
+                                                    .get(g_idx)
+                                                    .and_then(|g| g.profiles.get(p_idx))
+                                                    .map(|p| p.use_manual_flags)
+                                                    .unwrap_or(false);
+                                                if !cur_is_manual {
+                                                    ui.add_space(4.0);
+                                                    ui.horizontal(|ui| {
+                                                        let clear_pad = if self.inspector_search.is_empty() {
+                                                            4.0
+                                                        } else {
+                                                            30.0
+                                                        };
+                                                        pasteable_singleline(
+                                                            ui,
+                                                            &mut self.inspector_search,
+                                                            (r_in - clear_pad).max(160.0),
+                                                            "Search settings or --flags (e.g. --resident-budget-gib, --spec, kv)...",
+                                                        );
+                                                        if !self.inspector_search.is_empty()
+                                                            && ui
+                                                                .small_button("X")
+                                                                .on_hover_text("Clear inspector search")
+                                                                .clicked()
+                                                        {
+                                                            self.inspector_search.clear();
+                                                        }
+                                                    });
+                                                }
+
+                                                ui.add_space(5.0);
                                                 ui.separator();
 
                                                 let g_idx = self.cfg.selected_group_idx;
                                                 let p_idx = self.cfg.selected_profile_idx;
+                                                let insp_scroll_h = (ui.available_height() - 2.0).max(120.0);
 
                                                 egui::ScrollArea::vertical()
                                                     .id_salt("right_inspector_scroll")
-                                                    .max_height((split_h - 66.0).max(140.0))
+                                                    .min_scrolled_height(insp_scroll_h)
+                                                    .max_height(insp_scroll_h)
                                                     .auto_shrink([false, false])
                                                     .show(ui, |ui| {
                                                         let (
@@ -2490,6 +2536,10 @@ impl eframe::App for ControlCenterApp {
                                                                         prof.host.clone();
 
                                                                     let mut port_copy = prof.port;
+                                                                    widgets::set_inspector_search_query(
+                                                                        ui.ctx(),
+                                                                        &self.inspector_search,
+                                                                    );
                                                                     if active_schema
                                                                         .uses_llama_cpp_inspector
                                                                     {
@@ -2556,6 +2606,23 @@ impl eframe::App for ControlCenterApp {
                                                                         );
                                                                     }
                                                                     prof.port = port_copy;
+                                                                    let search_hits =
+                                                                        widgets::clear_inspector_search_query(
+                                                                            ui.ctx(),
+                                                                        );
+                                                                    if !self.inspector_search.trim().is_empty()
+                                                                        && search_hits == 0
+                                                                    {
+                                                                        ui.add_space(8.0);
+                                                                        ui.label(
+                                                                            egui::RichText::new(format!(
+                                                                                "No settings or flags match \"{}\".",
+                                                                                self.inspector_search.trim()
+                                                                            ))
+                                                                            .size(11.5)
+                                                                            .color(pal.muted),
+                                                                        );
+                                                                    }
 
                                                                     if prof.single != prev_single
                                                                         || prof.port != prev_port
@@ -2657,8 +2724,11 @@ impl eframe::App for ControlCenterApp {
                                         ui.set_max_width(page_w);
                                         elevated_card(ui, pal, None, |ui| {
                                             let p_in = (page_w - 26.0).max(240.0);
+                                            let p_in_h = (avail_height - 18.0).max(180.0);
                                             ui.set_min_width(p_in);
                                             ui.set_max_width(p_in);
+                                            ui.set_min_height(p_in_h);
+                                            ui.set_max_height(p_in_h);
                                             ui.horizontal(|ui| {
                                                 if ui
                                                     .button("<- Back")
@@ -2693,9 +2763,11 @@ impl eframe::App for ControlCenterApp {
                                             });
                                             ui.add_space(6.0);
                                             ui.separator();
+                                            let setup_scroll_h = (ui.available_height() - 2.0).max(140.0);
                                             egui::ScrollArea::vertical()
                                                 .id_salt(("cc_setup_page_scroll", self.active_view))
-                                                .max_height((avail_height - 62.0).max(160.0))
+                                                .min_scrolled_height(setup_scroll_h)
+                                                .max_height(setup_scroll_h)
                                                 .auto_shrink([false, false])
                                                 .show(ui, |ui| match self.active_view {
                                                     AppView::Paths => render_paths_setup(
@@ -2754,8 +2826,11 @@ impl eframe::App for ControlCenterApp {
                                         ui.set_max_width(page_w);
                                         elevated_card(ui, pal, None, |ui| {
                                             let p_in = (page_w - 26.0).max(240.0);
+                                            let p_in_h = (avail_height - 18.0).max(180.0);
                                             ui.set_min_width(p_in);
                                             ui.set_max_width(p_in);
+                                            ui.set_min_height(p_in_h);
+                                            ui.set_max_height(p_in_h);
                                             ui.horizontal(|ui| {
                                                 if ui
                                                     .button("<- Back")
@@ -3076,7 +3151,7 @@ pub fn run_app(patch: AppPatch) -> eframe::Result<()> {
     );
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 860.0])
-        .with_min_inner_size([1120.0, 660.0]);
+        .with_min_inner_size([1020.0, 620.0]);
     if let Some(icon) = load_window_icon(&cfg.favicon_path, patch.embedded_icon_bytes) {
         viewport = viewport.with_icon(icon);
     }

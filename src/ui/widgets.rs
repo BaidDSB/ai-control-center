@@ -489,7 +489,62 @@ fn paint_property_row_chrome(ui: &mut egui::Ui, pal: UiPalette, row_rect: egui::
     );
 }
 
-pub(crate) fn property_row(
+thread_local! {
+    static INSPECTOR_SEARCH_STATE: std::cell::RefCell<(String, usize)> =
+        const { std::cell::RefCell::new((String::new(), 0)) };
+}
+
+pub(crate) fn set_inspector_search_query(_ctx: &egui::Context, query: &str) {
+    let q = query.trim().to_ascii_lowercase();
+    INSPECTOR_SEARCH_STATE.with_borrow_mut(|st| {
+        st.0 = q;
+        st.1 = 0;
+    });
+}
+
+pub(crate) fn clear_inspector_search_query(_ctx: &egui::Context) -> usize {
+    INSPECTOR_SEARCH_STATE.with_borrow_mut(|st| {
+        let hits = st.1;
+        st.0.clear();
+        st.1 = 0;
+        hits
+    })
+}
+
+pub(crate) fn active_inspector_search_query(_ctx: &egui::Context) -> String {
+    INSPECTOR_SEARCH_STATE.with_borrow(|st| st.0.clone())
+}
+
+pub(crate) fn record_inspector_search_hit(_ctx: &egui::Context) {
+    INSPECTOR_SEARCH_STATE.with_borrow_mut(|st| {
+        st.1 += 1;
+    });
+}
+
+pub(crate) fn matches_inspector_search_text(
+    query: &str,
+    label: &str,
+    flag_hint: Option<&str>,
+    extra_terms: &[&str],
+    tooltip: &str,
+) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lbl_l = label.to_ascii_lowercase();
+    let flag_l = flag_hint.unwrap_or("").to_ascii_lowercase();
+    let tip_l = tooltip.to_ascii_lowercase();
+    let extras_l: Vec<String> = extra_terms.iter().map(|s| s.to_ascii_lowercase()).collect();
+    trimmed.split_whitespace().all(|tok| {
+        lbl_l.contains(tok)
+            || flag_l.contains(tok)
+            || tip_l.contains(tok)
+            || extras_l.iter().any(|e| e.contains(tok))
+    })
+}
+
+pub(crate) fn property_row_unfiltered(
     ui: &mut egui::Ui,
     pal: UiPalette,
     label: &str,
@@ -498,7 +553,7 @@ pub(crate) fn property_row(
     add_control: impl FnOnce(&mut egui::Ui),
 ) {
     let total_w = ui.available_width().max(240.0);
-    let label_w = (total_w * 0.42).clamp(135.0, 240.0);
+    let label_w = (total_w * 0.43).clamp(135.0, (total_w * 0.50).max(240.0));
     let resp = ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(label_w, 20.0),
@@ -512,6 +567,24 @@ pub(crate) fn property_row(
         });
     });
     paint_property_row_chrome(ui, pal, resp.response.rect);
+}
+
+pub(crate) fn property_row(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    label: &str,
+    flag_hint: Option<&str>,
+    tooltip: &str,
+    add_control: impl FnOnce(&mut egui::Ui),
+) {
+    let q = active_inspector_search_query(ui.ctx());
+    if !q.is_empty() {
+        if !matches_inspector_search_text(&q, label, flag_hint, &[], tooltip) {
+            return;
+        }
+        record_inspector_search_hit(ui.ctx());
+    }
+    property_row_unfiltered(ui, pal, label, flag_hint, tooltip, add_control);
 }
 
 /// WinUI 3 Fluent setting row (Title + muted subtitle on the left, control on the right).
@@ -702,8 +775,15 @@ pub(crate) fn property_row_wide(
     tooltip: &str,
     add_controls: impl FnOnce(&mut egui::Ui),
 ) {
+    let q = active_inspector_search_query(ui.ctx());
+    if !q.is_empty() {
+        if !matches_inspector_search_text(&q, label, flag_hint, &[], tooltip) {
+            return;
+        }
+        record_inspector_search_hit(ui.ctx());
+    }
     let total_w = ui.available_width().max(240.0);
-    let label_w = (total_w * 0.31).clamp(125.0, 210.0);
+    let label_w = (total_w * 0.31).clamp(125.0, (total_w * 0.40).max(210.0));
     let resp = ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(label_w, 20.0),
@@ -729,9 +809,11 @@ pub(crate) fn inspector_section(
     add_body: impl FnOnce(&mut egui::Ui),
 ) {
     let state_id = ui.make_persistent_id(("cc_insp_sec_open", &id_salt));
-    let mut is_open = ui
+    let search_active = !active_inspector_search_query(ui.ctx()).is_empty();
+    let stored_open = ui
         .ctx()
         .data_mut(|d| d.get_temp::<bool>(state_id).unwrap_or(default_open));
+    let mut is_open = if search_active { true } else { stored_open };
 
     recessed_subcard(ui, pal, |ui| {
         let w = ui.available_width().max(220.0);
@@ -739,7 +821,7 @@ pub(crate) fn inspector_section(
 
         let (hdr_rect, hdr_resp) =
             ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::click());
-        if hdr_resp.clicked() {
+        if hdr_resp.clicked() && !search_active {
             is_open = !is_open;
             ui.ctx().data_mut(|d| d.insert_temp(state_id, is_open));
         }
