@@ -128,6 +128,8 @@ struct ControlCenterApp {
     live_code_select_mode: bool,
     copied_code_at: f64,
     inspector_search: String,
+    deck_ratio_daily: f32,
+    deck_ratio_edit: f32,
     edit_mode: bool,
     applied_theme_sig: (ThemeMode, [u8; 3], bool),
     status_msg: String,
@@ -401,6 +403,8 @@ impl ControlCenterApp {
          live_code_select_mode: false,
          copied_code_at: -10.0,
          inspector_search: String::new(),
+         deck_ratio_daily: 0.34,
+         deck_ratio_edit: 0.42,
          edit_mode: false,
          applied_theme_sig: sig,
          status_msg: ready_msg,
@@ -1254,16 +1258,21 @@ impl eframe::App for ControlCenterApp {
                                 let tele_now = self.current_telemetry();
                                 let mut set_out = sidebar::SidebarOutcome::default();
 
-                                // LIVE PERCENTAGE-BASED VERTICAL SPLIT: TOP DECK (24% DAILY / 32% EDIT) vs BOTTOM PANELS (76% / 68%)
+                                // LIVE PERCENTAGE-BASED VERTICAL SPLIT: TOP DECK (DEFAULT 34% DAILY / 42% EDIT, UNCAPPED TO FULL SCREEN)
                                 let dash_panel_rect = ui.max_rect();
                                 let dash_body_top = ui.cursor().top();
                                 let dash_body_h = (dash_panel_rect.bottom() - dash_body_top - log_reserve - 2.0)
                                     .max(260.0);
-                                let deck_h = if edit_mode {
-                                    (dash_body_h * 0.32).floor().clamp(160.0, 380.0)
+                                let min_deck_h = if edit_mode { 160.0_f32 } else { 125.0_f32 };
+                                let max_deck_h = (dash_body_h - 190.0).max(min_deck_h);
+                                let cur_deck_ratio = if edit_mode {
+                                    self.deck_ratio_edit
                                 } else {
-                                    (dash_body_h * 0.24).floor().clamp(112.0, 240.0)
+                                    self.deck_ratio_daily
                                 };
+                                let deck_h = (dash_body_h * cur_deck_ratio)
+                                    .floor()
+                                    .clamp(min_deck_h, max_deck_h);
                                 let (_, deck_rect) = ui.allocate_space(egui::vec2(full_w, deck_h));
 
                                 ui.scope_builder(
@@ -1556,7 +1565,53 @@ impl eframe::App for ControlCenterApp {
                                     },
                                 );
 
-                                ui.add_space(5.0);
+                                // DRAGGABLE VERTICAL SPLIT HANDLE (UPDATES PERCENTAGE RATIO IN REAL TIME)
+                                let (split_bar_rect, split_bar_resp) = ui.allocate_exact_size(
+                                    egui::vec2(full_w, 8.0),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                if split_bar_resp.hovered() || split_bar_resp.dragged() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                                }
+                                if split_bar_resp.dragged() && dash_body_h > 1.0 {
+                                    let delta_ratio = split_bar_resp.drag_delta().y / dash_body_h;
+                                    if edit_mode {
+                                        self.deck_ratio_edit =
+                                            (self.deck_ratio_edit + delta_ratio).clamp(0.18, 0.58);
+                                    } else {
+                                        self.deck_ratio_daily =
+                                            (self.deck_ratio_daily + delta_ratio).clamp(0.18, 0.58);
+                                    }
+                                }
+                                if split_bar_resp.double_clicked() {
+                                    if edit_mode {
+                                        self.deck_ratio_edit = 0.42;
+                                    } else {
+                                        self.deck_ratio_daily = 0.34;
+                                    }
+                                }
+                                if ui.is_rect_visible(split_bar_rect) {
+                                    let active =
+                                        split_bar_resp.hovered() || split_bar_resp.dragged();
+                                    let grip_col = if active {
+                                        if edit_mode { pal.edit_hl } else { pal.accent }
+                                    } else {
+                                        pal.card_border
+                                    };
+                                    let grip_w = if active { 76.0 } else { 44.0 };
+                                    let grip = egui::Rect::from_center_size(
+                                        split_bar_rect.center(),
+                                        egui::vec2(grip_w, 2.5),
+                                    );
+                                    ui.painter().rect_filled(
+                                        grip,
+                                        egui::CornerRadius::same(2),
+                                        grip_col,
+                                    );
+                                }
+                                split_bar_resp.on_hover_text(
+                                    "Drag to adjust vertical % split (double-click to reset)",
+                                );
 
                                 // LIVE PERCENTAGE-BASED 30% / 70% MASTER-DETAIL SPLIT (EXACT PANEL RECT, MIN TO FULL SCREEN)
                                 let panel_rect = ui.max_rect();
