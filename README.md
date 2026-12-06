@@ -1,22 +1,20 @@
-# AI Control Center (v1.6)
+# AI Control Center
 
 A fast, native, cross-platform (Windows & Linux) Rust desktop control plane for running, tuning, and hot-swapping local LLM engines (`llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, `Project Maya`, and custom CLIs), `llama-swap` routing sets, web frontends, live GPU telemetry, and multi-machine LAN pooling — built on **5 lean dependencies** with **0.0% idle CPU**.
 
 ## Why Use AI Control Center
 
-* **All Your Engines in One Place:** Group builds under **Engine Families & Versions** (`llama.cpp`, `ik_llama.cpp`, `RustingStrata 1.5.2`, `PolyStrata`, `Strata`, and more).
-* **Live-Reloadable Engine Schemas:** Edit `engine_schemas.toml` to update flags, presets, and dropdowns without recompiling.
-* **True Two-Way CLI Sync:** Simple Mode adapts to each engine's native flags and stays synced with **Advanced (Manual Flags)**.
-* **Seamless Model Hot-Swapping:** Auto-generate and live-sync `llama-swap.yaml` or `models.ini` with `${PORT}` safety checks.
-* **Smart Routing Controls:** Configure idle `ttl` auto-unload, session `1st` preload overrides, remote `peers:`, and concurrent `groups:`.
-* **Live Dedicated + Shared GPU Telemetry:** Catch silent Windows WDDM Shared GPU (and Linux GTT) spillover in real time.
-* **Multi-GPU & VRAM Visibility:** Track active local GPUs, 60-second sparklines, `/running` models, and one-click **Soft Unload**.
-* **Pre-Launch VRAM Estimator:** Check estimated weights, KV cache, and overhead against your GPU before loading a GGUF.
-* **Tactile Native UI:** Bundled **Inter** & **JetBrains Mono** fonts, animated capsule toggles, and a collapsible Hamburger drawer.
-* **Three Themes + Saved Accents:** Switch between **True `#000000` OLED Black**, **Dark Grey**, and **Warm Matte Light** with per-theme accents.
-* **Live 2-Axis Resizing:** Scales smoothly from `1020x620` to full screen with a draggable vertical splitter.
-* **Safe Process Lifecycle:** PID process-tree tracking (`running_state.toml`), port-conflict guards, and non-destructive live consoles.
-* **Multi-Machine LAN Control (Plus):** Switch a Secondary PC cleanly between **Standby**, **Peer**, and locked **RPC** modes from one dashboard.
+* **All Your Engines in One Place:** Run `llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, and custom CLIs from one dashboard.
+* **Seamless Model Hot-Swapping:** Switch models and engines mid-chat automatically with built-in `llama-swap` and `models.ini` routing.
+* **LAN RPC GPU Pooling:** Pool VRAM from a second PC over your local network with automatic offline fallback.
+* **Multi-Machine Control (Plus):** Switch a Secondary PC cleanly between **Standby**, **Peer**, and locked **RPC** modes from one place.
+* **Live Dedicated + Shared GPU Telemetry:** Spot silent Windows Shared GPU (and Linux GTT) spillover in real time.
+* **Multi-GPU & VRAM Visibility:** Track active GPUs, 60-second sparklines, running models, and one-click **Soft Unload**.
+* **Pre-Launch VRAM Estimator:** Check estimated weights, KV cache, and overhead against your GPU before loading a model.
+* **Editable Engine Schemas:** Update engine flags, presets, and dropdowns in `engine_schemas.toml` without recompiling.
+* **Fast, Native & Lightweight:** Built in Rust with bundled **Inter** & **JetBrains Mono** fonts and **0.0% idle CPU**.
+* **Three Themes + Saved Accents:** Switch between **True `#000000` OLED Black**, **Dark Grey**, and **Warm Matte Light**.
+* **Safe Process Lifecycle:** Tracks servers by PID, blocks port conflicts before launch, and keeps live consoles non-destructive.
 
 ## Screenshots
 
