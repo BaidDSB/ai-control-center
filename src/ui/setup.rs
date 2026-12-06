@@ -465,12 +465,43 @@ pub(crate) fn render_engines_setup(
     recessed_subcard(ui, pal, |ui| {
         let card_w = ui.available_width().max(480.0);
         ui.set_min_width(card_w);
-        setup_section_title(
-            ui,
-            pal,
-            "Engine Families & Versions",
-            "Group builds by family (llama.cpp, PolyStrata, RustingStrata, Strata, Basalt, Maya) and probe supported CLI flags.",
-        );
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                setup_section_title(
+                    ui,
+                    pal,
+                    "Engine Families & Versions",
+                    "Group builds by family (llama.cpp, ik_llama, PolyStrata, RustingStrata, Strata, Basalt, Maya) and check binary versions/flags.",
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("Check All Versions")
+                    .on_hover_text("Re-probe every configured engine binary in background to refresh versions & supported CLI flags.")
+                    .clicked()
+                {
+                    crate::runtime::clear_disk_version_cache();
+                    let bg_ctx = ui.ctx().clone();
+                    let notify: crate::runtime::UiNotifier = std::sync::Arc::new(move |_| {
+                        bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    });
+                    let mut n = 0usize;
+                    for fam in &cfg.engine_families {
+                        for ver in &fam.versions {
+                            crate::runtime::trigger_engine_probe_async(
+                                fam.id.clone(),
+                                ver.id.clone(),
+                                ver.dir_path.clone(),
+                                ver.exe_name.clone(),
+                                std::sync::Arc::clone(&notify),
+                            );
+                            n += 1;
+                        }
+                    }
+                    outcome.save_note = Some(format!("Checking versions for {n} engine build(s)..."));
+                }
+            });
+        });
 
         // Drain completed background --help / --version probes
         for res in crate::runtime::drain_engine_probe_outcomes() {
@@ -619,9 +650,24 @@ pub(crate) fn render_engines_setup(
                                                 if let Some(fname) = p.file_name() {
                                                     ver.exe_name = fname.to_string_lossy().to_string();
                                                 }
+                                                ver.detected_version.clear();
+                                                ver.probed_flags.clear();
+                                                crate::runtime::clear_disk_version_cache();
+                                                let bg_ctx = ui.ctx().clone();
+                                                let notify: crate::runtime::UiNotifier =
+                                                    std::sync::Arc::new(move |_| {
+                                                        bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                                    });
+                                                crate::runtime::trigger_engine_probe_async(
+                                                    fam_id_copy.clone(),
+                                                    ver.id.clone(),
+                                                    ver.dir_path.clone(),
+                                                    ver.exe_name.clone(),
+                                                    notify,
+                                                );
                                                 families_dirty = true;
                                                 outcome.save_note = Some(format!(
-                                                    "Updated binary for '{}'.",
+                                                    "Updated binary for '{}' — checking version...",
                                                     ver.version_label
                                                 ));
                                             }
@@ -640,13 +686,62 @@ pub(crate) fn render_engines_setup(
                                             };
                                             if let Some(p) = file_dialog_in(start).pick_folder() {
                                                 ver.dir_path = p.to_string_lossy().to_string();
+                                                ver.detected_version.clear();
+                                                ver.probed_flags.clear();
+                                                crate::runtime::clear_disk_version_cache();
+                                                let bg_ctx = ui.ctx().clone();
+                                                let notify: crate::runtime::UiNotifier =
+                                                    std::sync::Arc::new(move |_| {
+                                                        bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                                    });
+                                                crate::runtime::trigger_engine_probe_async(
+                                                    fam_id_copy.clone(),
+                                                    ver.id.clone(),
+                                                    ver.dir_path.clone(),
+                                                    ver.exe_name.clone(),
+                                                    notify,
+                                                );
                                                 families_dirty = true;
                                                 outcome.save_note = Some(format!(
-                                                    "Updated folder for '{}'.",
+                                                    "Updated folder for '{}' — checking version...",
                                                     ver.version_label
                                                 ));
                                             }
                                         }
+
+                                        let disp_ver = crate::runtime::resolve_display_engine_version(
+                                            &ver.detected_version,
+                                            &ver.dir_path,
+                                            &ver.exe_name,
+                                            "",
+                                        );
+                                        let bin_exists = if ver.dir_path.trim().is_empty() {
+                                            std::path::Path::new(ver.exe_name.trim()).exists()
+                                        } else {
+                                            std::path::Path::new(ver.dir_path.trim())
+                                                .join(ver.exe_name.trim())
+                                                .exists()
+                                        };
+                                        let (v_txt, v_col) = if !bin_exists {
+                                            ("Missing".to_string(), egui::Color32::from_rgb(248, 113, 113))
+                                        } else if !disp_ver.is_empty() {
+                                            (disp_ver, egui::Color32::from_rgb(52, 211, 153))
+                                        } else {
+                                            ("Unprobed".to_string(), pal.muted)
+                                        };
+                                        egui::Frame::new()
+                                            .fill(pal.well_bg)
+                                            .stroke(egui::Stroke::new(1.0, v_col.gamma_multiply(0.55)))
+                                            .corner_radius(egui::CornerRadius::same(4))
+                                            .inner_margin(egui::Margin::symmetric(6, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(v_txt)
+                                                        .size(10.0)
+                                                        .monospace()
+                                                        .color(v_col),
+                                                );
+                                            });
 
                                         let probing = crate::runtime::is_engine_probe_in_flight(&ver.id);
                                         let probe_lbl = if probing { "Probing..." } else { "Probe" };

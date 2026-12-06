@@ -1004,6 +1004,67 @@ impl eframe::App for ControlCenterApp {
             self.status_msg = msg;
         }
 
+        // Auto-probe all configured engine binaries once on startup so version badges stay fresh after updates
+        static STARTUP_ENGINE_PROBE_DONE: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !STARTUP_ENGINE_PROBE_DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let bg_ctx = ui.ctx().clone();
+            let notify: crate::runtime::UiNotifier = std::sync::Arc::new(move |_| {
+                bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
+            for fam in &self.cfg.engine_families {
+                for ver in &fam.versions {
+                    let exists = if ver.dir_path.trim().is_empty() {
+                        std::path::Path::new(ver.exe_name.trim()).exists()
+                    } else {
+                        std::path::Path::new(ver.dir_path.trim())
+                            .join(ver.exe_name.trim())
+                            .exists()
+                    };
+                    if exists {
+                        crate::runtime::trigger_engine_probe_async(
+                            fam.id.clone(),
+                            ver.id.clone(),
+                            ver.dir_path.clone(),
+                            ver.exe_name.clone(),
+                            Arc::clone(&notify),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Drain completed engine probes globally (works from both Setup and Profile Inspector)
+        for res in crate::runtime::drain_engine_probe_outcomes() {
+            if let Some(err) = res.error {
+                self.status_msg = format!("Engine version check failed: {err}");
+            } else {
+                let flag_n = res.probed_flags.len();
+                let mut label_for_msg = res.version_id.clone();
+                if let Some(ver) = self
+                    .cfg
+                    .find_engine_version_mut(&res.family_id, &res.version_id)
+                {
+                    label_for_msg = ver.version_label.clone();
+                    ver.detected_version = res.detected_version.clone();
+                    ver.probed_flags = res.probed_flags.clone();
+                }
+                if let Some(sver) = self
+                    .saved_cfg
+                    .find_engine_version_mut(&res.family_id, &res.version_id)
+                {
+                    sver.detected_version = res.detected_version.clone();
+                    sver.probed_flags = res.probed_flags;
+                }
+                let ver_tag = if res.detected_version.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", res.detected_version)
+                };
+                self.status_msg = format!("Checked '{label_for_msg}' — {flag_n} flags{ver_tag}");
+            }
+        }
+
         let mut procs = self.current_procs();
         if !procs.llama {
             self.loaded_label = None;
@@ -2203,7 +2264,14 @@ impl eframe::App for ControlCenterApp {
                                                                                                 prof.engine_kind.clear();
                                                                                                 prof.engine_dir_override.clear();
                                                                                                 prof.engine_exe_override.clear();
-                                                                                                trigger_save_msg = Some("Reset sub-profile to Global Default engine.".to_string());
+                                                                                                let llama_live = crate::config::get_live_llama_cpp_schema();
+                                                                                                prof.single.engine_opts.retain(|k, _| {
+                                                                                                    llama_live.sections.iter().any(|s| s.options.iter().any(|o| o.key == *k))
+                                                                                                });
+                                                                                                if !prof.use_manual_flags {
+                                                                                                    prof.manual_flags.clear();
+                                                                                                }
+                                                                                                trigger_save_msg = Some("Reset sub-profile to Global Default engine (cleared foreign options).".to_string());
                                                                                             }
                                                                                             for fam in &engine_families_snap {
                                                                                                 let is_sel = prof.engine_family_id == fam.id;
@@ -2219,6 +2287,21 @@ impl eframe::App for ControlCenterApp {
                                                                                                     let new_schema = crate::config::get_engine_schema(&fam.schema_id);
                                                                                                     if !new_schema.supports_rpc {
                                                                                                         prof.single.use_rpc = false;
+                                                                                                    }
+                                                                                                    // Strict engine isolation: prune options not belonging to the newly selected engine schema
+                                                                                                    if new_schema.uses_llama_cpp_inspector {
+                                                                                                        let llama_live = crate::config::get_live_llama_cpp_schema();
+                                                                                                        prof.single.engine_opts.retain(|k, _| {
+                                                                                                            llama_live.sections.iter().any(|s| s.options.iter().any(|o| o.key == *k))
+                                                                                                        });
+                                                                                                    } else {
+                                                                                                        let new_live = crate::config::get_live_engine_schema(&fam.schema_id);
+                                                                                                        prof.single.engine_opts.retain(|k, _| {
+                                                                                                            new_live.sections.iter().any(|s| s.options.iter().any(|o| o.key == *k))
+                                                                                                        });
+                                                                                                    }
+                                                                                                    if !prof.use_manual_flags {
+                                                                                                        prof.manual_flags.clear();
                                                                                                     }
                                                                                                     if let Some(ver) = fam.versions.first() {
                                                                                                         prof.engine_version_id = ver.id.clone();
@@ -2250,25 +2333,49 @@ impl eframe::App for ControlCenterApp {
                                                                                         .iter()
                                                                                         .find(|f| f.id == prof.engine_family_id)
                                                                                     {
-                                                                                        let cur_ver_lbl = fam
+                                                                                        let cur_ver_obj = fam
                                                                                             .versions
                                                                                             .iter()
-                                                                                            .find(|v| v.id == prof.engine_version_id)
-                                                                                            .map(|v| v.version_label.as_str())
-                                                                                            .unwrap_or("Select Version...");
+                                                                                            .find(|v| v.id == prof.engine_version_id);
+                                                                                        let cur_ver_lbl = cur_ver_obj
+                                                                                            .map(|v| {
+                                                                                                let dv = crate::runtime::resolve_display_engine_version(
+                                                                                                    &v.detected_version,
+                                                                                                    &v.dir_path,
+                                                                                                    &v.exe_name,
+                                                                                                    &prof.single.model_rel_path,
+                                                                                                );
+                                                                                                if dv.is_empty() {
+                                                                                                    v.version_label.clone()
+                                                                                                } else {
+                                                                                                    format!("{} [{}]", v.version_label, dv)
+                                                                                                }
+                                                                                            })
+                                                                                            .unwrap_or_else(|| "Select Version...".to_string());
                                                                                         ui.label("Version:");
                                                                                         egui::ComboBox::from_id_salt("bind_engine_version")
                                                                                             .selected_text(cur_ver_lbl)
-                                                                                            .width(140.0)
+                                                                                            .width(210.0)
                                                                                             .show_ui(ui, |ui| {
                                                                                                 for ver in &fam.versions {
                                                                                                     let is_sel = prof.engine_version_id == ver.id;
+                                                                                                    let dv = crate::runtime::resolve_display_engine_version(
+                                                                                                        &ver.detected_version,
+                                                                                                        &ver.dir_path,
+                                                                                                        &ver.exe_name,
+                                                                                                        &prof.single.model_rel_path,
+                                                                                                    );
+                                                                                                    let ver_part = if dv.is_empty() {
+                                                                                                        String::new()
+                                                                                                    } else {
+                                                                                                        format!(" [{dv}]")
+                                                                                                    };
                                                                                                     let probe_tag = if ver.probed_flags.is_empty() {
                                                                                                         String::new()
                                                                                                     } else {
                                                                                                         format!(" ({} flags)", ver.probed_flags.len())
                                                                                                     };
-                                                                                                    let vlbl = format!("{}{probe_tag}", ver.version_label);
+                                                                                                    let vlbl = format!("{}{ver_part}{probe_tag}", ver.version_label);
                                                                                                     if ui.selectable_label(is_sel, vlbl).clicked() {
                                                                                                         prof.engine_version_id = ver.id.clone();
                                                                                                         prof.engine_label = fam.preset_label_for(ver);
@@ -2281,6 +2388,32 @@ impl eframe::App for ControlCenterApp {
                                                                                                     }
                                                                                                 }
                                                                                             });
+                                                                                        if let Some(cv) = cur_ver_obj {
+                                                                                            let probing = crate::runtime::is_engine_probe_in_flight(&cv.id);
+                                                                                            if ui
+                                                                                                .add_enabled(
+                                                                                                    !probing,
+                                                                                                    egui::Button::new(
+                                                                                                        egui::RichText::new(if probing { "..." } else { "Check Ver" }).size(10.5),
+                                                                                                    ),
+                                                                                                )
+                                                                                                .on_hover_text("Re-check this engine binary's version & supported flags right now.")
+                                                                                                .clicked()
+                                                                                            {
+                                                                                                crate::runtime::clear_disk_version_cache();
+                                                                                                let bg_ctx = ui.ctx().clone();
+                                                                                                let notify: crate::runtime::UiNotifier = Arc::new(move |_| {
+                                                                                                    bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                                                                                });
+                                                                                                crate::runtime::trigger_engine_probe_async(
+                                                                                                    fam.id.clone(),
+                                                                                                    cv.id.clone(),
+                                                                                                    cv.dir_path.clone(),
+                                                                                                    cv.exe_name.clone(),
+                                                                                                    notify,
+                                                                                                );
+                                                                                            }
+                                                                                        }
                                                                                     }
 
                                                                                     ui.label("Label:");
@@ -2356,22 +2489,88 @@ impl eframe::App for ControlCenterApp {
                                                                     prof.engine_badge_name(),
                                                                     &saved_engines_for_colors,
                                                                 );
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        egui::RichText::new(
-                                                                            format!(
-                                                                                "Engine [{}]: {} -> {}",
-                                                                                prof.engine_badge_name(),
-                                                                                prof.effective_engine_exe(),
-                                                                                bound_dir
-                                                                            ),
-                                                                        )
-                                                                        .size(11.0)
-                                                                        .monospace()
-                                                                        .color(ecol),
-                                                                    )
-                                                                    .selectable(false),
+                                                                let matched_ver = engine_families_snap
+                                                                    .iter()
+                                                                    .find(|f| f.id == prof.engine_family_id)
+                                                                    .and_then(|f| {
+                                                                        f.versions
+                                                                            .iter()
+                                                                            .find(|v| v.id == prof.engine_version_id)
+                                                                            .or_else(|| f.versions.first())
+                                                                    })
+                                                                    .or_else(|| {
+                                                                        engine_families_snap
+                                                                            .iter()
+                                                                            .flat_map(|f| f.versions.iter())
+                                                                            .find(|v| {
+                                                                                v.dir_path.eq_ignore_ascii_case(bound_dir)
+                                                                                    && v.exe_name.eq_ignore_ascii_case(prof.effective_engine_exe())
+                                                                            })
+                                                                    });
+                                                                let probed_ver_s = matched_ver
+                                                                    .map(|v| v.detected_version.as_str())
+                                                                    .unwrap_or("");
+                                                                let prof_disp_ver = crate::runtime::resolve_display_engine_version(
+                                                                    probed_ver_s,
+                                                                    bound_dir,
+                                                                    prof.effective_engine_exe(),
+                                                                    &prof.single.model_rel_path,
                                                                 );
+                                                                let full_bin_path = std::path::Path::new(bound_dir)
+                                                                    .join(prof.effective_engine_exe());
+                                                                let prof_bin_ok = full_bin_path.exists();
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new(
+                                                                                format!(
+                                                                                    "Engine [{}]: {}",
+                                                                                    prof.engine_badge_name(),
+                                                                                    prof.effective_engine_exe(),
+                                                                                ),
+                                                                            )
+                                                                            .size(11.0)
+                                                                            .monospace()
+                                                                            .color(ecol),
+                                                                        )
+                                                                        .selectable(false),
+                                                                    );
+                                                                    let (ver_badge, ver_col) = if !prof_bin_ok {
+                                                                        ("Missing Binary".to_string(), egui::Color32::from_rgb(248, 113, 113))
+                                                                    } else if !prof_disp_ver.is_empty() {
+                                                                        (prof_disp_ver, egui::Color32::from_rgb(52, 211, 153))
+                                                                    } else {
+                                                                        ("Version Unchecked".to_string(), pal.muted)
+                                                                    };
+                                                                    egui::Frame::new()
+                                                                        .fill(pal.well_bg)
+                                                                        .stroke(egui::Stroke::new(1.0, ver_col.gamma_multiply(0.6)))
+                                                                        .corner_radius(egui::CornerRadius::same(4))
+                                                                        .inner_margin(egui::Margin::symmetric(6, 1))
+                                                                        .show(ui, |ui| {
+                                                                            let tip = format!(
+                                                                                "Binary: {}\nProbed flags: {}",
+                                                                                full_bin_path.display(),
+                                                                                matched_ver.map(|v| v.probed_flags.len()).unwrap_or(0)
+                                                                            );
+                                                                            ui.label(
+                                                                                egui::RichText::new(ver_badge)
+                                                                                    .size(10.5)
+                                                                                    .monospace()
+                                                                                    .color(ver_col),
+                                                                            )
+                                                                            .on_hover_text(tip);
+                                                                        });
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new(format!("-> {bound_dir}"))
+                                                                                .size(10.5)
+                                                                                .monospace()
+                                                                                .color(pal.muted),
+                                                                        )
+                                                                        .selectable(false),
+                                                                    );
+                                                                });
                                                                 ui.add_space(4.0);
                                                                 if !prof
                                                                     .packed_description

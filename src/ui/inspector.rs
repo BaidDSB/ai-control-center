@@ -1,6 +1,5 @@
-use super::fonts::semibold_family;
 use super::theme::{
-    contrast_on, file_dialog_in, pasteable_singleline, pill_switch, plain_help_row, UiPalette,
+    file_dialog_in, pasteable_singleline, pill_switch, plain_help_row, UiPalette,
 };
 use super::widgets::{
     capsule_toggle, capsule_toggle_labeled, ghost_badge, inspector_section, property_row,
@@ -1291,12 +1290,20 @@ fn render_live_sections(
 ) {
     let (c_vram, c_speed, c_qual, c_ram) = hint_tag_colors(is_light);
     let search_q = super::widgets::active_inspector_search_query(ui.ctx());
+    let rs_kv_sep = schema_id == "rustingstrata"
+        && crate::config::rustingstrata_kv_is_separate(&spec.engine_opts);
     for (sidx, sec) in sections.iter().enumerate() {
         let visible_opts: Vec<&LiveEngineOption> = sec
             .options
             .iter()
             .filter(|o| {
                 if !o.is_visible_for_probed(probed_flags) {
+                    return false;
+                }
+                if schema_id == "rustingstrata"
+                    && ((rs_kv_sep && o.key == "kv")
+                        || (!rs_kv_sep && (o.key == "kv_k" || o.key == "kv_v")))
+                {
                     return false;
                 }
                 if search_q.is_empty() {
@@ -1347,8 +1354,45 @@ fn render_live_sections(
                         flag_opt,
                         &opt.tooltip,
                         |ui| {
-                        match opt.kind_norm().to_ascii_lowercase().as_str() {
-                            "bool" => {
+                        match (
+                            schema_id,
+                            opt.key.as_str(),
+                            opt.kind_norm().to_ascii_lowercase().as_str(),
+                        ) {
+                            ("rustingstrata", "kv_mode", _) => {
+                                let mut mode_idx: u8 = if rs_kv_sep { 1 } else { 0 };
+                                if super::widgets::segmented_toggle(
+                                    ui,
+                                    pal,
+                                    &mut mode_idx,
+                                    &[(0u8, "Unified (--kv)"), (1u8, "Separate (--k / --v)")],
+                                ) {
+                                    if mode_idx == 1 {
+                                        spec.engine_opts.insert(
+                                            "kv_mode".to_string(),
+                                            "separate".to_string(),
+                                        );
+                                    } else {
+                                        let has_sep =
+                                            spec.engine_opts.get("kv_k").is_some_and(|v| {
+                                                let t = v.trim();
+                                                !t.is_empty() && !t.eq_ignore_ascii_case("default")
+                                            }) || spec.engine_opts.get("kv_v").is_some_and(|v| {
+                                                let t = v.trim();
+                                                !t.is_empty() && !t.eq_ignore_ascii_case("default")
+                                            });
+                                        if has_sep {
+                                            spec.engine_opts.insert(
+                                                "kv_mode".to_string(),
+                                                "unified".to_string(),
+                                            );
+                                        } else {
+                                            spec.engine_opts.remove("kv_mode");
+                                        }
+                                    }
+                                }
+                            }
+                            (_, _, "bool") => {
                                 let default = opt.default_bool();
                                 let mut cur = spec
                                     .engine_opts
@@ -1376,7 +1420,7 @@ fn render_live_sections(
                                     }
                                 }
                             }
-                            "int" => {
+                            (_, _, "int") => {
                                 let default = opt.default_i32();
                                 let min = opt.min.unwrap_or(-1.0) as i32;
                                 let max = opt.max.unwrap_or(16384.0) as i32;
@@ -1397,7 +1441,7 @@ fn render_live_sections(
                                     }
                                 }
                             }
-                            "float" => {
+                            (_, _, "float") => {
                                 let default = opt.default_f32();
                                 let min = opt.min.unwrap_or(0.0) as f32;
                                 let max = opt.max.unwrap_or(1.0) as f32;
@@ -1424,7 +1468,7 @@ fn render_live_sections(
                                     }
                                 }
                             }
-                            "select" => {
+                            (_, _, "select") => {
                                 let mut cur = spec
                                     .engine_opts
                                     .get(&opt.key)
@@ -1636,31 +1680,42 @@ pub(crate) fn render_schema_spec_inspector(
                 None,
                 "One-click tuning presets loaded from engine_schemas.toml.",
                 |ui| {
-                    for preset in &live.presets {
-                        let is_reset = preset.reset_others;
-                        let btn = if is_reset {
-                            egui::Button::new(egui::RichText::new(&preset.label).size(11.0))
-                        } else if pal.is_oled {
-                            egui::Button::new(
-                                egui::RichText::new(&preset.label)
-                                    .size(11.0)
-                                    .family(semibold_family())
-                                    .color(pal.accent),
-                            )
-                            .fill(egui::Color32::BLACK)
-                            .stroke(egui::Stroke::new(1.2, pal.accent))
-                        } else {
-                            egui::Button::new(
-                                egui::RichText::new(&preset.label)
-                                    .size(11.0)
-                                    .family(semibold_family())
-                                    .color(contrast_on(pal.accent)),
-                            )
-                            .fill(pal.accent)
-                        };
-                        if ui.add(btn).on_hover_text(&preset.tooltip).clicked() {
-                            live.apply_preset(&preset.id, &mut spec.engine_opts);
-                            *trigger_save_msg = Some(format!("Applied preset '{}'.", preset.label));
+                    if let Some(reset_p) = live.presets.iter().find(|p| p.reset_others)
+                        && ui
+                            .add(egui::Button::new(egui::RichText::new("Reset").size(11.0)))
+                            .on_hover_text(&reset_p.tooltip)
+                            .clicked()
+                        && live.apply_preset(&reset_p.id, &mut spec.engine_opts)
+                    {
+                        *trigger_save_msg = Some(format!("Applied preset: {}", reset_p.label));
+                    }
+                    if live.presets.iter().any(|p| !p.reset_others) {
+                        let mut chosen: Option<(String, String)> = None;
+                        egui::ComboBox::from_id_salt((
+                            id_salt,
+                            schema.schema_id,
+                            "quick_presets_combo",
+                        ))
+                        .selected_text("Choose preset...")
+                        .width(240.0)
+                        .show_ui(ui, |ui| {
+                            for preset in &live.presets {
+                                if preset.reset_others {
+                                    continue;
+                                }
+                                if ui
+                                    .selectable_label(false, &preset.label)
+                                    .on_hover_text(&preset.tooltip)
+                                    .clicked()
+                                {
+                                    chosen = Some((preset.id.clone(), preset.label.clone()));
+                                }
+                            }
+                        });
+                        if let Some((pid, plabel)) = chosen
+                            && live.apply_preset(&pid, &mut spec.engine_opts)
+                        {
+                            *trigger_save_msg = Some(format!("Applied preset: {plabel}"));
                         }
                     }
                 },

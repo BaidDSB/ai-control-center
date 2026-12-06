@@ -102,11 +102,12 @@ impl EnginePreset {
 }
 
 pub const KNOWN_ENGINE_SCHEMAS: &[(&str, &str)] = &[
-    ("llama_cpp", "llama.cpp (Mainline / TurboQuant / ik_llama)"),
+    ("llama_cpp", "llama.cpp (Mainline / TurboQuant)"),
+    ("ik_llama", "ik_llama.cpp (Fused MoE / MLA / RTR)"),
     ("polystrata", "PolyStrata (strata-poly)"),
     ("rustingstrata", "RustingStrata"),
     ("strata", "Strata (Niko1221)"),
-    ("basalt", "Basalt (Blackwell sm_120)"),
+    ("basalt", "Basalt (jesdga95 — Blackwell sm_120)"),
     ("maya", "Project Maya (maya / maya-ik2)"),
     ("generic_custom", "Generic / Custom CLI"),
 ];
@@ -135,10 +136,11 @@ pub fn infer_schema_id(label: &str, engine_kind: &str, exe_name: &str) -> String
         "maya".to_string()
     } else if probe.contains("strata") {
         "strata".to_string()
+    } else if probe.contains("ik_llama") || probe.contains("ik-llama") || probe.contains("ikllama") {
+        "ik_llama".to_string()
     } else if engine_kind == "llama_cpp"
         || probe.contains("llama")
         || probe.contains("turboquant")
-        || probe.contains("ik_llama")
     {
         "llama_cpp".to_string()
     } else {
@@ -148,9 +150,10 @@ pub fn infer_schema_id(label: &str, engine_kind: &str, exe_name: &str) -> String
 
 pub fn default_exe_for_schema(schema_id: &str) -> String {
     match schema_id {
-        "llama_cpp" => crate::platform::default_exe_name("llama-server"),
+        "llama_cpp" | "ik_llama" => crate::platform::default_exe_name("llama-server"),
         "rustingstrata" => crate::platform::default_exe_name("rustingstrata"),
-        "polystrata" | "strata" => crate::platform::default_exe_name("strata"),
+        "polystrata" => crate::platform::default_exe_name("strata-poly"),
+        "strata" => crate::platform::default_exe_name("strata"),
         "basalt" => crate::platform::default_exe_name("basalt"),
         "maya" => {
             if cfg!(windows) {
@@ -166,6 +169,7 @@ pub fn default_exe_for_schema(schema_id: &str) -> String {
 pub fn default_args_for_schema(schema_id: &str) -> &'static str {
     match schema_id {
         "llama_cpp" => "",
+        "ik_llama" => "-m {model} -c {ctx} --host {host} --port {port}",
         "rustingstrata" => "serve --model {model} --gpu --ctx {ctx} --addr {addr}",
         "polystrata" => "--engine strata-poly --model {model} --max-context {ctx} --port {port}",
         "strata" => "--engine strata --model {model} --max-context {ctx} --port {port}",
