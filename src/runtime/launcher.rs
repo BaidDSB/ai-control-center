@@ -992,21 +992,284 @@ pub fn parse_probed_cli_flags(help_text: &str) -> Vec<String> {
     set.into_iter().collect()
 }
 
+fn extract_json_str_val(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let mut rest = json;
+    while let Some(pos) = rest.find(&needle) {
+        rest = &rest[pos + needle.len()..];
+        let after_ws = rest.trim_start();
+        let Some(after_colon) = after_ws.strip_prefix(':') else {
+            continue;
+        };
+        let after_colon = after_colon.trim_start();
+        if let Some(quoted) = after_colon.strip_prefix('"')
+            && let Some(end) = quoted.find('"')
+        {
+            let val = quoted[..end].trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn read_build_json_version(dir: &Path) -> Option<String> {
+    for fname in ["BUILD.json", "build.json"] {
+        let p = dir.join(fname);
+        if let Ok(raw) = fs::read_to_string(&p) {
+            let ver = extract_json_str_val(&raw, "version")
+                .or_else(|| extract_json_str_val(&raw, "engine_version"));
+            if let Some(v) = ver {
+                let v_fmt = if v.starts_with('v') || v.starts_with('V') {
+                    v
+                } else {
+                    format!("v{v}")
+                };
+                if let Some(cuda) = extract_json_str_val(&raw, "cuda") {
+                    return Some(format!("{v_fmt} (CUDA {cuda})"));
+                }
+                if let Some(backend) = extract_json_str_val(&raw, "backend") {
+                    return Some(format!("{v_fmt} ({backend})"));
+                }
+                return Some(v_fmt);
+            }
+        }
+    }
+    None
+}
+
+fn find_q4_lite_companion_version(engine_dir: &Path) -> Option<String> {
+    let terminal = engine_dir.parent()?;
+    let q4_eng_root = terminal.join("shapes").join("q4_lite").join("engine");
+    let entries = fs::read_dir(&q4_eng_root).ok()?;
+    let mut best: Option<String> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir()
+            && let Some(v) = read_build_json_version(&p)
+        {
+            let short = v.split_whitespace().next().unwrap_or(&v).to_string();
+            best = Some(short);
+        }
+    }
+    best
+}
+
+fn detect_folder_version_tag(dir: &Path) -> Option<String> {
+    let name = dir.file_name()?.to_string_lossy();
+    let lower = name.to_ascii_lowercase();
+    // llama-b12359-... -> b12359
+    for part in lower.split(['-', '_', ' ']) {
+        if let Some(rest) = part.strip_prefix('b')
+            && rest.len() >= 4
+            && rest.chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(format!("b{rest}"));
+        }
+        if let Some(rest) = part.strip_prefix('v')
+            && rest.contains('.')
+            && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            return Some(format!("v{rest}"));
+        }
+    }
+    None
+}
+
+pub fn detect_engine_version_from_files(exe_path: &Path) -> String {
+    let Some(dir) = exe_path.parent() else {
+        return String::new();
+    };
+    if let Some(v) = read_build_json_version(dir) {
+        return v;
+    }
+    for vf in ["VERSION", "VERSION.txt", "version.txt"] {
+        let vp = dir.join(vf);
+        if let Ok(raw) = fs::read_to_string(&vp)
+            && let Some(first) = raw.lines().map(str::trim).find(|l| !l.is_empty())
+        {
+            let mut s = first.to_string();
+            if s.len() > 48 {
+                s.truncate(45);
+                s.push_str("...");
+            }
+            return s;
+        }
+    }
+    if let Some(tag) = detect_folder_version_tag(dir) {
+        return tag;
+    }
+    if let Some(par) = dir.parent()
+        && let Some(tag) = detect_folder_version_tag(par)
+    {
+        return tag;
+    }
+    String::new()
+}
+
+static DISK_VER_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
+pub fn clear_disk_version_cache() {
+    if let Some(m) = DISK_VER_CACHE.get()
+        && let Ok(mut g) = m.lock()
+    {
+        g.clear();
+    }
+}
+
+/// Fast non-spawning version check (BUILD.json / VERSION / folder tag + Strata q4_lite companion).
+pub fn quick_disk_engine_version(dir_path: &str, exe_name: &str, model_rel_path: &str) -> String {
+    let dir_t = dir_path.trim();
+    let exe_t = exe_name.trim();
+    if dir_t.is_empty() && exe_t.is_empty() {
+        return String::new();
+    }
+    let model_lc = model_rel_path.to_ascii_lowercase();
+    let is_q4_model = model_lc.contains("qwen4") || model_lc.contains("trunk40");
+    let cache_key = format!("{dir_t}|{exe_t}|{is_q4_model}");
+    let cache = DISK_VER_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(g) = cache.lock()
+        && let Some(hit) = g.get(&cache_key)
+    {
+        return hit.clone();
+    }
+
+    let exe_path = if dir_t.is_empty() {
+        std::path::PathBuf::from(exe_t)
+    } else {
+        Path::new(dir_t).join(exe_t)
+    };
+    let mut ver = if exe_path.exists() {
+        detect_engine_version_from_files(&exe_path)
+    } else {
+        String::new()
+    };
+    if is_q4_model
+        && exe_t.eq_ignore_ascii_case("strata.exe")
+        && let Some(dir) = exe_path.parent()
+        && let Some(q4v) = find_q4_lite_companion_version(dir)
+    {
+        if ver.is_empty() {
+            ver = format!("q4_lite {q4v}");
+        } else if !ver.contains("q4_lite") {
+            ver = format!("{ver} · q4_lite {q4v}");
+        }
+    }
+    if let Ok(mut g) = cache.lock() {
+        g.insert(cache_key, ver.clone());
+    }
+    ver
+}
+
+/// Resolves the best display version string for any profile (probed version + disk fallback + q4_lite companion).
+pub fn resolve_display_engine_version(
+    probed_version: &str,
+    dir_path: &str,
+    exe_name: &str,
+    model_rel_path: &str,
+) -> String {
+    let base = probed_version.trim();
+    let disk = quick_disk_engine_version(dir_path, exe_name, model_rel_path);
+    if base.is_empty() {
+        return disk;
+    }
+    let model_lc = model_rel_path.to_ascii_lowercase();
+    if (model_lc.contains("qwen4") || model_lc.contains("trunk40"))
+        && exe_name.trim().eq_ignore_ascii_case("strata.exe")
+        && !base.contains("q4_lite")
+        && let Some(idx) = disk.find("q4_lite ")
+    {
+        return format!("{base} · {}", &disk[idx..]);
+    }
+    base.to_string()
+}
+
 pub fn parse_probed_version_line(version_text: &str) -> String {
+    let mut fallback = String::new();
     for line in version_text.lines() {
         let t = crate::runtime::strip_ansi_codes(line);
         let t = t.trim();
         if t.is_empty() {
             continue;
         }
-        let mut out = t.to_string();
-        if out.len() > 72 {
-            out.truncate(69);
-            out.push_str("...");
+        let low = t.to_ascii_lowercase();
+        // Skip GPU/backend init chatter & error/usage lines
+        if low.starts_with("ggml_")
+            || low.starts_with("device ")
+            || low.starts_with("load_backend")
+            || low.starts_with("register_backend")
+            || low.starts_with("strata:")
+            || low.starts_with("strata ")
+            || low.starts_with("usage:")
+            || low.starts_with("error")
+            || low.starts_with("warning")
+            || low.starts_with("unknown")
+            || low.starts_with("unrecognized")
+            || low.starts_with("built with")
+        {
+            continue;
         }
-        return out;
+        // Prefer llama.cpp / ik_llama `version: 12359 (abcdef12)` line
+        if let Some(rest) = low.strip_prefix("version:") {
+            let trimmed_orig = t[t.len() - rest.len()..].trim();
+            let first_tok = trimmed_orig.split_whitespace().next().unwrap_or("");
+            let formatted = if !first_tok.is_empty() && first_tok.chars().all(|c| c.is_ascii_digit()) {
+                format!("b{trimmed_orig}")
+            } else {
+                trimmed_orig.to_string()
+            };
+            let mut out = formatted;
+            if out.len() > 64 {
+                out.truncate(61);
+                out.push_str("...");
+            }
+            return out;
+        }
+        if fallback.is_empty() && t.chars().any(|c| c.is_ascii_digit()) {
+            let mut out = t.to_string();
+            if out.len() > 64 {
+                out.truncate(61);
+                out.push_str("...");
+            }
+            fallback = out;
+        }
     }
-    String::new()
+    fallback
+}
+
+fn collect_probe_dll_dirs(exe: &Path) -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    let Some(exe_dir) = exe.parent() else {
+        return dirs;
+    };
+    dirs.push(exe_dir.to_path_buf());
+    if let Some(term_dir) = exe_dir.parent() {
+        for sib in ["engine", "engine-poly"] {
+            let cand = term_dir.join(sib);
+            if cand.is_dir() && !dirs.contains(&cand) {
+                dirs.push(cand);
+            }
+        }
+        // Discover venv NVIDIA CUDA DLL folders (Strata / PolyStrata / Basalt)
+        let mut roots = vec![term_dir.to_path_buf()];
+        if let Some(p2) = term_dir.parent() {
+            roots.push(p2.to_path_buf());
+        }
+        for root in roots {
+            let nv_dir = root.join(".venv").join("Lib").join("site-packages").join("nvidia");
+            if let Ok(entries) = fs::read_dir(&nv_dir) {
+                for ent in entries.flatten() {
+                    let bin_dir = ent.path().join("bin");
+                    if bin_dir.is_dir() && !dirs.contains(&bin_dir) {
+                        dirs.push(bin_dir);
+                    }
+                }
+            }
+        }
+    }
+    dirs
 }
 
 fn run_short_probe_cmd(exe: &Path, work_dir: Option<&Path>, args: &[&str], timeout_ms: u64) -> Result<String, String> {
@@ -1020,6 +1283,23 @@ fn run_short_probe_cmd(exe: &Path, work_dir: Option<&Path>, args: &[&str], timeo
         && wd.is_dir()
     {
         cmd.current_dir(wd);
+    }
+    let extra_dirs = collect_probe_dll_dirs(exe);
+    if !extra_dirs.is_empty() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let env_key = if cfg!(windows) { "PATH" } else { "LD_LIBRARY_PATH" };
+        let existing = std::env::var(env_key).unwrap_or_default();
+        let prefix = extra_dirs
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join(sep);
+        let merged = if existing.is_empty() {
+            prefix
+        } else {
+            format!("{prefix}{sep}{existing}")
+        };
+        cmd.env(env_key, merged);
     }
 
     let mut child = cmd
@@ -1084,12 +1364,13 @@ pub fn probe_engine_binary_sync(dir_path: &str, exe_name: &str) -> Result<(Strin
     }
     let wd = exe_path.parent();
 
-    let help_main = run_short_probe_cmd(&exe_path, wd, &["--help"], 3500)?;
+    let help_main = run_short_probe_cmd(&exe_path, wd, &["--help"], 4500)?;
     let mut flags = parse_probed_cli_flags(&help_main);
 
     // Subcommand-style CLIs (e.g., RustingStrata, Basalt) expose serving flags under `serve --help`
-    if flags.len() < 8
-        && let Ok(help_serve) = run_short_probe_cmd(&exe_path, wd, &["serve", "--help"], 3500)
+    let mentions_serve = help_main.contains("\n  serve ") || help_main.contains("serve       ");
+    if (flags.len() < 8 || mentions_serve)
+        && let Ok(help_serve) = run_short_probe_cmd(&exe_path, wd, &["serve", "--help"], 4500)
     {
         let mut merged: std::collections::BTreeSet<String> = flags.into_iter().collect();
         for f in parse_probed_cli_flags(&help_serve) {
@@ -1098,10 +1379,21 @@ pub fn probe_engine_binary_sync(dir_path: &str, exe_name: &str) -> Result<(Strin
         flags = merged.into_iter().collect();
     }
 
-    let ver_str = run_short_probe_cmd(&exe_path, wd, &["--version"], 2000)
+    // Detect version: prefer BUILD.json for Strata/PolyStrata, else --version with disk/folder fallback
+    let disk_ver = detect_engine_version_from_files(&exe_path);
+    let cli_ver = run_short_probe_cmd(&exe_path, wd, &["--version"], 2500)
         .ok()
         .map(|s| parse_probed_version_line(&s))
         .unwrap_or_default();
+
+    let exe_lc = exe_trim.to_ascii_lowercase();
+    let ver_str = if exe_lc.starts_with("strata") && !disk_ver.is_empty() {
+        disk_ver
+    } else if !cli_ver.is_empty() {
+        cli_ver
+    } else {
+        disk_ver
+    };
 
     Ok((ver_str, flags))
 }

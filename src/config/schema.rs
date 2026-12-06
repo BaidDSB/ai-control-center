@@ -102,11 +102,12 @@ impl EnginePreset {
 }
 
 pub const KNOWN_ENGINE_SCHEMAS: &[(&str, &str)] = &[
-    ("llama_cpp", "llama.cpp (Mainline / TurboQuant / ik_llama)"),
+    ("llama_cpp", "llama.cpp (Mainline / TurboQuant)"),
+    ("ik_llama", "ik_llama.cpp (Fused MoE / MLA / RTR)"),
     ("polystrata", "PolyStrata (strata-poly)"),
     ("rustingstrata", "RustingStrata"),
     ("strata", "Strata (Niko1221)"),
-    ("basalt", "Basalt (Blackwell sm_120)"),
+    ("basalt", "Basalt (jesdga95 — Blackwell sm_120)"),
     ("maya", "Project Maya (maya / maya-ik2)"),
     ("generic_custom", "Generic / Custom CLI"),
 ];
@@ -135,10 +136,11 @@ pub fn infer_schema_id(label: &str, engine_kind: &str, exe_name: &str) -> String
         "maya".to_string()
     } else if probe.contains("strata") {
         "strata".to_string()
+    } else if probe.contains("ik_llama") || probe.contains("ik-llama") || probe.contains("ikllama") {
+        "ik_llama".to_string()
     } else if engine_kind == "llama_cpp"
         || probe.contains("llama")
         || probe.contains("turboquant")
-        || probe.contains("ik_llama")
     {
         "llama_cpp".to_string()
     } else {
@@ -148,9 +150,10 @@ pub fn infer_schema_id(label: &str, engine_kind: &str, exe_name: &str) -> String
 
 pub fn default_exe_for_schema(schema_id: &str) -> String {
     match schema_id {
-        "llama_cpp" => crate::platform::default_exe_name("llama-server"),
+        "llama_cpp" | "ik_llama" => crate::platform::default_exe_name("llama-server"),
         "rustingstrata" => crate::platform::default_exe_name("rustingstrata"),
-        "polystrata" | "strata" => crate::platform::default_exe_name("strata"),
+        "polystrata" => crate::platform::default_exe_name("strata-poly"),
+        "strata" => crate::platform::default_exe_name("strata"),
         "basalt" => crate::platform::default_exe_name("basalt"),
         "maya" => {
             if cfg!(windows) {
@@ -166,11 +169,12 @@ pub fn default_exe_for_schema(schema_id: &str) -> String {
 pub fn default_args_for_schema(schema_id: &str) -> &'static str {
     match schema_id {
         "llama_cpp" => "",
+        "ik_llama" => "-m {model} -c {ctx} --host {host} --port {port}",
         "rustingstrata" => "serve --model {model} --gpu --ctx {ctx} --addr {addr}",
         "polystrata" => "--engine strata-poly --model {model} --max-context {ctx} --port {port}",
-        "strata" => "--engine strata --model {model} --context {ctx} --port {port}",
+        "strata" => "--engine strata --model {model} --max-context {ctx} --port {port}",
         "basalt" => "serve {model} --max-context {ctx} --port {port}",
-        "maya" => "--model {model} --host {host} --port {port}",
+        "maya" => "--model {model} --max-context {ctx} --host {host} --port {port}",
         _ => "serve --model {model} --ctx {ctx} --addr {addr}",
     }
 }
@@ -888,6 +892,14 @@ pub struct StackConfig {
     pub theme_mode: ThemeMode,
     #[serde(default = "default_accent")]
     pub accent_rgb: [u8; 3],
+    #[serde(default)]
+    pub accent_oled_rgb: Option<[u8; 3]>,
+    #[serde(default)]
+    pub accent_grey_rgb: Option<[u8; 3]>,
+    #[serde(default)]
+    pub accent_light_rgb: Option<[u8; 3]>,
+    #[serde(default)]
+    pub show_vram_sparkline: bool,
     pub llama_dir: String,
     pub llama_swap_exe: String,
     pub llama_swap_yaml_path: String,
@@ -1428,6 +1440,10 @@ impl Default for StackConfig {
             app_title: "AI Control Center".to_string(),
             theme_mode: ThemeMode::OledBlack,
             accent_rgb: default_accent(),
+            accent_oled_rgb: None,
+            accent_grey_rgb: None,
+            accent_light_rgb: None,
+            show_vram_sparkline: false,
             llama_dir: String::new(),
             llama_swap_exe: swap_exe,
             llama_swap_yaml_path: "llama-swap.yaml".to_string(),
@@ -1881,5 +1897,40 @@ impl StackConfig {
             }
         }
         infer_schema_id(lbl, prof.effective_engine_kind(), &prof.engine_exe_override)
+    }
+}
+impl StackConfig {
+    pub fn accent_for_theme(&self, mode: ThemeMode) -> [u8; 3] {
+        let saved = match mode {
+            ThemeMode::OledBlack => self.accent_oled_rgb,
+            ThemeMode::Grey => self.accent_grey_rgb,
+            ThemeMode::Light => self.accent_light_rgb,
+        };
+        saved.unwrap_or(self.accent_rgb)
+    }
+
+    pub fn set_accent_for_theme(&mut self, mode: ThemeMode, rgb: [u8; 3]) {
+        match mode {
+            ThemeMode::OledBlack => self.accent_oled_rgb = Some(rgb),
+            ThemeMode::Grey => self.accent_grey_rgb = Some(rgb),
+            ThemeMode::Light => self.accent_light_rgb = Some(rgb),
+        }
+    }
+}
+
+#[cfg(test)]
+mod per_theme_accent_tests {
+    use super::*;
+
+    #[test]
+    fn each_theme_persists_its_own_accent_color() {
+        let mut cfg = StackConfig::default();
+        cfg.set_accent_for_theme(ThemeMode::OledBlack, [139, 92, 246]);
+        cfg.set_accent_for_theme(ThemeMode::Light, [16, 185, 129]);
+        cfg.set_accent_for_theme(ThemeMode::Grey, [245, 158, 11]);
+
+        assert_eq!(cfg.accent_for_theme(ThemeMode::OledBlack), [139, 92, 246]);
+        assert_eq!(cfg.accent_for_theme(ThemeMode::Light), [16, 185, 129]);
+        assert_eq!(cfg.accent_for_theme(ThemeMode::Grey), [245, 158, 11]);
     }
 }

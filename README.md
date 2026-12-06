@@ -1,47 +1,50 @@
-# AI Control Center (v1.5)
+# AI Control Center (v1.6)
 
-A fast, native desktop control panel for running local Large Language Models (LLMs) on **Windows** and **Linux**.
+A fast, native, cross-platform (Windows & Linux) Rust desktop control plane for running, tuning, and hot-swapping local LLM engines (`llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, `Project Maya`, and custom CLIs), `llama-swap` routing sets, web frontends, live GPU telemetry, and multi-machine LAN pooling — built on **5 lean dependencies** with **0.0% idle CPU**.
+
+## Why Use AI Control Center
+
+* **One Interface for Every Local Engine:** Organize multiple builds under **Engine Families & Versions** with declarative, live-reloadable **`engine_schemas.toml`** definitions—Simple Mode automatically adapts to each engine's native flags (including full **RustingStrata 1.5.2** and **ik_llama.cpp** support) and stays in continuous two-way sync with **Advanced (Manual Flags)**.
+* **Seamless Model Hot-Swapping & Routing Sets:** Generate and live-sync `llama-swap.yaml` or `models.ini` routing sets with idle `ttl` auto-unload, session-scoped **`1st`** startup model overrides, remote `peers:`, concurrent `groups:`, and automatic `${PORT}` safety checks.
+* **Live Dedicated + Shared GPU Telemetry & Pre-Launch VRAM Estimator:** Catch silent Windows WDDM Shared GPU memory spillover (and Linux GTT) in real time alongside multi-GPU VRAM readouts, 60-second gradient sparklines, `/running` status with one-click **Soft Unload**, and an Apple Storage-style pre-launch GGUF VRAM budget bar.
+* **Tactile Native UI & Real-Time Resizing:** Bundled OFL **Inter** and **JetBrains Mono** fonts, three themes (**True `#000000` OLED Black**, **Dark Grey**, and **Warm Matte Light**) with per-theme saved accents, bespoke vector capsule toggles, a collapsible Hamburger drawer, and smooth 2-axis percentage resizing with a draggable splitter.
+* **Zero-Bloat Reliability & Safe Process Control:** PID + start-timestamp process-tree tracking (`running_state.toml`), pre-launch port-conflict guards, independent non-destructive live consoles with automatic error capture, and **Plus**-tier **Multi-Machine LAN Orchestration** (`Primary` / `Secondary` Standby, Peer, and locked RPC modes).
 
 ## Screenshots
 
-### Core Edition
+### Core
+![Core 1](https://raw.githubusercontent.com/BaidDSB/ai-control-center/refs/heads/main/screenshots/core-1.png)
 
-![Core 1](screenshots/core-1.png)
+![Core 2](https://raw.githubusercontent.com/BaidDSB/ai-control-center/refs/heads/main/screenshots/core-2.png)
 
-![Core 2](screenshots/core-2.png)
+### Plus
+![Plus 1](https://raw.githubusercontent.com/BaidDSB/ai-control-center/refs/heads/main/screenshots/plus-1.png)
 
-### Plus Edition
+![Plus 2](https://raw.githubusercontent.com/BaidDSB/ai-control-center/refs/heads/main/screenshots/plus-2.png)
 
-![Plus 1](screenshots/plus-1.png)
+### Live Multi-Engine & Model Hot-Swapping Proof
+![Live multi-engine and model hot-swapping proof](https://raw.githubusercontent.com/BaidDSB/ai-control-center/refs/heads/main/screenshots/proof.png)
 
-![Plus 2](screenshots/plus-2.png)
+## Capabilities in Detail
 
-### Example: Fully Configured Plus Setup
-*What Plus can look like in daily use once you add your own models, engines, companion services, scripts, and notes:*
+### Multi-Engine Library & Dynamic Inspector
+* **Engine Families & Versions:** Group builds (e.g., `llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, `Project Maya`, or any custom executable) with custom badge colors, environment variables, and background **`Probe Flags`** (`--help` / `--version`) detection.
+* **Live-Reloadable `engine_schemas.toml` (v10):** All dropdowns, presets, flag mappings, and tooltips live in an editable TOML file beside your config—reload changes live without recompiling.
+* **RustingStrata 1.5.2 & Split KV Control:** Native support for TurboQuant KV (`turbo4`, `turbo3`, `turbo2`), a mutually exclusive **`Unified (--kv)` | `Separate (--k / --v)`** toggle, `--fast-cpu`, `--chunk`, `--vram-margin`, reasoning effort, and DRY/sampling flags.
+* **Compact Inspector & Two-Way CLI Sync:** Pick a **Context Size** (`8k`–`256k` or `Custom...`), apply a one-click **`Choose preset...`** dropdown across any schema engine, auto-match dedicated **`mmproj`** and **`Draft / MTP`** folders, and switch freely between **Simple Mode** and **Advanced (Manual Flags)** with live color-coded CLI diffs.
 
-![Fully Configured Plus Setup](screenshots/personal.png)
+### Routing Sets & Model Management
+* **`llama-swap` & `models.ini` Router Presets:** Mix models and engines inside one chat session; edits saved while `llama-swap` is running automatically hot-sync `llama-swap.yaml`.
+* **Session `1st` Preload & Portable Sharing:** Promote any model in a Routing Set as the session's startup preload (`Reset 1st` to restore defaults), filter profiles instantly with sidebar search, and export/import path-stripped `.toml` profile bundles.
 
-### Proof: Live Model & Cross-Engine Hot-Swapping (Single Chat Session)
-*One continuous chat showing **Qwen 4B** → **Qwen 9B** (hot-swapping models inside `llama.cpp`) → **4B model on `rustingstrata`** (switching both the inference engine and the loaded model on the fly through a single Routing Set):*
+### Hardware Telemetry, LAN RPC & Multi-Machine Control
+* **Dedicated + Shared GPU Monitoring:** Tracks local multi-GPU VRAM (`GPU0`, `GPU1`+ when active), Windows Shared GPU / Linux GTT memory, System RAM, and 60-second sparklines on a lightweight background thread.
+* **Smart RPC Policies & Failover:** Configure per-profile `Auto`, `Strict`, or `PairedFallback` (`RPC <-> Local` twin) rules with non-intrusive event-driven disconnect detection and same-IP RPC/Peer collision warnings.
+* **LAN Orchestration (Plus):** Control a Secondary LAN machine over a Bearer-authenticated HTTP/JSON port—switch cleanly between **Standby**, **Peer** (remote model switching), and **RPC** (with two-sided active-session locking) plus Windows System Tray shortcuts.
 
-![Live multi-engine and model hot-swapping proof](screenshots/proof.png)
-
-## Highlights
-
-- **Native Rust Binary (`eframe` / `egui`):** Single portable executable with no Electron, Chromium, Python, or Node.js runtime overhead—fast startup and minimal idle RAM/VRAM usage.
-- **Engine Families, Versions & Live-Reloadable `engine_schemas.toml`:** Group builds into collapsible Engine Families (`llama.cpp`, `PolyStrata`, `RustingStrata`, `Strata`, `Basalt`, `Project Maya`, and `Generic / Custom`) with nested versions, custom badge colors, and background **Probe Flags** (`--help` / `--version`) inspection. Simple Mode dynamically swaps controls, presets (including PolyStrata's Small-Card & Zero-Swap tuning), model file filters (`.gguf` / `.basalt` / `.json`), and RPC capability gating—all driven by an external `engine_schemas.toml` you can edit and hot-reload without recompiling.
-- **Multi-Model Routing Sets (`llama-swap` + `llama.cpp` Router):** Group profiles—even across completely different engines—into one hot-swapping Routing Set via auto-generated `llama-swap.yaml` (with absolute path resolution, session-scoped `1st` preload overrides, and automatic `${PORT}` routing) or native `llama.cpp` `models.ini`.
-- **Live Color-Coded CLI / YAML / INI Diff Viewer:** Every toggle updates a real-time command and config preview (added flags in green, modified values in amber, removed flags in red) so you always see the exact arguments before launching.
-- **Direct Modern Tuning Controls:** First-class GUI controls for flags rarely exposed in mainstream desktop runners—including MoE expert offloading and expert VRAM caching, speculative/MTP decoding with dedicated `mmproj` and `MTP / Draft` folders + auto-match pickers, parallel slots (`-np`), KV cache quantization, DeltaNet context checkpoints, DRY sampling, per-process `GGML_CUDA_NO_PINNED=1`, and LAN `--rpc` GPU pooling—paired with optional plain-English hints and hover tooltips.
-- **Instant GGUF Header Inspection & Pre-Launch VRAM Estimator:** Reads model size, architecture, layer count, context length, attention KV head dimensions, and MoE expert count directly from `.gguf` headers—estimating GPU VRAM and RAM offload before launch against your detected GPU capacity.
-- **Live Dedicated, Multi-GPU & Shared Telemetry + Soft Unload:** Polls live dedicated VRAM (automatically displaying extra local GPUs when actively used), Windows Shared GPU memory (WDDM PDH) / Linux GTT, and `llama-swap` `/running` active models in the top bar—with one-click **Soft Unload** (`/unload`) and **Swap /ui** access.
-- **Multi-Machine LAN Orchestration (Plus):** Pair a Primary desktop with a Secondary LAN machine over an authenticated control port to switch cleanly between **Standby**, **Peer** (with remote model loading), and **RPC** (with tracked `ggml-rpc-server` lifecycle, conditional remote VRAM/Shared telemetry, optional Pre-RPC cleanup, and two-sided active-RPC safety locks).
-- **Centralized Secondary Node, Paired `RPC <-> Local` Twins & Non-Intrusive Failover:** Configure a LAN secondary node once in **Setup** (host, RPC port, peer port, and on-demand TCP check) and set per-profile **Auto**, **Strict**, or **Paired Fallback** policies so offline nodes seamlessly switch to a linked local profile—without polling or disrupting active `ggml-rpc-server` sessions.
-- **Full `llama-swap` Peers, Concurrent Groups & Health Checks:** Configure remote `peers:` (with one-click **+ From Secondary Node**), concurrent `groups:` (`swap` / `exclusive` / `persistent`), per-profile `checkEndpoint`, and automatic same-IP **RPC + Peer collision warnings**.
-- **Everyday Productivity:** Instant sidebar search across families/profiles, path-stripped portable `.toml` profile Export/Import, and opt-in **Close to System Tray** on Windows.
-- **Non-Destructive Live Consoles & Auto Error Capture:** Independent floating console windows for your engine and web frontend can be closed and reopened at any time without interrupting running servers, while critical errors (OOM, CUDA faults, invalid flags, missing custom ports) are automatically surfaced in a dedicated Error Log.
-- **Clean Separation of Daily Use & Configuration:** Toggle **Edit Mode** to access the highlighted **SETUP** panel for paths, engines, frontend, and profiles; toggle it off for a clutter-free daily launcher with customizable themes and accent colors.
-
+### Desktop Ergonomics & Safety
+* **2-Axis Live Layout:** Smooth resizing from `1020x620` to full screen with a draggable vertical splitter (`18%–58%`) separating the Launch & Routing Deck from the `30% / 70%` Model Groups and Inspector panes.
+* **Safe Lifecycle & Live Consoles:** Re-attaches to running servers across restarts via `running_state.toml`, blocks occupied ports before spawning, closes open consoles cleanly on **Stop All**, and captures OOM/CUDA/CLI errors automatically in the **Error Log**.
 ## Core vs. Plus
 
 AI Control Center is available in two free editions—clearly labeled as **`AI Control Center Core`** and **`AI Control Center Plus`**:
@@ -311,3 +314,8 @@ Global notes displayed for any profile using llama.cpp.
 ## License
 
 Source-Available Freeware — **All Rights Reserved**. The source code is published for transparency and security inspection. You may use the compiled binaries or build from source for personal, non-commercial use. See [LICENSE](LICENSE) for full terms.
+
+### Third-Party Fonts
+AI Control Center bundles the following open-source fonts under the **SIL Open Font License, Version 1.1**:
+- **Inter** — Copyright The Inter Project Authors (`https://github.com/rsms/inter`)
+- **JetBrains Mono** — Copyright The JetBrains Mono Project Authors (`https://github.com/JetBrains/JetBrainsMono`)

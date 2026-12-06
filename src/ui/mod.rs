@@ -1,11 +1,14 @@
 mod console;
 mod drawer;
+mod fonts;
 mod header;
 mod inspector;
+mod nav;
 mod setup;
 mod sidebar;
 pub(crate) mod theme;
 mod tray;
+mod widgets;
 
 use crate::config::{
     parse_help_markdown, parse_help_markdown_str, scan_gguf_models, GgufInfo, HelpMap, StackConfig,
@@ -15,14 +18,20 @@ use crate::{platform, runtime, AppPatch};
 use console::{console_notifier, llama_vp_id, owu_vp_id, render_console_viewport};
 use drawer::{render_right_drawer, CodePreviewScope, RightDrawerTab};
 use eframe::egui;
+use fonts::semibold_family;
 use inspector::{render_advanced_inspector, render_schema_spec_inspector, render_spec_inspector};
+use nav::{render_hamburger_drawer, AppView, NavRailInput};
+use setup::{render_engines_setup, render_lan_nodes_setup, render_paths_setup};
+use widgets::{
+    elevated_card, fluent_setting_row, ghost_badge, push_telemetry_sample, segmented_toggle,
+};
 
 use runtime::{
     active_backend_info, init_running_state, launch_routing_set_detailed,
     launch_single_profile_detailed, poll_tracked_processes, stop_tracked_backend,
     sync_live_llama_swap_yaml_with_overrides, ConsoleBuffer, ProcStatus, SharedConsole, SharedErrors,
 };
-use sidebar::{render_left_workspace, SidebarDrafts};
+use sidebar::{render_model_groups_accordion, render_routing_sets_card, SidebarDrafts};
 use std::collections::HashMap;
 use std::fs;
 use std::sync::atomic::AtomicBool;
@@ -106,14 +115,21 @@ struct ControlCenterApp {
     show_owu_console: Arc<AtomicBool>,
     error_logs: SharedErrors,
 
+    active_view: AppView,
+    nav_expanded: bool,
     show_error_log: bool,
     show_plain_hints: bool,
-    show_theme_bar: bool,
+    last_tele_seq: u64,
+    vram_history: Vec<f32>,
+    shared_history: Vec<f32>,
     show_tools_menu: bool,
     right_drawer: Option<RightDrawerTab>,
     code_scope: CodePreviewScope,
     live_code_select_mode: bool,
     copied_code_at: f64,
+    inspector_search: String,
+    deck_ratio_daily: f32,
+    deck_ratio_edit: f32,
     edit_mode: bool,
     applied_theme_sig: (ThemeMode, [u8; 3], bool),
     status_msg: String,
@@ -153,6 +169,7 @@ impl ControlCenterApp {
     }
 
     fn new(ctx: egui::Context, patch: AppPatch) -> Self {
+        fonts::install_fonts(&ctx);
         let mut cfg = StackConfig::load_with_hooks(
             patch.default_config_fn,
             patch.legacy_migrator_fn,
@@ -164,6 +181,7 @@ impl ControlCenterApp {
                     cfg.secondary_node.host = host;
                     cfg.secondary_node.rpc_port = port;
                 }
+        cfg.accent_rgb = cfg.accent_for_theme(cfg.theme_mode);
         let saved_cfg = cfg.clone();
         let scanned_models = scan_gguf_models(&cfg.models_dir);
         let scanned_mmproj = scan_gguf_models(cfg.effective_mmproj_dir());
@@ -372,14 +390,21 @@ impl ControlCenterApp {
          show_llama_console: Arc::new(AtomicBool::new(false)),
          show_owu_console: Arc::new(AtomicBool::new(false)),
          error_logs: Arc::new(Mutex::new(Vec::new())),
+         active_view: AppView::Dashboard,
+         nav_expanded: false,
          show_error_log: false,
          show_plain_hints: true,
-         show_theme_bar: false,
+         last_tele_seq: 0,
+         vram_history: Vec::with_capacity(24),
+         shared_history: Vec::with_capacity(24),
          show_tools_menu: false,
          right_drawer: None,
          code_scope: CodePreviewScope::RoutingSet,
          live_code_select_mode: false,
          copied_code_at: -10.0,
+         inspector_search: String::new(),
+         deck_ratio_daily: 0.34,
+         deck_ratio_edit: 0.42,
          edit_mode: false,
          applied_theme_sig: sig,
          status_msg: ready_msg,
@@ -979,6 +1004,67 @@ impl eframe::App for ControlCenterApp {
             self.status_msg = msg;
         }
 
+        // Auto-probe all configured engine binaries once on startup so version badges stay fresh after updates
+        static STARTUP_ENGINE_PROBE_DONE: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if !STARTUP_ENGINE_PROBE_DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let bg_ctx = ui.ctx().clone();
+            let notify: crate::runtime::UiNotifier = std::sync::Arc::new(move |_| {
+                bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
+            for fam in &self.cfg.engine_families {
+                for ver in &fam.versions {
+                    let exists = if ver.dir_path.trim().is_empty() {
+                        std::path::Path::new(ver.exe_name.trim()).exists()
+                    } else {
+                        std::path::Path::new(ver.dir_path.trim())
+                            .join(ver.exe_name.trim())
+                            .exists()
+                    };
+                    if exists {
+                        crate::runtime::trigger_engine_probe_async(
+                            fam.id.clone(),
+                            ver.id.clone(),
+                            ver.dir_path.clone(),
+                            ver.exe_name.clone(),
+                            Arc::clone(&notify),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Drain completed engine probes globally (works from both Setup and Profile Inspector)
+        for res in crate::runtime::drain_engine_probe_outcomes() {
+            if let Some(err) = res.error {
+                self.status_msg = format!("Engine version check failed: {err}");
+            } else {
+                let flag_n = res.probed_flags.len();
+                let mut label_for_msg = res.version_id.clone();
+                if let Some(ver) = self
+                    .cfg
+                    .find_engine_version_mut(&res.family_id, &res.version_id)
+                {
+                    label_for_msg = ver.version_label.clone();
+                    ver.detected_version = res.detected_version.clone();
+                    ver.probed_flags = res.probed_flags.clone();
+                }
+                if let Some(sver) = self
+                    .saved_cfg
+                    .find_engine_version_mut(&res.family_id, &res.version_id)
+                {
+                    sver.detected_version = res.detected_version.clone();
+                    sver.probed_flags = res.probed_flags;
+                }
+                let ver_tag = if res.detected_version.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", res.detected_version)
+                };
+                self.status_msg = format!("Checked '{label_for_msg}' — {flag_n} flags{ver_tag}");
+            }
+        }
+
         let mut procs = self.current_procs();
         if !procs.llama {
             self.loaded_label = None;
@@ -1045,7 +1131,22 @@ impl eframe::App for ControlCenterApp {
             .routing_sets
             .get(self.cfg.selected_set_idx)
             .and_then(|s| self.session_initial_pid.get(&s.id).map(|id| id.as_str()));
-        let live_rpc_online = self.current_telemetry().rpc_online;
+        let tele_tick = self.current_telemetry();
+        if tele_tick.poll_seq != self.last_tele_seq
+            && let Some(ref gpu) = tele_tick.gpu_vram
+        {
+            self.last_tele_seq = tele_tick.poll_seq;
+            push_telemetry_sample(&mut self.vram_history, gpu.usage_ratio() as f32, 24);
+            if let Some(sh_used) = gpu.shared_used_mib {
+                let sh_ratio = if let Some(st) = gpu.shared_total_mib.filter(|&v| v > 0) {
+                    sh_used as f32 / st as f32
+                } else {
+                    sh_used as f32 / 4096.0
+                };
+                push_telemetry_sample(&mut self.shared_history, sh_ratio, 24);
+            }
+        }
+        let live_rpc_online = tele_tick.rpc_online;
         let drawer_out = render_right_drawer(
             ui,
             pal,
@@ -1066,1033 +1167,2248 @@ impl eframe::App for ControlCenterApp {
             self.status_msg = msg;
         }
 
-        // MAIN CENTRAL PANEL
-        egui::CentralPanel::default().show(ui, |ui| {
-            // TOP HEADER CARD
-            procs = self.render_top_header(ui, pal, procs, err_count, edit_mode);
+        // COLLAPSIBLE LEFT HAMBURGER MENU (100% hidden when closed; real egui::Panel::left when open)
+        let nav_in = NavRailInput {
+            active_view: self.active_view,
+            expanded: self.nav_expanded,
+            edit_mode,
+            show_plain_hints: self.show_plain_hints,
+            right_drawer: self.right_drawer,
+            show_error_log: self.show_error_log,
+            err_count,
+        };
+        let nav_act = render_hamburger_drawer(ui, pal, &nav_in);
+        if nav_act.close_menu {
+            self.nav_expanded = false;
+        }
+        if let Some(v) = nav_act.select_view {
+            self.active_view = v;
+        }
+        if nav_act.toggle_edit_mode {
+            self.edit_mode = !self.edit_mode;
+            self.status_msg = if self.edit_mode {
+                "Edit Mode UNLOCKED — edit Routing Sets, Families, Sub-Profiles, Engines & paths."
+                    .to_string()
+            } else {
+                "Edit Mode LOCKED — back to clean Daily Mode.".to_string()
+            };
+        }
+        if nav_act.toggle_hints {
+            self.show_plain_hints = !self.show_plain_hints;
+        }
+        if nav_act.toggle_code_drawer {
+            self.right_drawer = if self.right_drawer == Some(RightDrawerTab::CodeYaml) {
+                None
+            } else {
+                Some(RightDrawerTab::CodeYaml)
+            };
+        }
+        if nav_act.toggle_help_drawer && cfg!(feature = "plus") {
+            self.right_drawer = if self.right_drawer == Some(RightDrawerTab::Help) {
+                None
+            } else {
+                Some(RightDrawerTab::Help)
+            };
+        }
+        if nav_act.toggle_error_log {
+            self.show_error_log = !self.show_error_log;
+        }
 
-            // DEDICATED FULL-WIDTH THIN STATUS BAR
-            ui.add_space(6.0);
-            let status_w = (ui.available_width() - 2.0).max(320.0);
-            ui.allocate_ui_with_layout(
-                egui::vec2(status_w, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_min_width(status_w);
-                    ui.set_max_width(status_w);
-                    egui::Frame::new()
-                        .fill(pal.card_bg)
-                        .stroke(egui::Stroke::new(1.0, pal.card_border))
-                        .corner_radius(egui::CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(12, 5))
-                        .show(ui, |ui| {
-                            let inner_w = (status_w - 26.0).max(200.0);
-                            ui.set_min_width(inner_w);
-                            ui.set_max_width(inner_w);
-                            ui.horizontal_wrapped(|ui| {
-                                let st_col = if edit_mode {
-                                    pal.edit_hl
-                                } else if is_light
-                                    && theme::contrast_on(pal.accent) != egui::Color32::WHITE
-                                {
-                                    pal.text
-                                } else {
-                                    pal.accent
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new("STATUS")
-                                            .size(10.5)
-                                            .strong()
-                                            .color(pal.muted),
-                                    )
-                                    .selectable(false),
-                                );
-                                ui.add_space(4.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&self.status_msg)
-                                            .size(12.0)
-                                            .color(st_col),
-                                    )
-                                    .selectable(false),
-                                );
-                            });
-                        });
-                },
-            );
+        // MAIN CENTRAL PANEL (100% width when Hamburger Menu is closed)
+        egui::CentralPanel::default().show(ui, |ui| {                        // SPLIT 2-STRIP HEADER (CONTROLS STRIP + TELEMETRY/NODE/TOOLS STRIP)
+                        procs = self.render_top_header(
+                            ui,
+                            pal,
+                            procs,
+                            err_count,
+                            edit_mode,
+                        );
 
-            ui.add_space(8.0);
-            let log_reserve = if self.show_error_log { 155.0 } else { 0.0 };
-            let avail_height = (ui.available_height() - log_reserve).max(280.0);
-
-            // MAIN SPLIT: LEFT SELECTION WORKSPACE | RIGHT FULL-HEIGHT INSPECTOR
-            let total_w = (ui.available_width() - 2.0).max(680.0);
-            let col_gap = 8.0;
-            let left_workspace_w = ((total_w - col_gap) * 0.5).floor().max(340.0);
-            let col1_w = ((left_workspace_w - col_gap) * 0.48).floor().max(160.0);
-            let col2_w = (left_workspace_w - col_gap - col1_w).max(160.0);
-
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = col_gap;
-                let side_out = render_left_workspace(
-                    ui,
-                    left_workspace_w,
-                    avail_height,
-                    col_gap,
-                    col1_w,
-                    col2_w,
-                    edit_mode,
-                    pal,
-                    &mut self.cfg,
-                    &mut self.saved_cfg,
-                    &mut self.sidebar_drafts,
-                    &mut self.scanned_models,
-                    &mut self.scanned_mmproj,
-                    &mut self.scanned_mtp,
-                    &mut self.gguf_cache,
-                    &mut self.session_initial_pid,
-                    live_rpc_online,
-                    &mut self.status_msg,
-                );
-                if side_out.reload_help {
-                    self.help_map = Self::load_help_with_fallback(
-                        &self.cfg.help_md_path,
-                        self.patch.embedded_help_md,
-                    );
-                }
-                if side_out.sync_exes {
-                    self.sync_backend_exes();
-                }
-                if let Some(note) = side_out.save_note {
-                    self.save_now(&note);
-                }
-
-                // RIGHT WORKSPACE: FULL-HEIGHT PROFILE INSPECTOR
-                let right_width = (ui.available_width() - 2.0).max(300.0);
-                let saved_engines_snap = self.cfg.saved_engines.clone();
-                let engine_families_snap = self.cfg.engine_families.clone();
-                let global_llama_dir = self.cfg.llama_dir.clone();
-                let saved_engines_for_colors = self.cfg.saved_engines.clone();
-
-                let loaded_col = if is_light {
-                    egui::Color32::from_rgb(14, 124, 78)
-                } else {
-                    egui::Color32::from_rgb(52, 211, 153)
-                };
-                let unloaded_col = if is_light {
-                    egui::Color32::from_rgb(168, 98, 8)
-                } else {
-                    egui::Color32::from_rgb(251, 191, 36)
-                };
-
-                ui.allocate_ui_with_layout(
-                    egui::vec2(right_width, avail_height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_min_width(right_width);
-                        ui.set_max_width(right_width);
-                        themed_card(pal).show(ui, |ui| {
-                            let r_in = (right_width - 28.0).max(240.0);
-                            ui.set_min_width(r_in);
-                            ui.set_max_width(r_in);
-                            let g_idx = self.cfg.selected_group_idx;
-                            let p_idx = self.cfg.selected_profile_idx;
-                            let models_dir = self.cfg.models_dir.clone();
-                            let mmproj_dir = self.cfg.effective_mmproj_dir().to_string();
-                            let mtp_dir = self.cfg.effective_mtp_dir().to_string();
-                            let mut trigger_save_msg: Option<String> = None;
-                            let mut revert_requested = false;
-                            let has_unsaved = self.cfg != self.saved_cfg;
-
-                            egui::ScrollArea::vertical()
-                                .id_salt("right_inspector_scroll")
-                                .max_height((avail_height - 24.0).max(160.0))
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    let (vram_txt, vram_col) = if procs.llama {
-                                        let name =
-                                            self.loaded_label.as_deref().unwrap_or("Active Engine");
-                                        (format!("[LOADED IN VRAM] {name}"), loaded_col)
-                                    } else {
-                                        (
-                                            "[UNLOADED] 0 MB VRAM Used (Safe for Gaming)"
-                                                .to_string(),
-                                            unloaded_col,
-                                        )
-                                    };
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(vram_txt).strong().color(vram_col),
-                                        )
-                                        .selectable(false),
-                                    );
-                                    ui.add_space(4.0);
-
-                                    // PRIMARY ACTION BUTTONS
-                                    ui.horizontal_wrapped(|ui| {
-                                        let active_set_name = self
-                                            .cfg
-                                            .routing_sets
-                                            .get(self.cfg.selected_set_idx)
-                                            .map(|s| s.name.clone())
-                                            .unwrap_or_else(|| "Set".to_string());
-
-                                        let load_set_btn = egui::Button::new(
-                                            egui::RichText::new(format!(
-                                                "> LAUNCH SET: {active_set_name}"
-                                            ))
-                                            .strong()
-                                            .color(pal.accent_text),
-                                        )
-                                        .fill(pal.accent);
-                                        if ui.add_sized([210.0, 32.0], load_set_btn).clicked() {
-                                            self.sync_backend_exes();
-                                            if let Some(set) = self
-                                                .cfg
-                                                .routing_sets
-                                                .get(self.cfg.selected_set_idx)
-                                                .cloned()
+                        // DEDICATED COMPACT STATUS BAR
+                        ui.add_space(3.0);
+                        let status_w = (ui.available_width() - 2.0).max(320.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(status_w, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_min_width(status_w);
+                                ui.set_max_width(status_w);
+                                egui::Frame::new()
+                                    .fill(pal.card_bg)
+                                    .stroke(egui::Stroke::new(1.0, pal.card_border))
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                    .inner_margin(egui::Margin::symmetric(8, 2))
+                                    .show(ui, |ui| {
+                                        let inner_w = (status_w - 26.0).max(200.0);
+                                        ui.set_min_width(inner_w);
+                                        ui.set_max_width(inner_w);
+                                        ui.horizontal(|ui| {
+                                            let st_col = if edit_mode {
+                                                pal.edit_hl
+                                            } else if is_light
+                                                && theme::contrast_on(pal.accent)
+                                                    != egui::Color32::WHITE
                                             {
-                                                let init_pid = self
-                                                    .active_session_initial_pid(&set.id)
-                                                    .map(str::to_string);
-                                                match launch_routing_set_detailed(
-                                                    &self.cfg,
-                                                    &set,
-                                                    init_pid.as_deref(),
-                                                    None,
-                                                    Arc::clone(&self.llama_console),
-                                                    Arc::clone(&self.error_logs),
-                                                    console_notifier(
-                                                        ui.ctx().clone(),
-                                                        llama_vp_id(),
-                                                    ),
-                                                ) {
-                                                    Ok(out) => {
-                                                        self.loaded_label = Some(format!(
-                                                            "Routing Set: {} [{}]",
-                                                            set.name, set.mode
-                                                        ));
-                                                        self.record_set_rpc_session(
-                                                            &set,
-                                                            out.rpc_endpoint.as_deref(),
-                                                        );
-                                                        procs.llama = true;
-                                                        self.set_procs(procs);
-                                                        self.status_msg = if out.used_paired_fallback {
-                                                            format!(
-                                                                "Launched '{}' ({} models) — RPC offline, paired local twins active.",
-                                                                set.name,
-                                                                set.profile_ids.len()
-                                                            )
-                                                        } else {
-                                                            format!(
-                                                                "Launched Routing Set '{}' ({} linked models).",
-                                                                set.name,
-                                                                set.profile_ids.len()
-                                                            )
-                                                        };
-                                                    }
-                                                    Err(e) => self.push_error(e),
-                                                }
-                                            }
-                                        }
-
-                                        let direct_btn = egui::Button::new(
-                                            egui::RichText::new("> Load Single Profile")
-                                                .strong()
-                                                .color(pal.btn_idle_text),
-                                        )
-                                        .fill(pal.btn_idle);
-                                        if ui.add_sized([150.0, 32.0], direct_btn).clicked() {
-                                            self.sync_backend_exes();
-                                            let target = self
-                                                .cfg
-                                                .groups
-                                                .get(self.cfg.selected_group_idx)
-                                                .and_then(|g| {
-                                                    g.profiles
-                                                        .get(self.cfg.selected_profile_idx)
-                                                        .map(|p| (g.model_title.clone(), p.clone()))
-                                                });
-                                            if let Some((gtitle, prof)) = target {
-                                                match launch_single_profile_detailed(
-                                                    &self.cfg,
-                                                    &prof,
-                                                    None,
-                                                    Arc::clone(&self.llama_console),
-                                                    Arc::clone(&self.error_logs),
-                                                    console_notifier(
-                                                        ui.ctx().clone(),
-                                                        llama_vp_id(),
-                                                    ),
-                                                ) {
-                                                    Ok(out) => {
-                                                        self.loaded_label = Some(format!(
-                                                            "{gtitle} -> {} [{}]",
-                                                            out.launched_profile_name,
-                                                            prof.engine_badge_name()
-                                                        ));
-                                                        self.record_single_rpc_session(
-                                                            &prof,
-                                                            out.rpc_endpoint.as_deref(),
-                                                        );
-                                                        procs.llama = true;
-                                                        self.set_procs(procs);
-                                                        self.status_msg = if out.used_paired_fallback {
-                                                            format!(
-                                                                "RPC offline — switched '{}' to paired local twin '{}'.",
-                                                                prof.name, out.launched_profile_name
-                                                            )
-                                                        } else {
-                                                            format!(
-                                                                "Loaded '{gtitle}' ({}) via {}.",
-                                                                prof.name,
-                                                                prof.effective_engine_exe()
-                                                            )
-                                                        };
-                                                    }
-                                                    Err(e) => self.push_error(e),
-                                                }
-                                            }
-                                        }
-
-                                        let unload_btn = egui::Button::new(
-                                            egui::RichText::new("X UNLOAD")
-                                                .strong()
-                                                .color(egui::Color32::WHITE),
-                                        )
-                                        .fill(egui::Color32::from_rgb(153, 27, 27));
-                                        if ui.add_sized([100.0, 32.0], unload_btn).clicked() {
-                                            stop_tracked_backend();
-                                            self.loaded_label = None;
-                                            self.clear_active_rpc_session();
-                                            procs.llama = false;
-                                            self.set_procs(procs);
-                                            self.status_msg =
-                                                "Engine unloaded. VRAM freed!".to_string();
-                                        }
-
-                                        let save_fill = if edit_mode {
-                                            pal.edit_hl
-                                        } else {
-                                            egui::Color32::from_rgb(16, 125, 78)
-                                        };
-                                        let save_btn = egui::Button::new(
-                                            egui::RichText::new("Save Changes")
-                                                .strong()
-                                                .color(contrast_on(save_fill)),
-                                        )
-                                        .fill(save_fill);
-                                        if ui.add_sized([112.0, 32.0], save_btn).clicked() {
-                                            trigger_save_msg = Some(
-                                                "Saved all edits, routing sets, and flags."
-                                                    .to_string(),
+                                                pal.text
+                                            } else {
+                                                pal.accent
+                                            };
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new("STATUS")
+                                                        .size(10.0)
+                                                        .family(semibold_family())
+                                                        .color(pal.muted),
+                                                )
+                                                .selectable(false),
                                             );
-                                        }
-
-                                        if ui
-                                            .add_enabled(
-                                                has_unsaved,
-                                                egui::Button::new("Revert")
-                                                    .min_size(egui::vec2(68.0, 32.0)),
-                                            )
-                                            .clicked()
-                                        {
-                                            revert_requested = true;
-                                        }
-                                        if ui
-                                            .add(egui::Button::new("Export").min_size(egui::vec2(64.0, 32.0)))
-                                            .on_hover_text("Export this sub-profile as a path-stripped portable .toml file")
-                                            .clicked()
-                                            && let Some(prof) = self
-                                                .cfg
-                                                .groups
-                                                .get(g_idx)
-                                                .and_then(|g| g.profiles.get(p_idx))
-                                        {
-                                            let default_name = format!("{}.toml", crate::config::slugify(&prof.name));
-                                            if let Some(save_path) = file_dialog_in("")
-                                                .set_file_name(&default_name)
-                                                .add_filter("Profile TOML", &["toml"])
-                                                .save_file()
-                                            {
-                                                match prof.to_portable_toml() {
-                                                    Ok(toml_body) => match fs::write(&save_path, toml_body) {
-                                                        Ok(()) => {
-                                                            self.status_msg = format!(
-                                                                "Exported portable profile to {}",
-                                                                save_path.display()
-                                                            );
-                                                        }
-                                                        Err(e) => self.push_error(format!("Export write failed: {e}")),
-                                                    },
-                                                    Err(e) => self.push_error(format!("Export serialize failed: {e}")),
-                                                }
-                                            }
-                                        }
-                                        if has_unsaved {
-                                            ui.label(
-                                                egui::RichText::new("Unsaved / Temp")
-                                                    .size(11.0)
-                                                    .strong()
-                                                    .color(unloaded_col),
+                                            ui.add_space(4.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&self.status_msg)
+                                                        .size(11.5)
+                                                        .color(st_col),
+                                                )
+                                                .truncate()
+                                                .selectable(false),
                                             );
-                                        }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ghost_badge(
+                                                        ui,
+                                                        pal,
+                                                        pal.accent,
+                                                        self.active_view.label(),
+                                                    );
+                                                },
+                                            );
+                                        });
                                     });
+                            },
+                        );
 
-                                    ui.add_space(6.0);
-                                    ui.separator();
+                        ui.add_space(4.0);
+                        let win_h = ui.ctx().content_rect().height().max(620.0);
+                        let log_reserve = if self.show_error_log {
+                            (win_h * 0.20).clamp(145.0, 260.0)
+                        } else {
+                            0.0
+                        };
+                        let avail_height = (ui.available_height() - log_reserve - 2.0).max(200.0);
+                        let loaded_col = if is_light {
+                            egui::Color32::from_rgb(14, 124, 78)
+                        } else {
+                            egui::Color32::from_rgb(52, 211, 153)
+                        };
+                        let unloaded_col = if is_light {
+                            egui::Color32::from_rgb(168, 98, 8)
+                        } else {
+                            egui::Color32::from_rgb(251, 191, 36)
+                        };
 
-                                    let (local_twin_candidates, paired_rpc_partner_name) = {
-                                        let cur_pid = self
-                                            .cfg
-                                            .groups
-                                            .get(g_idx)
-                                            .and_then(|g| g.profiles.get(p_idx))
-                                            .map(|p| p.id.clone())
-                                            .unwrap_or_default();
-                                        let mut same_fam: Vec<(String, String)> = Vec::new();
-                                        let mut other_fam: Vec<(String, String)> = Vec::new();
-                                        for (gi, g) in self.cfg.groups.iter().enumerate() {
-                                            for p in &g.profiles {
-                                                if p.id == cur_pid || p.single.use_rpc {
-                                                    continue;
-                                                }
-                                                if gi == g_idx {
-                                                    same_fam.push((p.id.clone(), p.name.clone()));
-                                                } else {
-                                                    other_fam.push((
-                                                        p.id.clone(),
-                                                        format!("{} -> {}", g.model_title, p.name),
-                                                    ));
-                                                }
+                        // ACTIVE VIEW ROUTING
+                        match self.active_view {
+                            // =========================================================
+                            // MAIN DASHBOARD:
+                            //   TOP: FULL-WIDTH LAUNCH DECK + ROUTING SETS STRIP
+                            //   BOTTOM: 25% MODEL GROUPS ACCORDION | 75% PROFILE INSPECTOR
+                            // =========================================================
+                            AppView::Dashboard => {
+                                let full_w = (ui.available_width() - 2.0).max(520.0);
+                                let tele_now = self.current_telemetry();
+                                let mut set_out = sidebar::SidebarOutcome::default();
+
+                                // LIVE PERCENTAGE-BASED VERTICAL SPLIT: TOP DECK (DEFAULT 34% DAILY / 42% EDIT, UNCAPPED TO FULL SCREEN)
+                                let dash_panel_rect = ui.max_rect();
+                                let dash_body_top = ui.cursor().top();
+                                let dash_body_h = (dash_panel_rect.bottom() - dash_body_top - log_reserve - 2.0)
+                                    .max(260.0);
+                                let min_deck_h = if edit_mode { 160.0_f32 } else { 125.0_f32 };
+                                let max_deck_h = (dash_body_h - 190.0).max(min_deck_h);
+                                let cur_deck_ratio = if edit_mode {
+                                    self.deck_ratio_edit
+                                } else {
+                                    self.deck_ratio_daily
+                                };
+                                let deck_h = (dash_body_h * cur_deck_ratio)
+                                    .floor()
+                                    .clamp(min_deck_h, max_deck_h);
+                                let (_, deck_rect) = ui.allocate_space(egui::vec2(full_w, deck_h));
+
+                                ui.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .max_rect(deck_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                    |ui| {
+                                        let card_shadow = if pal.is_oled {
+                                            egui::Shadow::NONE
+                                        } else {
+                                            egui::Shadow {
+                                                offset: [0, 2],
+                                                blur: 8,
+                                                spread: 0,
+                                                color: pal.shadow_color,
                                             }
-                                        }
-                                        same_fam.extend(other_fam);
-                                        let partner = self
-                                            .cfg
-                                            .find_rpc_partner_for_local(&cur_pid)
-                                            .map(|p| p.name.clone());
-                                        (same_fam, partner)
-                                    };
-                                    if let Some(grp) = self.cfg.groups.get_mut(g_idx) {
-                                        if edit_mode {
-                                            egui::Frame::new()
-                                                .fill(pal.item_bg)
-                                                .stroke(egui::Stroke::new(1.0, pal.edit_hl))
-                                                .corner_radius(egui::CornerRadius::same(10))
-                                                .inner_margin(egui::Margin::same(10))
+                                        };
+                                        let deck_inner_h = (deck_h - 14.0).max(88.0);
+                                        let launch_card = egui::Frame::NONE
+                                            .fill(pal.card_bg)
+                                            .stroke(egui::Stroke::new(1.0, pal.card_border))
+                                            .corner_radius(egui::CornerRadius::same(9))
+                                            .inner_margin(egui::Margin::symmetric(9, 6))
+                                            .shadow(card_shadow)
+                                            .show(ui, |ui| {
+                                            let d_in = (full_w - 18.0).max(240.0);
+                                            let deck_top = ui.cursor().top();
+                                            let deck_bottom = deck_top + deck_inner_h;
+                                            ui.set_min_width(d_in);
+                                            ui.set_max_width(d_in);
+                                            ui.set_min_height(deck_inner_h);
+                                            ui.set_max_height(deck_inner_h);
+
+                                            ui.horizontal_wrapped(|ui| {
+                                                let active_set_name = self
+                                                    .cfg
+                                                    .routing_sets
+                                                    .get(self.cfg.selected_set_idx)
+                                                    .map(|s| s.name.clone())
+                                                    .unwrap_or_else(|| "Set".to_string());
+
+                                                if widgets::hero_launch_button(
+                                                    ui,
+                                                    pal,
+                                                    &format!("LAUNCH SET: {active_set_name}"),
+                                                )
+                                                .clicked()
+                                                {
+                                                    self.sync_backend_exes();
+                                                    if let Some(set) = self
+                                                        .cfg
+                                                        .routing_sets
+                                                        .get(self.cfg.selected_set_idx)
+                                                        .cloned()
+                                                    {
+                                                        let init_pid = self
+                                                            .active_session_initial_pid(&set.id)
+                                                            .map(str::to_string);
+                                                        match launch_routing_set_detailed(
+                                                            &self.cfg,
+                                                            &set,
+                                                            init_pid.as_deref(),
+                                                            None,
+                                                            Arc::clone(&self.llama_console),
+                                                            Arc::clone(&self.error_logs),
+                                                            console_notifier(
+                                                                ui.ctx().clone(),
+                                                                llama_vp_id(),
+                                                            ),
+                                                        ) {
+                                                            Ok(out) => {
+                                                                self.loaded_label = Some(format!(
+                                                                    "Routing Set: {} [{}]",
+                                                                    set.name, set.mode
+                                                                ));
+                                                                self.record_set_rpc_session(
+                                                                    &set,
+                                                                    out.rpc_endpoint.as_deref(),
+                                                                );
+                                                                procs.llama = true;
+                                                                self.set_procs(procs);
+                                                                self.status_msg = if out
+                                                                    .used_paired_fallback
+                                                                {
+                                                                    format!(
+                                                                        "Launched '{}' ({} models) — RPC offline, paired local twins active.",
+                                                                        set.name,
+                                                                        set.profile_ids.len()
+                                                                    )
+                                                                } else {
+                                                                    format!(
+                                                                        "Launched Routing Set '{}' ({} linked models).",
+                                                                        set.name,
+                                                                        set.profile_ids.len()
+                                                                    )
+                                                                };
+                                                            }
+                                                            Err(e) => self.push_error(e),
+                                                        }
+                                                    }
+                                                }
+
+                                                let direct_btn = egui::Button::new(
+                                                    egui::RichText::new("Load Selected")
+                                                        .size(11.0)
+                                                        .family(semibold_family())
+                                                        .color(pal.btn_idle_text),
+                                                )
+                                                .fill(pal.btn_idle)
+                                                .corner_radius(egui::CornerRadius::same(7));
+                                                if ui
+                                                    .add_sized([102.0, 25.0], direct_btn)
+                                                    .on_hover_text(
+                                                        "Launch the currently selected sub-profile directly without llama-swap.",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.sync_backend_exes();
+                                                    let target = self
+                                                        .cfg
+                                                        .groups
+                                                        .get(self.cfg.selected_group_idx)
+                                                        .and_then(|g| {
+                                                            g.profiles
+                                                                .get(self.cfg.selected_profile_idx)
+                                                                .map(|p| {
+                                                                    (
+                                                                        g.model_title.clone(),
+                                                                        p.clone(),
+                                                                    )
+                                                                })
+                                                        });
+                                                    if let Some((gtitle, prof)) = target {
+                                                        match launch_single_profile_detailed(
+                                                            &self.cfg,
+                                                            &prof,
+                                                            None,
+                                                            Arc::clone(&self.llama_console),
+                                                            Arc::clone(&self.error_logs),
+                                                            console_notifier(
+                                                                ui.ctx().clone(),
+                                                                llama_vp_id(),
+                                                            ),
+                                                        ) {
+                                                            Ok(out) => {
+                                                                self.loaded_label = Some(format!(
+                                                                    "{gtitle} -> {} [{}]",
+                                                                    out.launched_profile_name,
+                                                                    prof.engine_badge_name()
+                                                                ));
+                                                                self.record_single_rpc_session(
+                                                                    &prof,
+                                                                    out.rpc_endpoint.as_deref(),
+                                                                );
+                                                                procs.llama = true;
+                                                                self.set_procs(procs);
+                                                                self.status_msg = if out
+                                                                    .used_paired_fallback
+                                                                {
+                                                                    format!(
+                                                                        "RPC offline — switched '{}' to paired local twin '{}'.",
+                                                                        prof.name,
+                                                                        out.launched_profile_name
+                                                                    )
+                                                                } else {
+                                                                    format!(
+                                                                        "Loaded '{gtitle}' ({}) via {}.",
+                                                                        prof.name,
+                                                                        prof.effective_engine_exe()
+                                                                    )
+                                                                };
+                                                            }
+                                                            Err(e) => self.push_error(e),
+                                                        }
+                                                    }
+                                                }
+
+                                                let can_soft = procs.llama
+                                                    && tele_now.swap_reachable
+                                                    && !tele_now.running_models.is_empty();
+                                                if ui
+                                                    .add_enabled(
+                                                        can_soft,
+                                                        egui::Button::new("Soft Unload")
+                                                            .corner_radius(egui::CornerRadius::same(7))
+                                                            .min_size(egui::vec2(78.0, 25.0)),
+                                                    )
+                                                    .on_hover_text(
+                                                        "Unload active llama-swap model from VRAM without stopping the router.",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.trigger_soft_unload("");
+                                                }
+
+                                                let unload_col =
+                                                    egui::Color32::from_rgb(220, 38, 38);
+                                                let unload_btn = if pal.is_oled {
+                                                    egui::Button::new(
+                                                        egui::RichText::new("UNLOAD")
+                                                            .size(11.0)
+                                                            .family(semibold_family())
+                                                            .color(unload_col),
+                                                    )
+                                                    .fill(egui::Color32::BLACK)
+                                                    .stroke(egui::Stroke::new(1.3, unload_col))
+                                                    .corner_radius(egui::CornerRadius::same(7))
+                                                } else {
+                                                    egui::Button::new(
+                                                        egui::RichText::new("UNLOAD")
+                                                            .size(11.0)
+                                                            .family(semibold_family())
+                                                            .color(egui::Color32::WHITE),
+                                                    )
+                                                    .fill(egui::Color32::from_rgb(153, 27, 27))
+                                                    .corner_radius(egui::CornerRadius::same(7))
+                                                };
+                                                if ui
+                                                    .add_sized([74.0, 25.0], unload_btn)
+                                                    .clicked()
+                                                {
+                                                    stop_tracked_backend();
+                                                    self.loaded_label = None;
+                                                    self.clear_active_rpc_session();
+                                                    procs.llama = false;
+                                                    self.set_procs(procs);
+                                                    self.status_msg =
+                                                        "Engine unloaded. VRAM freed!".to_string();
+                                                }
+
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        let (vram_txt, vram_col) = if procs.llama {
+                                                            let name = self
+                                                                .loaded_label
+                                                                .as_deref()
+                                                                .unwrap_or("Active Engine");
+                                                            (format!("LOADED: {name}"), loaded_col)
+                                                        } else {
+                                                            (
+                                                                "UNLOADED — 0 MB VRAM Used"
+                                                                    .to_string(),
+                                                                unloaded_col,
+                                                            )
+                                                        };
+                                                        ghost_badge(ui, pal, vram_col, &vram_txt);
+                                                    },
+                                                );
+                                            });
+
+                                            ui.add_space(3.0);
+                                            ui.separator();
+                                            ui.add_space(2.0);
+
+                                            let route_scroll_h = (deck_bottom - ui.cursor().top() - 2.0).max(40.0);
+                                            egui::ScrollArea::vertical()
+                                                .id_salt("cc_fullwidth_routing_scroll")
+                                                .min_scrolled_height(route_scroll_h)
+                                                .max_height(route_scroll_h)
+                                                .auto_shrink([false, false])
                                                 .show(ui, |ui| {
+                                                    set_out = render_routing_sets_card(
+                                                        ui,
+                                                        (d_in - 8.0).max(220.0),
+                                                        edit_mode,
+                                                        pal,
+                                                        &mut self.cfg,
+                                                        &mut self.saved_cfg,
+                                                        &mut self.sidebar_drafts,
+                                                        &mut self.session_initial_pid,
+                                                        live_rpc_online,
+                                                        &mut self.status_msg,
+                                                    );
+                                                });
+                                        });
+                                        if !pal.is_oled {
+                                            let r = launch_card.response.rect;
+                                            let y = r.top() + 1.0;
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::pos2(r.left() + 9.0, y),
+                                                    egui::pos2(r.right() - 9.0, y),
+                                                ],
+                                                egui::Stroke::new(1.0, pal.card_top_hl),
+                                            );
+                                        }
+                                    },
+                                );
+
+                                // DRAGGABLE VERTICAL SPLIT HANDLE (UPDATES PERCENTAGE RATIO IN REAL TIME)
+                                let (split_bar_rect, split_bar_resp) = ui.allocate_exact_size(
+                                    egui::vec2(full_w, 8.0),
+                                    egui::Sense::click_and_drag(),
+                                );
+                                if split_bar_resp.hovered() || split_bar_resp.dragged() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                                }
+                                if split_bar_resp.dragged() && dash_body_h > 1.0 {
+                                    let delta_ratio = split_bar_resp.drag_delta().y / dash_body_h;
+                                    if edit_mode {
+                                        self.deck_ratio_edit =
+                                            (self.deck_ratio_edit + delta_ratio).clamp(0.18, 0.58);
+                                    } else {
+                                        self.deck_ratio_daily =
+                                            (self.deck_ratio_daily + delta_ratio).clamp(0.18, 0.58);
+                                    }
+                                }
+                                if split_bar_resp.double_clicked() {
+                                    if edit_mode {
+                                        self.deck_ratio_edit = 0.42;
+                                    } else {
+                                        self.deck_ratio_daily = 0.34;
+                                    }
+                                }
+                                if ui.is_rect_visible(split_bar_rect) {
+                                    let active =
+                                        split_bar_resp.hovered() || split_bar_resp.dragged();
+                                    let grip_col = if active {
+                                        if edit_mode { pal.edit_hl } else { pal.accent }
+                                    } else {
+                                        pal.card_border
+                                    };
+                                    let grip_w = if active { 76.0 } else { 44.0 };
+                                    let grip = egui::Rect::from_center_size(
+                                        split_bar_rect.center(),
+                                        egui::vec2(grip_w, 2.5),
+                                    );
+                                    ui.painter().rect_filled(
+                                        grip,
+                                        egui::CornerRadius::same(2),
+                                        grip_col,
+                                    );
+                                }
+                                split_bar_resp.on_hover_text(
+                                    "Drag to adjust vertical % split (double-click to reset)",
+                                );
+
+                                // LIVE PERCENTAGE-BASED 30% / 70% MASTER-DETAIL SPLIT (EXACT PANEL RECT, MIN TO FULL SCREEN)
+                                let panel_rect = ui.max_rect();
+                                let split_top = ui.cursor().top();
+                                let split_h = (panel_rect.bottom() - split_top - log_reserve - 2.0)
+                                    .max(180.0);
+                                let col_gap = 10.0;
+                                let split_w = (panel_rect.width() - 2.0).max(520.0);
+                                let left_acc_w = ((split_w - col_gap) * 0.30)
+                                    .floor()
+                                    .clamp(240.0, (split_w - col_gap - 340.0).max(240.0));
+                                let right_insp_w = (split_w - col_gap - left_acc_w).max(340.0);
+
+                                let (_, split_rect) =
+                                    ui.allocate_space(egui::vec2(split_w, split_h));
+                                let left_rect = egui::Rect::from_min_size(
+                                    split_rect.min,
+                                    egui::vec2(left_acc_w, split_h),
+                                );
+                                let right_rect = egui::Rect::from_min_size(
+                                    egui::pos2(
+                                        split_rect.min.x + left_acc_w + col_gap,
+                                        split_rect.min.y,
+                                    ),
+                                    egui::vec2(right_insp_w, split_h),
+                                );
+
+                                let saved_engines_snap = self.cfg.saved_engines.clone();
+                                let engine_families_snap = self.cfg.engine_families.clone();
+                                let global_llama_dir = self.cfg.llama_dir.clone();
+                                let saved_engines_for_colors = self.cfg.saved_engines.clone();
+
+                                let mut acc_out = sidebar::SidebarOutcome::default();
+                                let mut trigger_save_msg: Option<String> = None;
+                                let mut revert_requested = false;
+
+                                // LEFT 30%: MODEL GROUPS ACCORDION
+                                ui.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .max_rect(left_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                    |ui| {
+                                        acc_out = render_model_groups_accordion(
+                                            ui,
+                                            left_acc_w,
+                                            split_h,
+                                            edit_mode,
+                                            pal,
+                                            &mut self.cfg,
+                                            &mut self.saved_cfg,
+                                            &mut self.sidebar_drafts,
+                                            &self.scanned_models,
+                                            &mut self.status_msg,
+                                        );
+                                    },
+                                );
+
+                                // RIGHT 70%: FULL PROFILE INSPECTOR
+                                ui.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .max_rect(right_rect)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                    |ui| {
+                                        elevated_card(ui, pal, None, |ui| {
+                                            let r_in = (right_insp_w - 26.0).max(240.0);
+                                            let r_in_h = (split_h - 18.0).max(140.0);
+                                            let insp_card_top = ui.cursor().top();
+                                            let insp_card_bottom = insp_card_top + r_in_h;
+                                            ui.set_min_width(r_in);
+                                            ui.set_max_width(r_in);
+                                            ui.set_min_height(r_in_h);
+                                            ui.set_max_height(r_in_h);
+                                                let g_idx = self.cfg.selected_group_idx;
+                                                let p_idx = self.cfg.selected_profile_idx;
+                                                let models_dir = self.cfg.models_dir.clone();
+                                                let mmproj_dir =
+                                                    self.cfg.effective_mmproj_dir().to_string();
+                                                let mtp_dir =
+                                                    self.cfg.effective_mtp_dir().to_string();
+                                                let has_unsaved = self.cfg != self.saved_cfg;
+
+                                                // STICKY INSPECTOR ACTION BAR
+                                                ui.horizontal_wrapped(|ui| {
+                                                    let cur_title = self
+                                                        .cfg
+                                                        .groups
+                                                        .get(g_idx)
+                                                        .map(|g| {
+                                                            let pname = g
+                                                                .profiles
+                                                                .get(p_idx)
+                                                                .map(|p| p.name.as_str())
+                                                                .unwrap_or("");
+                                                            format!("{} — {}", g.model_title, pname)
+                                                        })
+                                                        .unwrap_or_else(|| {
+                                                            "Profile Inspector".to_string()
+                                                        });
                                                     ui.add(
                                                         egui::Label::new(
-                                                            egui::RichText::new("EDIT MODEL FAMILY, SUB-PROFILE, HELP KEY & BOUND ENGINE")
-                                                                .size(11.5)
-                                                                .strong()
-                                                                .color(pal.edit_hl),
+                                                            egui::RichText::new(cur_title)
+                                                                .size(12.5)
+                                                                .family(semibold_family())
+                                                                .color(pal.text),
                                                         )
                                                         .selectable(false),
                                                     );
 
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        ui.label("Family Name:");
-                                                        pasteable_singleline(ui, &mut grp.model_title, 200.0, "");
-                                                        ui.label("Tagline:");
-                                                        pasteable_singleline(ui, &mut grp.subtitle, 200.0, "");
-                                                    });
+                                                    if has_unsaved {
+                                                        ghost_badge(
+                                                            ui,
+                                                            pal,
+                                                            unloaded_col,
+                                                            "Unsaved",
+                                                        );
+                                                    }
 
-                                                    if let Some(prof) = grp.profiles.get_mut(p_idx) {
-                                                        ui.horizontal_wrapped(|ui| {
-                                                            ui.label("Sub-Profile:");
-                                                            pasteable_singleline(ui, &mut prof.name, 215.0, "");
-                                                            ui.label("Role Badge:");
-                                                            pasteable_singleline(ui, &mut prof.role_tag, 185.0, "");
-                                                        });
-                                                        ui.horizontal_wrapped(|ui| {
-                                                            ui.label("Help Key (@model):");
-                                                            pasteable_singleline(ui, &mut prof.help_key, 135.0, "e.g. qwen3.6-35b");
-                                                            ui.label("Variant:");
-                                                            pasteable_singleline(ui, &mut prof.help_variant, 95.0, "optional");
-                                                            ui.label("Idle TTL (s):");
-                                                            ui.add(egui::DragValue::new(&mut prof.ttl_seconds).range(0..=7200).speed(30))
-                                                                .on_hover_text("Auto-unload seconds in llama-swap (0 = never unload).");
-                                                            ui.label("Health:");
-                                                            pasteable_singleline(ui, &mut prof.check_endpoint, 95.0, "/health or none")
-                                                                .on_hover_text("Optional llama-swap checkEndpoint (leave blank for /health, or set 'none' / '/v1/models').");
-                                                        });
-                                                        ui.horizontal_wrapped(|ui| {
-                                                            let bound_fam = engine_families_snap
-                                                                .iter()
-                                                                .find(|f| f.id == prof.engine_family_id);
-                                                            let fam_sel_txt = bound_fam
-                                                                .map(|f| f.name.as_str())
-                                                                .unwrap_or("Global Default");
-                                                            ui.label("Engine Family:");
-                                                            egui::ComboBox::from_id_salt("bind_engine_family")
-                                                                .selected_text(fam_sel_txt)
-                                                                .width(155.0)
-                                                                .show_ui(ui, |ui| {
-                                                                    if ui
-                                                                        .selectable_label(
-                                                                            prof.engine_family_id.is_empty()
-                                                                                && prof.engine_dir_override.is_empty(),
-                                                                            "Use Global Default",
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new("Import")
+                                                                        .min_size(egui::vec2(
+                                                                            58.0, 26.0,
+                                                                        )),
+                                                                )
+                                                                .on_hover_text(
+                                                                    "Import a portable profile (.toml) into the current Model Group",
+                                                                )
+                                                                .clicked()
+                                                                && let Some(path) =
+                                                                    file_dialog_in("")
+                                                                        .add_filter(
+                                                                            "Profile TOML",
+                                                                            &["toml", "TOML"],
                                                                         )
-                                                                        .clicked()
-                                                                    {
-                                                                        prof.engine_family_id.clear();
-                                                                        prof.engine_version_id.clear();
-                                                                        prof.engine_label.clear();
-                                                                        prof.engine_kind.clear();
-                                                                        prof.engine_dir_override.clear();
-                                                                        prof.engine_exe_override.clear();
-                                                                        trigger_save_msg = Some("Reset sub-profile to Global Default engine.".to_string());
-                                                                    }
-                                                                    for fam in &engine_families_snap {
-                                                                        let is_sel = prof.engine_family_id == fam.id;
-                                                                        let row_lbl = format!("{} [{}]", fam.name, fam.schema_id);
-                                                                        if ui.selectable_label(is_sel, row_lbl).clicked() {
-                                                                            prof.engine_family_id = fam.id.clone();
-                                                                            let is_llama = crate::config::schema_is_llama_cpp(&fam.schema_id);
-                                                                            prof.engine_kind = if is_llama {
-                                                                                "llama_cpp".to_string()
-                                                                            } else {
-                                                                                "custom".to_string()
-                                                                            };
-                                                                            let new_schema = crate::config::get_engine_schema(&fam.schema_id);
-                                                                            if !new_schema.supports_rpc {
-                                                                                prof.single.use_rpc = false;
-                                                                            }
-                                                                            if let Some(ver) = fam.versions.first() {
-                                                                                prof.engine_version_id = ver.id.clone();
-                                                                                prof.engine_label = fam.preset_label_for(ver);
-                                                                                prof.engine_dir_override = ver.dir_path.clone();
-                                                                                prof.engine_exe_override = ver.exe_name.clone();
-                                                                                if fam.schema_id == "generic_custom"
-                                                                                    && prof.single.extra_args.trim().is_empty()
-                                                                                    && !ver.default_args.trim().is_empty()
-                                                                                {
-                                                                                    prof.single.extra_args = ver.default_args.clone();
-                                                                                }
-                                                                            } else {
-                                                                                prof.engine_version_id.clear();
-                                                                                prof.engine_label = fam.name.clone();
-                                                                            }
-                                                                            if !is_llama && fam.schema_id != "generic_custom" {
-                                                                                prof.manual_flags.clear();
-                                                                            }
-                                                                            trigger_save_msg = Some(format!(
-                                                                                "Bound sub-profile to engine family '{}'.",
-                                                                                fam.name
-                                                                            ));
-                                                                        }
-                                                                    }
-                                                                });
-
-                                                            if let Some(fam) = engine_families_snap
-                                                                .iter()
-                                                                .find(|f| f.id == prof.engine_family_id)
+                                                                        .pick_file()
                                                             {
-                                                                let cur_ver_lbl = fam
-                                                                    .versions
-                                                                    .iter()
-                                                                    .find(|v| v.id == prof.engine_version_id)
-                                                                    .map(|v| v.version_label.as_str())
-                                                                    .unwrap_or("Select Version...");
-                                                                ui.label("Version:");
-                                                                egui::ComboBox::from_id_salt("bind_engine_version")
-                                                                    .selected_text(cur_ver_lbl)
-                                                                    .width(140.0)
-                                                                    .show_ui(ui, |ui| {
-                                                                        for ver in &fam.versions {
-                                                                            let is_sel = prof.engine_version_id == ver.id;
-                                                                            let probe_tag = if ver.probed_flags.is_empty() {
-                                                                                String::new()
+                                                                let g_title = self
+                                                                    .cfg
+                                                                    .groups
+                                                                    .get(g_idx)
+                                                                    .map(|g| g.model_title.clone())
+                                                                    .unwrap_or_default();
+                                                                match fs::read_to_string(&path) {
+                                                                    Ok(raw) => match crate::config::ModelProfile::from_portable_toml(
+                                                                        &raw,
+                                                                        &self.scanned_models,
+                                                                    ) {
+                                                                        Ok(mut imported) => {
+                                                                            let seed = if imported
+                                                                                .name
+                                                                                .trim()
+                                                                                .is_empty()
+                                                                            {
+                                                                                "imported-profile"
+                                                                                    .to_string()
                                                                             } else {
-                                                                                format!(" ({} flags)", ver.probed_flags.len())
+                                                                                format!(
+                                                                                    "{g_title}-{}",
+                                                                                    imported.name
+                                                                                )
                                                                             };
-                                                                            let vlbl = format!("{}{probe_tag}", ver.version_label);
-                                                                            if ui.selectable_label(is_sel, vlbl).clicked() {
-                                                                                prof.engine_version_id = ver.id.clone();
-                                                                                prof.engine_label = fam.preset_label_for(ver);
-                                                                                prof.engine_dir_override = ver.dir_path.clone();
-                                                                                prof.engine_exe_override = ver.exe_name.clone();
+                                                                            imported.id = self
+                                                                                .cfg
+                                                                                .make_unique_profile_id(
+                                                                                    &seed,
+                                                                                );
+                                                                            let imported_name =
+                                                                                imported
+                                                                                    .name
+                                                                                    .clone();
+                                                                            if let Some(grp) = self
+                                                                                .cfg
+                                                                                .groups
+                                                                                .get_mut(g_idx)
+                                                                            {
+                                                                                grp.profiles
+                                                                                    .push(imported);
+                                                                                self.cfg
+                                                                                    .selected_profile_idx =
+                                                                                    grp.profiles
+                                                                                        .len()
+                                                                                        - 1;
                                                                                 trigger_save_msg = Some(format!(
-                                                                                    "Switched version to '{}'.",
-                                                                                    prof.engine_label
+                                                                                    "Imported portable profile '{imported_name}'."
                                                                                 ));
                                                                             }
                                                                         }
-                                                                    });
-                                                            }
-
-                                                            ui.label("Label:");
-                                                            pasteable_singleline(ui, &mut prof.engine_label, 120.0, "Global Default");
-                                                        });
-                                                        ui.horizontal_wrapped(|ui| {
-                                                            ui.label("Exe:");
-                                                            pasteable_singleline(ui, &mut prof.engine_exe_override, 165.0, &platform::default_exe_name("llama-server"));
-                                                            if ui.button("Pick .exe").clicked() {
-                                                                let start_dir = if prof.engine_dir_override.trim().is_empty() {
-                                                                    global_llama_dir.as_str()
-                                                                } else {
-                                                                    prof.engine_dir_override.as_str()
-                                                                };
-                                                                let mut dlg = file_dialog_in(start_dir);
-                                                                if cfg!(windows) {
-                                                                    dlg = dlg.add_filter("Executable", &["exe"]);
-                                                                }
-                                                                if let Some(p) = dlg.pick_file() {
-                                                                    if let Some(par) = p.parent() {
-                                                                        prof.engine_dir_override = par.to_string_lossy().to_string();
-                                                                    }
-                                                                    if let Some(fname) = p.file_name() {
-                                                                        prof.engine_exe_override = fname.to_string_lossy().to_string();
-                                                                    }
-                                                                    if prof.engine_label.trim().is_empty()
-                                                                        && let Some(stem) = p.file_stem() {
-                                                                            prof.engine_label = stem.to_string_lossy().to_string();
-                                                                        }
-                                                                    trigger_save_msg = Some("Bound custom engine executable to sub-profile.".to_string());
+                                                                        Err(e) => self.push_error(
+                                                                            format!(
+                                                                                "Import parse failed: {e}"
+                                                                            ),
+                                                                        ),
+                                                                    },
+                                                                    Err(e) => self.push_error(
+                                                                        format!(
+                                                                            "Import read failed: {e}"
+                                                                        ),
+                                                                    ),
                                                                 }
                                                             }
-                                                            ui.label("Folder:");
-                                                            pasteable_singleline(ui, &mut prof.engine_dir_override, 210.0, &global_llama_dir);
-                                                        });
 
-                                                        ui.label("Description:");
-                                                        ui.add(
-                                                            egui::TextEdit::multiline(&mut prof.packed_description)
-                                                                .desired_rows(2)
-                                                                .desired_width((right_width - 56.0).max(240.0)),
-                                                        );
-                                                    }
-                                                });
-                                            ui.add_space(6.0);
-                                        } else if let Some(prof) = grp.profiles.get(p_idx) {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(format!(
-                                                        "{} — {}",
-                                                        grp.model_title, prof.name
-                                                    ))
-                                                    .size(15.0)
-                                                    .strong()
-                                                    .color(pal.text),
-                                                )
-                                                .selectable(false),
-                                            );
-                                            let bound_dir =
-                                                prof.effective_engine_dir(&global_llama_dir);
-                                            let ecol = engine_badge_color_for(
-                                                prof.engine_badge_name(),
-                                                &saved_engines_for_colors,
-                                            );
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(format!(
-                                                        "Engine [{}]: {} -> {}",
-                                                        prof.engine_badge_name(),
-                                                        prof.effective_engine_exe(),
-                                                        bound_dir
-                                                    ))
-                                                    .size(11.0)
-                                                    .color(ecol),
-                                                )
-                                                .selectable(false),
-                                            );
-                                            ui.add_space(4.0);
-                                            egui::Frame::new()
-                                                .fill(pal.item_bg)
-                                                .stroke(egui::Stroke::new(1.0, pal.item_border))
-                                                .corner_radius(egui::CornerRadius::same(10))
-                                                .inner_margin(egui::Margin::same(8))
-                                                .show(ui, |ui| {
-                                                    ui.label(
-                                                        egui::RichText::new(
-                                                            &prof.packed_description,
-                                                        )
-                                                        .size(12.0)
-                                                        .color(pal.text),
-                                                    );
-                                                });
-                                            ui.add_space(6.0);
-                                        }
-
-                                        if let Some(prof) = grp.profiles.get_mut(p_idx) {
-                                            let (active_schema, active_probed) =
-                                                crate::config::resolve_schema_and_probe_from_families(
-                                                    &engine_families_snap,
-                                                    prof,
-                                                );
-                                            let sec_rpc_ep = self
-                                                .cfg
-                                                .secondary_node
-                                                .rpc_endpoint()
-                                                .or_else(|| {
-                                                    let legacy = prof.single.rpc_endpoint.trim();
-                                                    if !self.cfg.secondary_node.enabled
-                                                        && self.cfg.secondary_node.host.trim().is_empty()
-                                                        && !legacy.is_empty()
-                                                    {
-                                                        Some(legacy.to_string())
-                                                    } else {
-                                                        None
-                                                    }
-                                                });
-
-                                            ui.horizontal(|ui| {
-                                                let simple_sel = !prof.use_manual_flags;
-                                                let adv_sel = prof.use_manual_flags;
-
-                                                let s_btn = egui::Button::new(
-                                                    egui::RichText::new("Simple Mode")
-                                                        .strong()
-                                                        .color(if simple_sel {
-                                                            pal.accent_text
-                                                        } else {
-                                                            pal.btn_idle_text
-                                                        }),
-                                                )
-                                                .fill(if simple_sel {
-                                                    pal.accent
-                                                } else {
-                                                    pal.btn_idle
-                                                });
-                                                if ui.add(s_btn).clicked() {
-                                                    if prof.use_manual_flags
-                                                        && !prof.manual_flags.trim().is_empty()
-                                                    {
-                                                        let mdirs = crate::config::ModelDirs {
-                                                            models: &models_dir,
-                                                            mmproj: &mmproj_dir,
-                                                            mtp: &mtp_dir,
-                                                        };
-                                                        prof.sync_simple_from_manual_flags_for_schema(
-                                                            active_schema,
-                                                            mdirs,
-                                                        );
-                                                    }
-                                                    prof.use_manual_flags = false;
-                                                }
-
-                                                let a_btn = egui::Button::new(
-                                                    egui::RichText::new("Advanced (Manual Flags)")
-                                                        .strong()
-                                                        .color(if adv_sel {
-                                                            pal.accent_text
-                                                        } else {
-                                                            pal.btn_idle_text
-                                                        }),
-                                                )
-                                                .fill(if adv_sel {
-                                                    pal.accent
-                                                } else {
-                                                    pal.btn_idle
-                                                });
-                                                if ui.add(a_btn).clicked() {
-                                                    if !prof.use_manual_flags {
-                                                        if active_schema.schema_id == "generic_custom"
-                                                            && prof.single.extra_args.trim().is_empty()
-                                                            && prof.manual_flags.trim().is_empty()
-                                                        {
-                                                            let lbl = prof.engine_label.trim();
-                                                            let ex = prof.effective_engine_exe();
-                                                            if let Some(eng) = saved_engines_snap.iter().find(|e| {
-                                                                (!lbl.is_empty() && e.label.eq_ignore_ascii_case(lbl))
-                                                                    || e.exe_name.eq_ignore_ascii_case(ex)
-                                                            }) && !eng.default_args.trim().is_empty()
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new("Export")
+                                                                        .min_size(egui::vec2(
+                                                                            58.0, 26.0,
+                                                                        )),
+                                                                )
+                                                                .on_hover_text(
+                                                                    "Export this sub-profile as a path-stripped portable .toml file",
+                                                                )
+                                                                .clicked()
+                                                                && let Some(prof) = self
+                                                                    .cfg
+                                                                    .groups
+                                                                    .get(g_idx)
+                                                                    .and_then(|g| {
+                                                                        g.profiles.get(p_idx)
+                                                                    })
                                                             {
-                                                                prof.single.extra_args = eng.default_args.clone();
+                                                                let default_name = format!(
+                                                                    "{}.toml",
+                                                                    crate::config::slugify(
+                                                                        &prof.name
+                                                                    )
+                                                                );
+                                                                if let Some(save_path) =
+                                                                    file_dialog_in("")
+                                                                        .set_file_name(
+                                                                            &default_name,
+                                                                        )
+                                                                        .add_filter(
+                                                                            "Profile TOML",
+                                                                            &["toml"],
+                                                                        )
+                                                                        .save_file()
+                                                                {
+                                                                    match prof.to_portable_toml() {
+                                                                        Ok(toml_body) => {
+                                                                            match fs::write(
+                                                                                &save_path,
+                                                                                toml_body,
+                                                                            ) {
+                                                                                Ok(()) => {
+                                                                                    self.status_msg = format!(
+                                                                                        "Exported portable profile to {}",
+                                                                                        save_path
+                                                                                            .display()
+                                                                                    );
+                                                                                }
+                                                                                Err(e) => self
+                                                                                    .push_error(
+                                                                                        format!(
+                                                                                            "Export write failed: {e}"
+                                                                                        ),
+                                                                                    ),
+                                                                            }
+                                                                        }
+                                                                        Err(e) => self.push_error(
+                                                                            format!(
+                                                                                "Export serialize failed: {e}"
+                                                                            ),
+                                                                        ),
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            if ui
+                                                                .add_enabled(
+                                                                    has_unsaved,
+                                                                    egui::Button::new("Revert")
+                                                                        .min_size(egui::vec2(
+                                                                            60.0, 26.0,
+                                                                        )),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                revert_requested = true;
+                                                            }
+
+                                                            let save_accent = if edit_mode {
+                                                                pal.edit_hl
+                                                            } else {
+                                                                egui::Color32::from_rgb(
+                                                                    16, 185, 129,
+                                                                )
+                                                            };
+                                                            let save_btn = if pal.is_oled {
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(
+                                                                        "Save Changes",
+                                                                    )
+                                                                    .family(semibold_family())
+                                                                    .color(save_accent),
+                                                                )
+                                                                .fill(egui::Color32::BLACK)
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.3,
+                                                                    save_accent,
+                                                                ))
+                                                            } else {
+                                                                let fill = if edit_mode {
+                                                                    pal.edit_hl
+                                                                } else {
+                                                                    egui::Color32::from_rgb(
+                                                                        16, 125, 78,
+                                                                    )
+                                                                };
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(
+                                                                        "Save Changes",
+                                                                    )
+                                                                    .family(semibold_family())
+                                                                    .color(contrast_on(fill)),
+                                                                )
+                                                                .fill(fill)
+                                                            };
+                                                            if ui
+                                                                .add_sized([96.0, 22.0], save_btn)
+                                                                .clicked()
+                                                            {
+                                                                trigger_save_msg = Some(
+                                                                    "Saved all edits, routing sets, and flags."
+                                                                        .to_string(),
+                                                                );
+                                                            }
+                                                        },
+                                                    );
+                                                });
+
+                                                let cur_is_manual = self
+                                                    .cfg
+                                                    .groups
+                                                    .get(g_idx)
+                                                    .and_then(|g| g.profiles.get(p_idx))
+                                                    .map(|p| p.use_manual_flags)
+                                                    .unwrap_or(false);
+                                                if !cur_is_manual {
+                                                    ui.add_space(4.0);
+                                                    ui.horizontal(|ui| {
+                                                        let clear_pad = if self.inspector_search.is_empty() {
+                                                            4.0
+                                                        } else {
+                                                            30.0
+                                                        };
+                                                        pasteable_singleline(
+                                                            ui,
+                                                            &mut self.inspector_search,
+                                                            (r_in - clear_pad).max(160.0),
+                                                            "Search settings or --flags (e.g. --resident-budget-gib, --spec, kv)...",
+                                                        );
+                                                        if !self.inspector_search.is_empty()
+                                                            && ui
+                                                                .small_button("X")
+                                                                .on_hover_text("Clear inspector search")
+                                                                .clicked()
+                                                        {
+                                                            self.inspector_search.clear();
+                                                        }
+                                                    });
+                                                }
+
+                                                ui.add_space(5.0);
+                                                ui.separator();
+
+                                                let g_idx = self.cfg.selected_group_idx;
+                                                let p_idx = self.cfg.selected_profile_idx;
+                                                let insp_scroll_h = (insp_card_bottom - ui.cursor().top() - 2.0).max(80.0);
+
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("right_inspector_scroll")
+                                                    .min_scrolled_height(insp_scroll_h)
+                                                    .max_height(insp_scroll_h)
+                                                    .auto_shrink([false, false])
+                                                    .show(ui, |ui| {
+                                                        let (
+                                                            local_twin_candidates,
+                                                            paired_rpc_partner_name,
+                                                        ) = {
+                                                            let cur_pid = self
+                                                                .cfg
+                                                                .groups
+                                                                .get(g_idx)
+                                                                .and_then(|g| g.profiles.get(p_idx))
+                                                                .map(|p| p.id.clone())
+                                                                .unwrap_or_default();
+                                                            let mut same_fam: Vec<(
+                                                                String,
+                                                                String,
+                                                            )> = Vec::new();
+                                                            let mut other_fam: Vec<(
+                                                                String,
+                                                                String,
+                                                            )> = Vec::new();
+                                                            for (gi, g) in
+                                                                self.cfg.groups.iter().enumerate()
+                                                            {
+                                                                for p in &g.profiles {
+                                                                    if p.id == cur_pid
+                                                                        || p.single.use_rpc
+                                                                    {
+                                                                        continue;
+                                                                    }
+                                                                    if gi == g_idx {
+                                                                        same_fam.push((
+                                                                            p.id.clone(),
+                                                                            p.name.clone(),
+                                                                        ));
+                                                                    } else {
+                                                                        other_fam.push((
+                                                                            p.id.clone(),
+                                                                            format!(
+                                                                                "{} -> {}",
+                                                                                g.model_title,
+                                                                                p.name
+                                                                            ),
+                                                                        ));
+                                                                    }
+                                                                }
+                                                            }
+                                                            same_fam.extend(other_fam);
+                                                            let partner = self
+                                                                .cfg
+                                                                .find_rpc_partner_for_local(
+                                                                    &cur_pid,
+                                                                )
+                                                                .map(|p| p.name.clone());
+                                                            (same_fam, partner)
+                                                        };
+
+                                                        if let Some(grp) =
+                                                            self.cfg.groups.get_mut(g_idx)
+                                                        {
+                                                            if edit_mode {
+                                                                egui::Frame::new()
+                                                                    .fill(pal.item_bg)
+                                                                    .stroke(egui::Stroke::new(
+                                                                        1.0,
+                                                                        pal.edit_hl,
+                                                                    ))
+                                                                    .corner_radius(
+                                                                        egui::CornerRadius::same(
+                                                                            10,
+                                                                        ),
+                                                                    )
+                                                                    .inner_margin(
+                                                                        egui::Margin::same(10),
+                                                                    )
+                                                                    .show(ui, |ui| {
+                                                                        ui.add(
+                                                                            egui::Label::new(
+                                                                                egui::RichText::new(
+                                                                                    "EDIT MODEL GROUP, SUB-PROFILE, HELP KEY & BOUND ENGINE",
+                                                                                )
+                                                                                .size(11.5)
+                                                                                .strong()
+                                                                                .color(pal.edit_hl),
+                                                                            )
+                                                                            .selectable(false),
+                                                                        );
+
+                                                                        ui.horizontal_wrapped(
+                                                                            |ui| {
+                                                                                ui.label(
+                                                                                    "Group Name:",
+                                                                                );
+                                                                                pasteable_singleline(
+                                                                                    ui,
+                                                                                    &mut grp.model_title,
+                                                                                    200.0,
+                                                                                    "",
+                                                                                );
+                                                                                ui.label(
+                                                                                    "Tagline:",
+                                                                                );
+                                                                                pasteable_singleline(
+                                                                                    ui,
+                                                                                    &mut grp.subtitle,
+                                                                                    200.0,
+                                                                                    "",
+                                                                                );
+                                                                            },
+                                                                        );
+
+                                                                        if let Some(prof) = grp
+                                                                            .profiles
+                                                                            .get_mut(p_idx)
+                                                                        {
+                                                                            ui.horizontal_wrapped(
+                                                                                |ui| {
+                                                                                    ui.label(
+                                                                                        "Sub-Profile:",
+                                                                                    );
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.name,
+                                                                                        215.0,
+                                                                                        "",
+                                                                                    );
+                                                                                    ui.label(
+                                                                                        "Role Badge:",
+                                                                                    );
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.role_tag,
+                                                                                        185.0,
+                                                                                        "",
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            ui.horizontal_wrapped(
+                                                                                |ui| {
+                                                                                    ui.label(
+                                                                                        "Help Key (@model):",
+                                                                                    );
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.help_key,
+                                                                                        135.0,
+                                                                                        "e.g. qwen3.6-35b",
+                                                                                    );
+                                                                                    ui.label(
+                                                                                        "Variant:",
+                                                                                    );
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.help_variant,
+                                                                                        95.0,
+                                                                                        "optional",
+                                                                                    );
+                                                                                    ui.label(
+                                                                                        "Idle TTL (s):",
+                                                                                    );
+                                                                                    ui.add(
+                                                                                        egui::DragValue::new(
+                                                                                            &mut prof.ttl_seconds,
+                                                                                        )
+                                                                                        .range(0..=7200)
+                                                                                        .speed(30),
+                                                                                    )
+                                                                                    .on_hover_text(
+                                                                                        "Auto-unload seconds in llama-swap (0 = never unload).",
+                                                                                    );
+                                                                                    ui.label(
+                                                                                        "Health:",
+                                                                                    );
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.check_endpoint,
+                                                                                        95.0,
+                                                                                        "/health or none",
+                                                                                    )
+                                                                                    .on_hover_text(
+                                                                                        "Optional llama-swap checkEndpoint (leave blank for /health, or set 'none' / '/v1/models').",
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            ui.horizontal_wrapped(
+                                                                                |ui| {
+                                                                                    let bound_fam = engine_families_snap
+                                                                                        .iter()
+                                                                                        .find(|f| f.id == prof.engine_family_id);
+                                                                                    let fam_sel_txt = bound_fam
+                                                                                        .map(|f| f.name.as_str())
+                                                                                        .unwrap_or("Global Default");
+                                                                                    ui.label(
+                                                                                        "Engine Family:",
+                                                                                    );
+                                                                                    egui::ComboBox::from_id_salt("bind_engine_family")
+                                                                                        .selected_text(fam_sel_txt)
+                                                                                        .width(155.0)
+                                                                                        .show_ui(ui, |ui| {
+                                                                                            if ui
+                                                                                                .selectable_label(
+                                                                                                    prof.engine_family_id.is_empty()
+                                                                                                        && prof.engine_dir_override.is_empty(),
+                                                                                                    "Use Global Default",
+                                                                                                )
+                                                                                                .clicked()
+                                                                                            {
+                                                                                                prof.engine_family_id.clear();
+                                                                                                prof.engine_version_id.clear();
+                                                                                                prof.engine_label.clear();
+                                                                                                prof.engine_kind.clear();
+                                                                                                prof.engine_dir_override.clear();
+                                                                                                prof.engine_exe_override.clear();
+                                                                                                let llama_live = crate::config::get_live_llama_cpp_schema();
+                                                                                                prof.single.engine_opts.retain(|k, _| {
+                                                                                                    llama_live.sections.iter().any(|s| s.options.iter().any(|o| o.key == *k))
+                                                                                                });
+                                                                                                if !prof.use_manual_flags {
+                                                                                                    prof.manual_flags.clear();
+                                                                                                }
+                                                                                                trigger_save_msg = Some("Reset sub-profile to Global Default engine (cleared foreign options).".to_string());
+                                                                                            }
+                                                                                            for fam in &engine_families_snap {
+                                                                                                let is_sel = prof.engine_family_id == fam.id;
+                                                                                                let row_lbl = format!("{} [{}]", fam.name, fam.schema_id);
+                                                                                                if ui.selectable_label(is_sel, row_lbl).clicked() {
+                                                                                                    prof.engine_family_id = fam.id.clone();
+                                                                                                    let is_llama = crate::config::schema_is_llama_cpp(&fam.schema_id);
+                                                                                                    prof.engine_kind = if is_llama {
+                                                                                                        "llama_cpp".to_string()
+                                                                                                    } else {
+                                                                                                        "custom".to_string()
+                                                                                                    };
+                                                                                                    let new_schema = crate::config::get_engine_schema(&fam.schema_id);
+                                                                                                    if !new_schema.supports_rpc {
+                                                                                                        prof.single.use_rpc = false;
+                                                                                                    }
+                                                                                                    // Strict engine isolation: prune options not belonging to the newly selected engine schema
+                                                                                                    if new_schema.uses_llama_cpp_inspector {
+                                                                                                        let llama_live = crate::config::get_live_llama_cpp_schema();
+                                                                                                        prof.single.engine_opts.retain(|k, _| {
+                                                                                                            llama_live.sections.iter().any(|s| s.options.iter().any(|o| o.key == *k))
+                                                                                                        });
+                                                                                                    } else {
+                                                                                                        let new_live = crate::config::get_live_engine_schema(&fam.schema_id);
+                                                                                                        prof.single.engine_opts.retain(|k, _| {
+                                                                                                            new_live.sections.iter().any(|s| s.options.iter().any(|o| o.key == *k))
+                                                                                                        });
+                                                                                                    }
+                                                                                                    if !prof.use_manual_flags {
+                                                                                                        prof.manual_flags.clear();
+                                                                                                    }
+                                                                                                    if let Some(ver) = fam.versions.first() {
+                                                                                                        prof.engine_version_id = ver.id.clone();
+                                                                                                        prof.engine_label = fam.preset_label_for(ver);
+                                                                                                        prof.engine_dir_override = ver.dir_path.clone();
+                                                                                                        prof.engine_exe_override = ver.exe_name.clone();
+                                                                                                        if fam.schema_id == "generic_custom"
+                                                                                                            && prof.single.extra_args.trim().is_empty()
+                                                                                                            && !ver.default_args.trim().is_empty()
+                                                                                                        {
+                                                                                                            prof.single.extra_args = ver.default_args.clone();
+                                                                                                        }
+                                                                                                    } else {
+                                                                                                        prof.engine_version_id.clear();
+                                                                                                        prof.engine_label = fam.name.clone();
+                                                                                                    }
+                                                                                                    if !is_llama && fam.schema_id != "generic_custom" {
+                                                                                                        prof.manual_flags.clear();
+                                                                                                    }
+                                                                                                    trigger_save_msg = Some(format!(
+                                                                                                        "Bound sub-profile to engine family '{}'.",
+                                                                                                        fam.name
+                                                                                                    ));
+                                                                                                }
+                                                                                            }
+                                                                                        });
+
+                                                                                    if let Some(fam) = engine_families_snap
+                                                                                        .iter()
+                                                                                        .find(|f| f.id == prof.engine_family_id)
+                                                                                    {
+                                                                                        let cur_ver_obj = fam
+                                                                                            .versions
+                                                                                            .iter()
+                                                                                            .find(|v| v.id == prof.engine_version_id);
+                                                                                        let cur_ver_lbl = cur_ver_obj
+                                                                                            .map(|v| {
+                                                                                                let dv = crate::runtime::resolve_display_engine_version(
+                                                                                                    &v.detected_version,
+                                                                                                    &v.dir_path,
+                                                                                                    &v.exe_name,
+                                                                                                    &prof.single.model_rel_path,
+                                                                                                );
+                                                                                                if dv.is_empty() {
+                                                                                                    v.version_label.clone()
+                                                                                                } else {
+                                                                                                    format!("{} [{}]", v.version_label, dv)
+                                                                                                }
+                                                                                            })
+                                                                                            .unwrap_or_else(|| "Select Version...".to_string());
+                                                                                        ui.label("Version:");
+                                                                                        egui::ComboBox::from_id_salt("bind_engine_version")
+                                                                                            .selected_text(cur_ver_lbl)
+                                                                                            .width(210.0)
+                                                                                            .show_ui(ui, |ui| {
+                                                                                                for ver in &fam.versions {
+                                                                                                    let is_sel = prof.engine_version_id == ver.id;
+                                                                                                    let dv = crate::runtime::resolve_display_engine_version(
+                                                                                                        &ver.detected_version,
+                                                                                                        &ver.dir_path,
+                                                                                                        &ver.exe_name,
+                                                                                                        &prof.single.model_rel_path,
+                                                                                                    );
+                                                                                                    let ver_part = if dv.is_empty() {
+                                                                                                        String::new()
+                                                                                                    } else {
+                                                                                                        format!(" [{dv}]")
+                                                                                                    };
+                                                                                                    let probe_tag = if ver.probed_flags.is_empty() {
+                                                                                                        String::new()
+                                                                                                    } else {
+                                                                                                        format!(" ({} flags)", ver.probed_flags.len())
+                                                                                                    };
+                                                                                                    let vlbl = format!("{}{ver_part}{probe_tag}", ver.version_label);
+                                                                                                    if ui.selectable_label(is_sel, vlbl).clicked() {
+                                                                                                        prof.engine_version_id = ver.id.clone();
+                                                                                                        prof.engine_label = fam.preset_label_for(ver);
+                                                                                                        prof.engine_dir_override = ver.dir_path.clone();
+                                                                                                        prof.engine_exe_override = ver.exe_name.clone();
+                                                                                                        trigger_save_msg = Some(format!(
+                                                                                                            "Switched version to '{}'.",
+                                                                                                            prof.engine_label
+                                                                                                        ));
+                                                                                                    }
+                                                                                                }
+                                                                                            });
+                                                                                        if let Some(cv) = cur_ver_obj {
+                                                                                            let probing = crate::runtime::is_engine_probe_in_flight(&cv.id);
+                                                                                            if ui
+                                                                                                .add_enabled(
+                                                                                                    !probing,
+                                                                                                    egui::Button::new(
+                                                                                                        egui::RichText::new(if probing { "..." } else { "Check Ver" }).size(10.5),
+                                                                                                    ),
+                                                                                                )
+                                                                                                .on_hover_text("Re-check this engine binary's version & supported flags right now.")
+                                                                                                .clicked()
+                                                                                            {
+                                                                                                crate::runtime::clear_disk_version_cache();
+                                                                                                let bg_ctx = ui.ctx().clone();
+                                                                                                let notify: crate::runtime::UiNotifier = Arc::new(move |_| {
+                                                                                                    bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                                                                                });
+                                                                                                crate::runtime::trigger_engine_probe_async(
+                                                                                                    fam.id.clone(),
+                                                                                                    cv.id.clone(),
+                                                                                                    cv.dir_path.clone(),
+                                                                                                    cv.exe_name.clone(),
+                                                                                                    notify,
+                                                                                                );
+                                                                                            }
+                                                                                        }
+                                                                                    }
+
+                                                                                    ui.label("Label:");
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.engine_label,
+                                                                                        120.0,
+                                                                                        "Global Default",
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                            ui.horizontal_wrapped(
+                                                                                |ui| {
+                                                                                    ui.label("Exe:");
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.engine_exe_override,
+                                                                                        165.0,
+                                                                                        &platform::default_exe_name("llama-server"),
+                                                                                    );
+                                                                                    if ui.button("Pick .exe").clicked() {
+                                                                                        let start_dir = if prof.engine_dir_override.trim().is_empty() {
+                                                                                            global_llama_dir.as_str()
+                                                                                        } else {
+                                                                                            prof.engine_dir_override.as_str()
+                                                                                        };
+                                                                                        let mut dlg = file_dialog_in(start_dir);
+                                                                                        if cfg!(windows) {
+                                                                                            dlg = dlg.add_filter("Executable", &["exe"]);
+                                                                                        }
+                                                                                        if let Some(p) = dlg.pick_file() {
+                                                                                            if let Some(par) = p.parent() {
+                                                                                                prof.engine_dir_override = par.to_string_lossy().to_string();
+                                                                                            }
+                                                                                            if let Some(fname) = p.file_name() {
+                                                                                                prof.engine_exe_override = fname.to_string_lossy().to_string();
+                                                                                            }
+                                                                                            if prof.engine_label.trim().is_empty()
+                                                                                                && let Some(stem) = p.file_stem()
+                                                                                            {
+                                                                                                prof.engine_label = stem.to_string_lossy().to_string();
+                                                                                            }
+                                                                                            trigger_save_msg = Some("Bound custom engine executable to sub-profile.".to_string());
+                                                                                        }
+                                                                                    }
+                                                                                    ui.label("Folder:");
+                                                                                    pasteable_singleline(
+                                                                                        ui,
+                                                                                        &mut prof.engine_dir_override,
+                                                                                        210.0,
+                                                                                        &global_llama_dir,
+                                                                                    );
+                                                                                },
+                                                                            );
+
+                                                                            ui.label("Description:");
+                                                                            ui.add(
+                                                                                egui::TextEdit::multiline(&mut prof.packed_description)
+                                                                                    .desired_rows(2)
+                                                                                    .desired_width((right_insp_w - 56.0).max(220.0)),
+                                                                            );
+                                                                        }
+                                                                    });
+                                                                ui.add_space(6.0);
+                                                            } else if let Some(prof) =
+                                                                grp.profiles.get(p_idx)
+                                                            {
+                                                                let bound_dir = prof
+                                                                    .effective_engine_dir(
+                                                                        &global_llama_dir,
+                                                                    );
+                                                                let ecol = engine_badge_color_for(
+                                                                    prof.engine_badge_name(),
+                                                                    &saved_engines_for_colors,
+                                                                );
+                                                                let matched_ver = engine_families_snap
+                                                                    .iter()
+                                                                    .find(|f| f.id == prof.engine_family_id)
+                                                                    .and_then(|f| {
+                                                                        f.versions
+                                                                            .iter()
+                                                                            .find(|v| v.id == prof.engine_version_id)
+                                                                            .or_else(|| f.versions.first())
+                                                                    })
+                                                                    .or_else(|| {
+                                                                        engine_families_snap
+                                                                            .iter()
+                                                                            .flat_map(|f| f.versions.iter())
+                                                                            .find(|v| {
+                                                                                v.dir_path.eq_ignore_ascii_case(bound_dir)
+                                                                                    && v.exe_name.eq_ignore_ascii_case(prof.effective_engine_exe())
+                                                                            })
+                                                                    });
+                                                                let probed_ver_s = matched_ver
+                                                                    .map(|v| v.detected_version.as_str())
+                                                                    .unwrap_or("");
+                                                                let prof_disp_ver = crate::runtime::resolve_display_engine_version(
+                                                                    probed_ver_s,
+                                                                    bound_dir,
+                                                                    prof.effective_engine_exe(),
+                                                                    &prof.single.model_rel_path,
+                                                                );
+                                                                let full_bin_path = std::path::Path::new(bound_dir)
+                                                                    .join(prof.effective_engine_exe());
+                                                                let prof_bin_ok = full_bin_path.exists();
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new(
+                                                                                format!(
+                                                                                    "Engine [{}]: {}",
+                                                                                    prof.engine_badge_name(),
+                                                                                    prof.effective_engine_exe(),
+                                                                                ),
+                                                                            )
+                                                                            .size(11.0)
+                                                                            .monospace()
+                                                                            .color(ecol),
+                                                                        )
+                                                                        .selectable(false),
+                                                                    );
+                                                                    let (ver_badge, ver_col) = if !prof_bin_ok {
+                                                                        ("Missing Binary".to_string(), egui::Color32::from_rgb(248, 113, 113))
+                                                                    } else if !prof_disp_ver.is_empty() {
+                                                                        (prof_disp_ver, egui::Color32::from_rgb(52, 211, 153))
+                                                                    } else {
+                                                                        ("Version Unchecked".to_string(), pal.muted)
+                                                                    };
+                                                                    egui::Frame::new()
+                                                                        .fill(pal.well_bg)
+                                                                        .stroke(egui::Stroke::new(1.0, ver_col.gamma_multiply(0.6)))
+                                                                        .corner_radius(egui::CornerRadius::same(4))
+                                                                        .inner_margin(egui::Margin::symmetric(6, 1))
+                                                                        .show(ui, |ui| {
+                                                                            let tip = format!(
+                                                                                "Binary: {}\nProbed flags: {}",
+                                                                                full_bin_path.display(),
+                                                                                matched_ver.map(|v| v.probed_flags.len()).unwrap_or(0)
+                                                                            );
+                                                                            ui.label(
+                                                                                egui::RichText::new(ver_badge)
+                                                                                    .size(10.5)
+                                                                                    .monospace()
+                                                                                    .color(ver_col),
+                                                                            )
+                                                                            .on_hover_text(tip);
+                                                                        });
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new(format!("-> {bound_dir}"))
+                                                                                .size(10.5)
+                                                                                .monospace()
+                                                                                .color(pal.muted),
+                                                                        )
+                                                                        .selectable(false),
+                                                                    );
+                                                                });
+                                                                ui.add_space(4.0);
+                                                                if !prof
+                                                                    .packed_description
+                                                                    .trim()
+                                                                    .is_empty()
+                                                                {
+                                                                    egui::Frame::new()
+                                                                        .fill(pal.well_bg)
+                                                                        .stroke(egui::Stroke::new(
+                                                                            1.0,
+                                                                            pal.item_border,
+                                                                        ))
+                                                                        .corner_radius(
+                                                                            egui::CornerRadius::same(8),
+                                                                        )
+                                                                        .inner_margin(
+                                                                            egui::Margin::same(8),
+                                                                        )
+                                                                        .show(ui, |ui| {
+                                                                            ui.label(
+                                                                                egui::RichText::new(
+                                                                                    &prof.packed_description,
+                                                                                )
+                                                                                .size(12.0)
+                                                                                .color(pal.text),
+                                                                            );
+                                                                        });
+                                                                    ui.add_space(6.0);
+                                                                }
+                                                            }
+
+                                                            if let Some(prof) =
+                                                                grp.profiles.get_mut(p_idx)
+                                                            {
+                                                                let (active_schema, active_probed) =
+                                                                    crate::config::resolve_schema_and_probe_from_families(
+                                                                        &engine_families_snap,
+                                                                        prof,
+                                                                    );
+                                                                let sec_rpc_ep = self
+                                                                    .cfg
+                                                                    .secondary_node
+                                                                    .rpc_endpoint()
+                                                                    .or_else(|| {
+                                                                        let legacy = prof
+                                                                            .single
+                                                                            .rpc_endpoint
+                                                                            .trim();
+                                                                        if !self.cfg.secondary_node.enabled
+                                                                            && self
+                                                                                .cfg
+                                                                                .secondary_node
+                                                                                .host
+                                                                                .trim()
+                                                                                .is_empty()
+                                                                            && !legacy.is_empty()
+                                                                        {
+                                                                            Some(legacy.to_string())
+                                                                        } else {
+                                                                            None
+                                                                        }
+                                                                    });
+
+                                                                ui.horizontal(|ui| {
+                                                                    let mut mode_flag =
+                                                                        prof.use_manual_flags;
+                                                                    let mode_changed =
+                                                                        segmented_toggle(
+                                                                            ui,
+                                                                            pal,
+                                                                            &mut mode_flag,
+                                                                            &[
+                                                                                (
+                                                                                    false,
+                                                                                    "Simple Mode",
+                                                                                ),
+                                                                                (
+                                                                                    true,
+                                                                                    "Advanced (Manual Flags)",
+                                                                                ),
+                                                                            ],
+                                                                        );
+                                                                    if mode_changed {
+                                                                        if !mode_flag {
+                                                                            if prof.use_manual_flags
+                                                                                && !prof
+                                                                                    .manual_flags
+                                                                                    .trim()
+                                                                                    .is_empty()
+                                                                            {
+                                                                                let mdirs =
+                                                                                    crate::config::ModelDirs {
+                                                                                        models: &models_dir,
+                                                                                        mmproj: &mmproj_dir,
+                                                                                        mtp: &mtp_dir,
+                                                                                    };
+                                                                                prof.sync_simple_from_manual_flags_for_schema(
+                                                                                    active_schema,
+                                                                                    mdirs,
+                                                                                );
+                                                                            }
+                                                                            prof.use_manual_flags =
+                                                                                false;
+                                                                        } else {
+                                                                            if active_schema
+                                                                                .schema_id
+                                                                                == "generic_custom"
+                                                                                && prof
+                                                                                    .single
+                                                                                    .extra_args
+                                                                                    .trim()
+                                                                                    .is_empty()
+                                                                                && prof
+                                                                                    .manual_flags
+                                                                                    .trim()
+                                                                                    .is_empty()
+                                                                            {
+                                                                                let lbl = prof
+                                                                                    .engine_label
+                                                                                    .trim();
+                                                                                let ex = prof
+                                                                                    .effective_engine_exe();
+                                                                                if let Some(eng) = saved_engines_snap.iter().find(|e| {
+                                                                                    (!lbl.is_empty() && e.label.eq_ignore_ascii_case(lbl))
+                                                                                        || e.exe_name.eq_ignore_ascii_case(ex)
+                                                                                }) && !eng.default_args.trim().is_empty()
+                                                                                {
+                                                                                    prof.single.extra_args = eng.default_args.clone();
+                                                                                }
+                                                                            }
+                                                                            let eff_rpc = if active_schema
+                                                                                .supports_rpc
+                                                                                && prof.single.use_rpc
+                                                                            {
+                                                                                sec_rpc_ep
+                                                                                    .as_deref()
+                                                                                    .or_else(|| {
+                                                                                        prof.single
+                                                                                            .legacy_rpc_opt()
+                                                                                    })
+                                                                            } else {
+                                                                                None
+                                                                            };
+                                                                            let mdirs =
+                                                                                crate::config::ModelDirs {
+                                                                                    models: &models_dir,
+                                                                                    mmproj: &mmproj_dir,
+                                                                                    mtp: &mtp_dir,
+                                                                                };
+                                                                            prof.manual_flags = prof
+                                                                                .generate_manual_template_for_schema(
+                                                                                    active_schema,
+                                                                                    mdirs,
+                                                                                    eff_rpc,
+                                                                                    &active_probed,
+                                                                                );
+                                                                            if active_schema
+                                                                                .schema_id
+                                                                                == "generic_custom"
+                                                                            {
+                                                                                prof.single.extra_args =
+                                                                                    prof.manual_flags
+                                                                                        .clone();
+                                                                            }
+                                                                            prof.use_manual_flags =
+                                                                                true;
+                                                                        }
+                                                                    }
+                                                                    if prof.use_manual_flags {
+                                                                        ui.label(
+                                                                            egui::RichText::new(
+                                                                                "Two-way synced with Simple Mode",
+                                                                            )
+                                                                            .size(11.0)
+                                                                            .color(pal.muted),
+                                                                        );
+                                                                    }
+                                                                });
+                                                                ui.add_space(6.0);
+
+                                                                if prof.use_manual_flags {
+                                                                    render_advanced_inspector(
+                                                                        ui,
+                                                                        prof,
+                                                                        active_schema,
+                                                                        &active_probed,
+                                                                        edit_mode,
+                                                                        self.show_plain_hints,
+                                                                        is_light,
+                                                                        pal,
+                                                                        &models_dir,
+                                                                        &mmproj_dir,
+                                                                        &mtp_dir,
+                                                                        sec_rpc_ep.as_deref(),
+                                                                        &mut self.scanned_models,
+                                                                        &mut self.gguf_cache,
+                                                                        &mut trigger_save_msg,
+                                                                    );
+                                                                } else {
+                                                                    let sum_col = if edit_mode {
+                                                                        pal.edit_hl
+                                                                    } else {
+                                                                        pal.accent
+                                                                    };
+                                                                    let summary_line = if active_schema
+                                                                        .uses_llama_cpp_inspector
+                                                                    {
+                                                                        format!(
+                                                                            "Active Flags: {}",
+                                                                            prof.single
+                                                                                .short_summary()
+                                                                        )
+                                                                    } else {
+                                                                        let opt_n = prof
+                                                                            .single
+                                                                            .engine_opts
+                                                                            .len();
+                                                                        format!(
+                                                                            "Active Engine: {} | ctx={} | {} tuning override(s)",
+                                                                            active_schema.display_name,
+                                                                            prof.single.ctx_size,
+                                                                            opt_n
+                                                                        )
+                                                                    };
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new(
+                                                                                summary_line,
+                                                                            )
+                                                                            .size(11.0)
+                                                                            .monospace()
+                                                                            .color(sum_col),
+                                                                        )
+                                                                        .selectable(false),
+                                                                    );
+
+                                                                    let prev_single =
+                                                                        prof.single.clone();
+                                                                    let prev_port = prof.port;
+                                                                    let prev_host =
+                                                                        prof.host.clone();
+
+                                                                    let mut port_copy = prof.port;
+                                                                    widgets::set_inspector_search_query(
+                                                                        ui.ctx(),
+                                                                        &self.inspector_search,
+                                                                    );
+                                                                    if active_schema
+                                                                        .uses_llama_cpp_inspector
+                                                                    {
+                                                                        let rpc_fallback = self
+                                                                            .cfg
+                                                                            .secondary_node
+                                                                            .rpc_fallback;
+                                                                        let local_vram_mib = self
+                                                                            .shared_telemetry
+                                                                            .lock()
+                                                                            .ok()
+                                                                            .and_then(|t| {
+                                                                                t.gpu_vram
+                                                                                    .as_ref()
+                                                                                    .map(|g| {
+                                                                                        g.pooled_total_mib()
+                                                                                    })
+                                                                            })
+                                                                            .filter(|&m| m > 0);
+                                                                        render_spec_inspector(
+                                                                            ui,
+                                                                            &mut prof.single,
+                                                                            edit_mode,
+                                                                            self.show_plain_hints,
+                                                                            is_light,
+                                                                            pal,
+                                                                            &models_dir,
+                                                                            &mmproj_dir,
+                                                                            &mtp_dir,
+                                                                            &mut self.scanned_models,
+                                                                            &mut self.scanned_mmproj,
+                                                                            &mut self.scanned_mtp,
+                                                                            &mut self.gguf_cache,
+                                                                            &mut port_copy,
+                                                                            sec_rpc_ep.as_deref(),
+                                                                            rpc_fallback,
+                                                                            &local_twin_candidates,
+                                                                            paired_rpc_partner_name
+                                                                                .as_deref(),
+                                                                            local_vram_mib,
+                                                                            "cc_single_slot",
+                                                                            &mut trigger_save_msg,
+                                                                        );
+                                                                    } else {
+                                                                        render_schema_spec_inspector(
+                                                                            ui,
+                                                                            &mut prof.single,
+                                                                            active_schema,
+                                                                            &active_probed,
+                                                                            edit_mode,
+                                                                            self.show_plain_hints,
+                                                                            is_light,
+                                                                            pal,
+                                                                            &models_dir,
+                                                                            &mmproj_dir,
+                                                                            &mtp_dir,
+                                                                            &mut self.scanned_models,
+                                                                            &self.scanned_mmproj,
+                                                                            &self.scanned_mtp,
+                                                                            &mut self.gguf_cache,
+                                                                            &mut port_copy,
+                                                                            "cc_schema_slot",
+                                                                            &mut trigger_save_msg,
+                                                                        );
+                                                                    }
+                                                                    prof.port = port_copy;
+                                                                    let search_hits =
+                                                                        widgets::clear_inspector_search_query(
+                                                                            ui.ctx(),
+                                                                        );
+                                                                    if !self.inspector_search.trim().is_empty()
+                                                                        && search_hits == 0
+                                                                    {
+                                                                        ui.add_space(8.0);
+                                                                        ui.label(
+                                                                            egui::RichText::new(format!(
+                                                                                "No settings or flags match \"{}\".",
+                                                                                self.inspector_search.trim()
+                                                                            ))
+                                                                            .size(11.5)
+                                                                            .color(pal.muted),
+                                                                        );
+                                                                    }
+
+                                                                    if prof.single != prev_single
+                                                                        || prof.port != prev_port
+                                                                        || prof.host != prev_host
+                                                                    {
+                                                                        if active_schema.schema_id
+                                                                            == "generic_custom"
+                                                                            && prof
+                                                                                .single
+                                                                                .extra_args
+                                                                                .trim()
+                                                                                .is_empty()
+                                                                            && prof
+                                                                                .manual_flags
+                                                                                .trim()
+                                                                                .is_empty()
+                                                                        {
+                                                                            let lbl = prof
+                                                                                .engine_label
+                                                                                .trim();
+                                                                            let ex = prof
+                                                                                .effective_engine_exe();
+                                                                            if let Some(eng) = saved_engines_snap.iter().find(|e| {
+                                                                                (!lbl.is_empty() && e.label.eq_ignore_ascii_case(lbl))
+                                                                                    || e.exe_name.eq_ignore_ascii_case(ex)
+                                                                            }) && !eng.default_args.trim().is_empty()
+                                                                            {
+                                                                                prof.single.extra_args = eng.default_args.clone();
+                                                                            }
+                                                                        }
+                                                                        let eff_rpc = if active_schema
+                                                                            .supports_rpc
+                                                                            && prof.single.use_rpc
+                                                                        {
+                                                                            sec_rpc_ep
+                                                                                .as_deref()
+                                                                                .or_else(|| {
+                                                                                    prof.single
+                                                                                        .legacy_rpc_opt()
+                                                                                })
+                                                                        } else {
+                                                                            None
+                                                                        };
+                                                                        let mdirs =
+                                                                            crate::config::ModelDirs {
+                                                                                models: &models_dir,
+                                                                                mmproj: &mmproj_dir,
+                                                                                mtp: &mtp_dir,
+                                                                            };
+                                                                        prof.manual_flags = prof
+                                                                            .generate_manual_template_for_schema(
+                                                                                active_schema,
+                                                                                mdirs,
+                                                                                eff_rpc,
+                                                                                &active_probed,
+                                                                            );
+                                                                        if active_schema.schema_id
+                                                                            == "generic_custom"
+                                                                        {
+                                                                            prof.single.extra_args =
+                                                                                prof.manual_flags
+                                                                                    .clone();
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
-                                                        let eff_rpc = if active_schema.supports_rpc
-                                                            && prof.single.use_rpc
-                                                        {
-                                                            sec_rpc_ep
-                                                                .as_deref()
-                                                                .or_else(|| prof.single.legacy_rpc_opt())
-                                                        } else {
-                                                            None
-                                                        };
-                                                        let mdirs = crate::config::ModelDirs {
-                                                            models: &models_dir,
-                                                            mmproj: &mmproj_dir,
-                                                            mtp: &mtp_dir,
-                                                        };
-                                                        prof.manual_flags = prof
-                                                            .generate_manual_template_for_schema(
-                                                                active_schema,
-                                                                mdirs,
-                                                                eff_rpc,
-                                                                &active_probed,
-                                                            );
-                                                        if active_schema.schema_id == "generic_custom" {
-                                                            prof.single.extra_args = prof.manual_flags.clone();
-                                                        }
-                                                    }
-                                                    prof.use_manual_flags = true;
-                                                }
-
-                                                if prof.use_manual_flags {
-                                                    ui.label(
-                                                        egui::RichText::new("Two-way synced with Simple Mode")
-                                                            .size(11.0)
-                                                            .color(pal.muted),
-                                                    );
-                                                }
+                                                    });
                                             });
-                                            ui.add_space(4.0);
+                                        },
+                                    );
 
-                                            if prof.use_manual_flags {
-                                                render_advanced_inspector(
-                                                    ui,
-                                                    prof,
-                                                    active_schema,
-                                                    &active_probed,
-                                                    edit_mode,
-                                                    self.show_plain_hints,
-                                                    is_light,
-                                                    pal,
-                                                    &models_dir,
-                                                    &mmproj_dir,
-                                                    &mtp_dir,
-                                                    sec_rpc_ep.as_deref(),
-                                                    &mut self.scanned_models,
-                                                    &mut self.gguf_cache,
-                                                    &mut trigger_save_msg,
-                                                );
-                                            } else {
-                                                let sum_col = if edit_mode {
-                                                    pal.edit_hl
-                                                } else {
-                                                    pal.accent
-                                                };
-                                                let summary_line = if active_schema.uses_llama_cpp_inspector {
-                                                    format!("Active Flags: {}", prof.single.short_summary())
-                                                } else {
-                                                    let opt_n = prof.single.engine_opts.len();
-                                                    format!(
-                                                        "Active Engine: {} | ctx={} | {} tuning override(s)",
-                                                        active_schema.display_name,
-                                                        prof.single.ctx_size,
-                                                        opt_n
-                                                    )
-                                                };
+                                if acc_out.sync_exes || set_out.sync_exes {
+                                    self.sync_backend_exes();
+                                }
+                                if revert_requested {
+                                    self.cfg = self.saved_cfg.clone();
+                                    self.sync_backend_exes();
+                                    self.status_msg = "Reverted all unsaved changes.".to_string();
+                                } else if let Some(note) =
+                                    trigger_save_msg.or(acc_out.save_note).or(set_out.save_note)
+                                {
+                                    self.save_now(&note);
+                                }
+                            }
+
+                            // =========================================================
+                            // SEPARATED SETUP PAGES (PATHS / ENGINES / LAN)
+                            // =========================================================
+                            AppView::Paths | AppView::Engines | AppView::LanNodes => {
+                                let page_w = (ui.available_width() - 2.0).max(320.0);
+                                let mut setup_out = sidebar::SidebarOutcome::default();
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(page_w, avail_height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.set_min_width(page_w);
+                                        ui.set_max_width(page_w);
+                                        elevated_card(ui, pal, None, |ui| {
+                                            let p_in = (page_w - 26.0).max(240.0);
+                                            let p_in_h = (avail_height - 18.0).max(180.0);
+                                            ui.set_min_width(p_in);
+                                            ui.set_max_width(p_in);
+                                            ui.set_min_height(p_in_h);
+                                            ui.set_max_height(p_in_h);
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .button("<- Back")
+                                                    .on_hover_text("Return to Main Dashboard")
+                                                    .clicked()
+                                                {
+                                                    self.active_view = AppView::Dashboard;
+                                                }
+                                                ui.add_space(4.0);
                                                 ui.add(
                                                     egui::Label::new(
-                                                        egui::RichText::new(summary_line)
-                                                            .size(11.5)
-                                                            .color(sum_col),
+                                                        egui::RichText::new(
+                                                            self.active_view.label(),
+                                                        )
+                                                        .size(15.0)
+                                                        .family(semibold_family())
+                                                        .color(pal.text),
                                                     )
                                                     .selectable(false),
                                                 );
-
-                                                let prev_single = prof.single.clone();
-                                                let prev_port = prof.port;
-                                                let prev_host = prof.host.clone();
-
-                                                let mut port_copy = prof.port;
-                                                if active_schema.uses_llama_cpp_inspector {
-                                                    let rpc_fallback = self.cfg.secondary_node.rpc_fallback;
-                                                    let local_vram_mib = self
-                                                        .shared_telemetry
-                                                        .lock()
-                                                        .ok()
-                                                        .and_then(|t| t.gpu_vram.as_ref().map(|g| g.pooled_total_mib()))
-                                                        .filter(|&m| m > 0);
-                                                    render_spec_inspector(
+                                                ui.add_space(6.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(
+                                                            self.active_view.tooltip(),
+                                                        )
+                                                        .size(11.5)
+                                                        .color(pal.muted),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            });
+                                            ui.add_space(6.0);
+                                            ui.separator();
+                                            let setup_scroll_h = (ui.available_height() - 2.0).max(140.0);
+                                            egui::ScrollArea::vertical()
+                                                .id_salt(("cc_setup_page_scroll", self.active_view))
+                                                .min_scrolled_height(setup_scroll_h)
+                                                .max_height(setup_scroll_h)
+                                                .auto_shrink([false, false])
+                                                .show(ui, |ui| match self.active_view {
+                                                    AppView::Paths => render_paths_setup(
                                                         ui,
-                                                        &mut prof.single,
-                                                        edit_mode,
-                                                        self.show_plain_hints,
-                                                        is_light,
                                                         pal,
-                                                        &models_dir,
-                                                        &mmproj_dir,
-                                                        &mtp_dir,
+                                                        &mut self.cfg,
                                                         &mut self.scanned_models,
                                                         &mut self.scanned_mmproj,
                                                         &mut self.scanned_mtp,
                                                         &mut self.gguf_cache,
-                                                        &mut port_copy,
-                                                        sec_rpc_ep.as_deref(),
-                                                        rpc_fallback,
-                                                        &local_twin_candidates,
-                                                        paired_rpc_partner_name.as_deref(),
-                                                        local_vram_mib,
-                                                        "cc_single_slot",
-                                                        &mut trigger_save_msg,
-                                                    );
-                                                } else {
-                                                    render_schema_spec_inspector(
+                                                        &mut setup_out,
+                                                    ),
+                                                    AppView::Engines => render_engines_setup(
                                                         ui,
-                                                        &mut prof.single,
-                                                        active_schema,
-                                                        &active_probed,
-                                                        edit_mode,
-                                                        self.show_plain_hints,
-                                                        is_light,
                                                         pal,
-                                                        &models_dir,
-                                                        &mmproj_dir,
-                                                        &mtp_dir,
-                                                        &mut self.scanned_models,
-                                                        &self.scanned_mmproj,
-                                                        &self.scanned_mtp,
-                                                        &mut self.gguf_cache,
-                                                        &mut port_copy,
-                                                        "cc_schema_slot",
-                                                        &mut trigger_save_msg,
-                                                    );
-                                                }
-                                                prof.port = port_copy;
+                                                        &mut self.cfg,
+                                                        &mut self.sidebar_drafts,
+                                                        &mut setup_out,
+                                                    ),
+                                                    AppView::LanNodes => render_lan_nodes_setup(
+                                                        ui,
+                                                        pal,
+                                                        &mut self.cfg,
+                                                        &mut self.sidebar_drafts,
+                                                        &mut setup_out,
+                                                    ),
+                                                    _ => {}
+                                                });
+                                        });
+                                    },
+                                );
+                                if setup_out.reload_help {
+                                    self.help_map = Self::load_help_with_fallback(
+                                        &self.cfg.help_md_path,
+                                        self.patch.embedded_help_md,
+                                    );
+                                }
+                                if setup_out.sync_exes {
+                                    self.sync_backend_exes();
+                                }
+                                if let Some(note) = setup_out.save_note {
+                                    self.save_now(&note);
+                                }
+                            }
 
-                                                if prof.single != prev_single
-                                                    || prof.port != prev_port
-                                                    || prof.host != prev_host
+                            // =========================================================
+                            // APPEARANCE & PER-THEME ACCENT PREFERENCES
+                            // =========================================================
+                            AppView::Appearance => {
+                                let page_w = (ui.available_width() - 2.0).max(320.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(page_w, avail_height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.set_min_width(page_w);
+                                        ui.set_max_width(page_w);
+                                        elevated_card(ui, pal, None, |ui| {
+                                            let p_in = (page_w - 26.0).max(240.0);
+                                            let p_in_h = (avail_height - 18.0).max(180.0);
+                                            ui.set_min_width(p_in);
+                                            ui.set_max_width(p_in);
+                                            ui.set_min_height(p_in_h);
+                                            ui.set_max_height(p_in_h);
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .button("<- Back")
+                                                    .on_hover_text("Return to Main Dashboard")
+                                                    .clicked()
                                                 {
-                                                    if active_schema.schema_id == "generic_custom"
-                                                        && prof.single.extra_args.trim().is_empty()
-                                                        && prof.manual_flags.trim().is_empty()
+                                                    self.active_view = AppView::Dashboard;
+                                                }
+                                                ui.add_space(4.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new("Appearance & Themes")
+                                                            .size(15.0)
+                                                            .family(semibold_family())
+                                                            .color(pal.text),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                            });
+                                            ui.add_space(2.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(
+                                                        "Each surface theme remembers its own accent color automatically when you switch.",
+                                                    )
+                                                    .size(11.5)
+                                                    .color(pal.muted),
+                                                )
+                                                .selectable(false),
+                                            );
+                                            ui.add_space(8.0);
+                                            ui.separator();
+                                            ui.add_space(6.0);
+
+                                            let mut theme_changed = false;
+                                            fluent_setting_row(
+                                                ui,
+                                                pal,
+                                                "Surface Theme",
+                                                "OLED Black (#000000), 4-layer Dark Grey, or Warm Matte Light.",
+                                                |ui| {
+                                                    let prev_mode = self.cfg.theme_mode;
+                                                    if segmented_toggle(
+                                                        ui,
+                                                        pal,
+                                                        &mut self.cfg.theme_mode,
+                                                        &[
+                                                            (
+                                                                ThemeMode::OledBlack,
+                                                                "OLED Black (#000)",
+                                                            ),
+                                                            (ThemeMode::Grey, "Dark Grey"),
+                                                            (
+                                                                ThemeMode::Light,
+                                                                "Warm Matte Light",
+                                                            ),
+                                                        ],
+                                                    ) {
+                                                        self.cfg.set_accent_for_theme(
+                                                            prev_mode,
+                                                            self.cfg.accent_rgb,
+                                                        );
+                                                        self.cfg.accent_rgb = self
+                                                            .cfg
+                                                            .accent_for_theme(self.cfg.theme_mode);
+                                                        theme_changed = true;
+                                                    }
+                                                },
+                                            );
+
+                                            ui.add_space(10.0);
+                                            ui.separator();
+                                            ui.add_space(10.0);
+
+                                            let mode_tag = match self.cfg.theme_mode {
+                                                ThemeMode::OledBlack => "OLED Black",
+                                                ThemeMode::Grey => "Dark Grey",
+                                                ThemeMode::Light => "Warm Matte Light",
+                                            };
+                                            fluent_setting_row(
+                                                ui,
+                                                pal,
+                                                &format!("Accent Color ({mode_tag})"),
+                                                "Saved per theme — switching themes restores each theme's own accent color.",
+                                                |ui| {
+                                                    let mut custom = egui::Color32::from_rgb(
+                                                        self.cfg.accent_rgb[0],
+                                                        self.cfg.accent_rgb[1],
+                                                        self.cfg.accent_rgb[2],
+                                                    );
+                                                    if ui
+                                                        .color_edit_button_srgba(&mut custom)
+                                                        .changed()
                                                     {
-                                                        let lbl = prof.engine_label.trim();
-                                                        let ex = prof.effective_engine_exe();
-                                                        if let Some(eng) = saved_engines_snap.iter().find(|e| {
-                                                            (!lbl.is_empty() && e.label.eq_ignore_ascii_case(lbl))
-                                                                || e.exe_name.eq_ignore_ascii_case(ex)
-                                                        }) && !eng.default_args.trim().is_empty()
+                                                        let rgb = [
+                                                            custom.r(),
+                                                            custom.g(),
+                                                            custom.b(),
+                                                        ];
+                                                        self.cfg.accent_rgb = rgb;
+                                                        self.cfg.set_accent_for_theme(
+                                                            self.cfg.theme_mode,
+                                                            rgb,
+                                                        );
+                                                        theme_changed = true;
+                                                    }
+                                                    let presets: &[(&str, [u8; 3])] = &[
+                                                        ("Violet", [139, 92, 246]),
+                                                        ("Rose", [244, 63, 94]),
+                                                        ("Amber", [245, 158, 11]),
+                                                        ("Yellow", [250, 204, 21]),
+                                                        ("Cyan", [6, 182, 212]),
+                                                        ("Emerald", [16, 185, 129]),
+                                                        ("Blue", [59, 130, 246]),
+                                                    ];
+                                                    for (name, rgb) in presets {
+                                                        let c = egui::Color32::from_rgb(
+                                                            rgb[0], rgb[1], rgb[2],
+                                                        );
+                                                        let selected = self.cfg.accent_rgb == *rgb;
+                                                        let sw = egui::Button::new("")
+                                                            .fill(c)
+                                                            .min_size(egui::vec2(22.0, 22.0))
+                                                            .stroke(if selected {
+                                                                egui::Stroke::new(2.0, pal.text)
+                                                            } else {
+                                                                egui::Stroke::new(
+                                                                    1.0,
+                                                                    pal.card_border,
+                                                                )
+                                                            });
+                                                        if ui
+                                                            .add(sw)
+                                                            .on_hover_text(*name)
+                                                            .clicked()
                                                         {
-                                                            prof.single.extra_args = eng.default_args.clone();
+                                                            self.cfg.accent_rgb = *rgb;
+                                                            self.cfg.set_accent_for_theme(
+                                                                self.cfg.theme_mode,
+                                                                *rgb,
+                                                            );
+                                                            theme_changed = true;
                                                         }
                                                     }
-                                                    let eff_rpc = if active_schema.supports_rpc
-                                                        && prof.single.use_rpc
+                                                },
+                                            );
+
+                                            ui.add_space(10.0);
+                                            ui.separator();
+                                            ui.add_space(10.0);
+
+                                            fluent_setting_row(
+                                                ui,
+                                                pal,
+                                                "Plain-English Parameter Hints",
+                                                "Show helpful inline guidance tags inside the Profile Inspector.",
+                                                |ui| {
+                                                    widgets::capsule_toggle(
+                                                        ui,
+                                                        pal,
+                                                        &mut self.show_plain_hints,
+                                                    );
+                                                },
+                                            );
+
+                                            ui.add_space(10.0);
+                                            ui.separator();
+                                            ui.add_space(10.0);
+
+                                            fluent_setting_row(
+                                                ui,
+                                                pal,
+                                                "VRAM / Shared 60s Sparkline",
+                                                "Display a rolling 24-sample sparkline (updated every 2.5s, 0% idle CPU) instead of solid telemetry bars.",
+                                                |ui| {
+                                                    if widgets::capsule_toggle(
+                                                        ui,
+                                                        pal,
+                                                        &mut self.cfg.show_vram_sparkline,
+                                                    )
+                                                    .changed()
                                                     {
-                                                        sec_rpc_ep
-                                                            .as_deref()
-                                                            .or_else(|| prof.single.legacy_rpc_opt())
-                                                    } else {
-                                                        None
-                                                    };
-                                                    let mdirs = crate::config::ModelDirs {
-                                                        models: &models_dir,
-                                                        mmproj: &mmproj_dir,
-                                                        mtp: &mtp_dir,
-                                                    };
-                                                    prof.manual_flags = prof
-                                                        .generate_manual_template_for_schema(
-                                                            active_schema,
-                                                            mdirs,
-                                                            eff_rpc,
-                                                            &active_probed,
-                                                        );
-                                                    if active_schema.schema_id == "generic_custom" {
-                                                        prof.single.extra_args = prof.manual_flags.clone();
+                                                        theme_changed = true;
                                                     }
-                                                }
+                                                },
+                                            );
+
+                                            if theme_changed {
+                                                self.save_now("Saved theme & accent preference.");
                                             }
-                                        }
-                                    }
-                                });
-
-                            if revert_requested {
-                                self.cfg = self.saved_cfg.clone();
-                                self.sync_backend_exes();
-                                self.status_msg = "Reverted all unsaved changes.".to_string();
-                            } else if let Some(msg) = trigger_save_msg {
-                                self.save_now(&msg);
+                                        });
+                                    },
+                                );
                             }
-                        });
-                    },
-                );
-            });
-
-            // SEPARATE COPYABLE ERROR LOG PANEL
-            if self.show_error_log {
-                let err_hdr_col = if is_light {
-                    egui::Color32::from_rgb(185, 28, 28)
-                } else {
-                    egui::Color32::from_rgb(248, 113, 113)
-                };
-                ui.add_space(8.0);
-                let err_w = (ui.available_width() - 2.0).max(320.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(err_w, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_min_width(err_w);
-                        ui.set_max_width(err_w);
-                        themed_card(pal).show(ui, |ui| {
-                            let e_in = (err_w - 28.0).max(240.0);
-                            ui.set_min_width(e_in);
-                            ui.set_max_width(e_in);
-                            let full_log = self
-                        .error_logs
-                        .lock()
-                        .map(|l| {
-                            if l.is_empty() {
-                                "No errors logged yet.".to_string()
+                        }
+                        // SEPARATE COPYABLE ERROR LOG PANEL
+                        if self.show_error_log {
+                            let err_hdr_col = if is_light {
+                                egui::Color32::from_rgb(185, 28, 28)
                             } else {
-                                l.join("\n\n")
-                            }
-                        })
-                        .unwrap_or_default();
+                                egui::Color32::from_rgb(248, 113, 113)
+                            };
+                            ui.add_space(8.0);
+                            let err_w = (ui.available_width() - 2.0).max(320.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(err_w, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_min_width(err_w);
+                                    ui.set_max_width(err_w);
+                                    themed_card(pal).show(ui, |ui| {
+                                        let e_in = (err_w - 28.0).max(240.0);
+                                        ui.set_min_width(e_in);
+                                        ui.set_max_width(e_in);
+                                        let full_log = self
+                                            .error_logs
+                                            .lock()
+                                            .map(|l| {
+                                                if l.is_empty() {
+                                                    "No errors logged yet.".to_string()
+                                                } else {
+                                                    l.join("\n\n")
+                                                }
+                                            })
+                                            .unwrap_or_default();
 
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new("ERROR & DIAGNOSTICS LOG (SELECTABLE)")
-                                    .strong()
-                                    .color(err_hdr_col),
-                            )
-                            .selectable(false),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Close").clicked() {
-                                self.show_error_log = false;
-                            }
-                            if ui.button("Clear Log").clicked()
-                                && let Ok(mut l) = self.error_logs.lock() {
-                                    l.clear();
-                                }
-                            if ui.button("Notepad").clicked() {
-                                runtime::open_text_in_notepad("error_log.txt", &full_log);
-                            }
-                            let copy_btn = egui::Button::new(
-                                egui::RichText::new("Copy Error Log")
-                                    .strong()
-                                    .color(pal.accent_text),
-                            )
-                            .fill(pal.accent);
-                            if ui.add(copy_btn).clicked() && runtime::copy_to_clipboard(&full_log) {
-                                self.status_msg = "Copied error log to clipboard!".to_string();
-                            }
-                        });
-                    });
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(
+                                                        "ERROR & DIAGNOSTICS LOG (SELECTABLE)",
+                                                    )
+                                                    .strong()
+                                                    .color(err_hdr_col),
+                                                )
+                                                .selectable(false),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui.button("Close").clicked() {
+                                                        self.show_error_log = false;
+                                                    }
+                                                    if ui.button("Clear Log").clicked()
+                                                        && let Ok(mut l) = self.error_logs.lock()
+                                                    {
+                                                        l.clear();
+                                                    }
+                                                    if ui.button("Notepad").clicked() {
+                                                        runtime::open_text_in_notepad(
+                                                            "error_log.txt",
+                                                            &full_log,
+                                                        );
+                                                    }
+                                                    let copy_btn = if pal.is_oled {
+                                                        egui::Button::new(
+                                                            egui::RichText::new("Copy Error Log")
+                                                                .family(semibold_family())
+                                                                .color(pal.accent),
+                                                        )
+                                                        .fill(egui::Color32::BLACK)
+                                                        .stroke(egui::Stroke::new(1.2, pal.accent))
+                                                    } else {
+                                                        egui::Button::new(
+                                                            egui::RichText::new("Copy Error Log")
+                                                                .family(semibold_family())
+                                                                .color(pal.accent_text),
+                                                        )
+                                                        .fill(pal.accent)
+                                                    };
+                                                    if ui.add(copy_btn).clicked()
+                                                        && runtime::copy_to_clipboard(&full_log)
+                                                    {
+                                                        self.status_msg =
+                                                            "Copied error log to clipboard!"
+                                                                .to_string();
+                                                    }
+                                                },
+                                            );
+                                        });
 
-                    ui.add_space(4.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("cc_err_scroll")
-                        .max_height(88.0)
-                        .show(ui, |ui| {
-                            let mut slice: &str = full_log.as_str();
-                            ui.add(
-                                egui::TextEdit::multiline(&mut slice)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_rows(4)
-                                    .desired_width(f32::INFINITY),
+                                        ui.add_space(4.0);
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("cc_err_scroll")
+                                            .max_height((log_reserve - 58.0).max(60.0))
+                                            .show(ui, |ui| {
+                                                let mut slice: &str = full_log.as_str();
+                                                ui.add(
+                                                    egui::TextEdit::multiline(&mut slice)
+                                                        .font(egui::TextStyle::Monospace)
+                                                        .desired_rows(4)
+                                                        .desired_width(f32::INFINITY),
+                                                );
+                                            });
+                                    });
+                                },
                             );
-                        });
-                        });
-                    },
-                );
-            }
+                        }
         });
     }
 }
-
 fn effective_app_title<'a>(cfg: &'a StackConfig, patch: &'a AppPatch) -> &'a str {
     let custom = cfg.app_title.trim();
     if custom.is_empty() || custom == "AI Control Center" {
@@ -2112,7 +3428,8 @@ pub fn run_app(patch: AppPatch) -> eframe::Result<()> {
     );
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 860.0])
-        .with_min_inner_size([1120.0, 660.0]);
+        .with_min_inner_size([1020.0, 620.0])
+        .with_resizable(true);
     if let Some(icon) = load_window_icon(&cfg.favicon_path, patch.embedded_icon_bytes) {
         viewport = viewport.with_icon(icon);
     }

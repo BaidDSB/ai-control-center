@@ -2,6 +2,20 @@
 
 All notable changes to **AI Control Center** are documented here.
 
+## [v1.6.0] - 2026-12-06
+
+### Added
+- **Tactile Native Visual Overhaul:** Bundled OFL **Inter** and **JetBrains Mono** fonts, 4-layer surface elevation alongside true `#000000` OLED Black (`#20242E` quiet hairlines), per-theme saved accent colors (`accent_oled_rgb`, `accent_grey_rgb`, `accent_light_rgb`), animated Apple-style sliding capsule toggles, full-width disclosure headers with painted vector chevrons, Apple Storage-style segmented `vram_budget_bar`, translucent 60-second gradient-underlay VRAM/Shared sparklines, and floating auto-hiding thin scrollbars.
+- **Collapsible Navigation Drawer & Split Setup Pages:** Added a genuine `egui::Panel::left` Hamburger drawer (stays open across clicks; close via `[ ≡ ]`, `X`, or `Esc`), split Setup into dedicated `Paths & Folders`, `Engines & Schemas`, `LAN & Nodes`, and `Appearance` pages, pinned **Stop All** in a dedicated far-right header slot, and added stealth title-click Edit Mode toggling.
+- **Live 2-Axis Percentage Layout & Draggable Splitter:** Replaced fixed pixel ceilings with real-time percentage scaling from `1020x620` to full screen, featuring a full-width Launch & Routing Deck with an `8 px` draggable vertical splitter (`18%–58%`, double-click reset) above a `30% / 70%` Model Groups & Inspector split.
+- **Engine Schemas `v10` & RustingStrata `1.5.2` Parity:** Added an isolated **`ik_llama.cpp`** schema (`Fused MoE / MLA / RTR / Graph Split`), expanded binary-verified schemas for **Strata**, **PolyStrata**, **Basalt**, and **Project Maya** (with binary-pick auto-detection), and upgraded **RustingStrata** to full `1.5.2` flag parity—including TurboQuant KV, independent `--k` / `--v`, a mutually exclusive **`Unified (--kv)` | `Separate (--k / --v)`** segmented toggle, and non-destructive `engine_schemas.toml` auto-upgrade (`v2` -> `v10`).
+
+### Changed
+- Replaced the wrapped Quick Presets button grid with a compact single-line **`Choose preset...`** dropdown + **`Reset`** button across all schema engines (`RustingStrata`, `PolyStrata`, `Strata`, `ik_llama`, `Basalt`, `Maya`).
+- Replaced the Context Size button strip with a right-aligned **`Context Size`** dropdown (`8k`–`256k` + `Custom...` shorthand entry) and anchored **`Enable`** capsule toggles flush-right on `mmproj` and `Draft / MTP` rows.
+- Cleared `required_probed_flag` gates on RustingStrata options so single-letter and subcommand flags (`--k`, `--v`) always remain visible regardless of cached `--help` probes.
+- Removed `screenshots/personal.png` and updated `README.md` with refreshed v1.6 screenshots and SIL OFL 1.1 font attribution.
+
 ## [v1.5.0] - 2026-12-02
 
 ### Added

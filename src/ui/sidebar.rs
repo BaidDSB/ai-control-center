@@ -1,11 +1,12 @@
-use super::setup::render_setup_card;
+use super::fonts::semibold_family;
 use super::theme::{
-    engine_badge_color_for, file_dialog_in, pasteable_singleline, themed_card, UiPalette,
+    contrast_on, engine_badge_color_for, file_dialog_in, pasteable_singleline, UiPalette,
     ENGINE_COLOR_PALETTE,
 };
+use super::widgets::{accordion_group_header, elevated_card, ghost_badge, recessed_subcard};
 use crate::config::{
-    guess_help_key, profile_matches_search, slugify, GgufInfo, ModelGroup, ModelProfile,
-    RoutingSet, StackConfig, SwapGroup, SwapPeer, ThemeMode,
+    guess_help_key, profile_matches_search, slugify, ModelGroup, ModelProfile, RoutingSet,
+    StackConfig, SwapGroup, SwapPeer, ThemeMode,
 };
 use crate::platform;
 use eframe::egui;
@@ -13,6 +14,7 @@ use std::collections::HashMap;
 
 pub(crate) struct SidebarDrafts {
     pub search_query: String,
+    pub expanded_group_idx: Option<usize>,
     pub new_set_name: String,
     pub new_group_name: String,
     pub new_profile_name: String,
@@ -29,6 +31,7 @@ impl SidebarDrafts {
     pub(crate) fn new() -> Self {
         Self {
             search_query: String::new(),
+            expanded_group_idx: None,
             new_set_name: String::new(),
             new_group_name: String::new(),
             new_profile_name: String::new(),
@@ -51,22 +54,14 @@ pub(crate) struct SidebarOutcome {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_left_workspace(
+pub(crate) fn render_routing_sets_card(
     ui: &mut egui::Ui,
     left_workspace_w: f32,
-    avail_height: f32,
-    col_gap: f32,
-    col1_w: f32,
-    col2_w: f32,
     edit_mode: bool,
     pal: UiPalette,
     cfg: &mut StackConfig,
     saved_cfg: &mut StackConfig,
     drafts: &mut SidebarDrafts,
-    scanned_models: &mut Vec<String>,
-    scanned_mmproj: &mut Vec<String>,
-    scanned_mtp: &mut Vec<String>,
-    gguf_cache: &mut HashMap<String, GgufInfo>,
     session_initial_pid: &mut HashMap<String, String>,
     rpc_online: Option<bool>,
     status_msg: &mut String,
@@ -78,17 +73,17 @@ pub(crate) fn render_left_workspace(
     } else {
         egui::Color32::from_rgb(52, 211, 153)
     };
+    let _ = (&is_light, &linked_col);
 
     ui.allocate_ui_with_layout(
-        egui::vec2(left_workspace_w, avail_height),
+        egui::vec2(left_workspace_w, 0.0),
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
             ui.set_min_width(left_workspace_w);
             ui.set_max_width(left_workspace_w);
-
-            // TOP CARD: ROUTING SETS BAR
-            themed_card(pal).show(ui, |ui| {
-                let inner_w = (left_workspace_w - 26.0).max(200.0);
+            // EMBEDDED ROUTING SETS CONTENT (inside unified Launch & Routing card)
+            egui::Frame::NONE.show(ui, |ui| {
+                let inner_w = (left_workspace_w - 4.0).max(200.0);
                 ui.set_min_width(inner_w);
                 ui.set_max_width(inner_w);
                 let hdr_col = if edit_mode { pal.edit_hl } else { pal.muted };
@@ -141,7 +136,7 @@ pub(crate) fn render_left_workspace(
                         let is_active = sidx == cfg.selected_set_idx;
                         let pill = egui::Button::new(
                             egui::RichText::new(format!("{} ({})", set.name, set.profile_ids.len()))
-                                .size(12.0)
+                                .size(11.0)
                                 .strong()
                                 .color(if is_active {
                                     pal.accent_text
@@ -808,699 +803,827 @@ pub(crate) fn render_left_workspace(
                 }
             });
 
-            ui.add_space(8.0);
-            let browser_h = ui.available_height().max(200.0);
 
-            // BOTTOM TWO-COLUMN BROWSER: 1. MODEL FAMILIES | 2. SUB-PROFILES
-            ui.horizontal_top(|ui| {
-                // =========================================================
-                // COLUMN 1: MODEL FAMILIES
-                // =========================================================
-                ui.allocate_ui_with_layout(
-                    egui::vec2(col1_w, browser_h),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_min_width(col1_w);
-                        ui.set_max_width(col1_w);
-                        themed_card(pal).show(ui, |ui| {
-                            let c1_in = (col1_w - 26.0).max(120.0);
-                            ui.set_min_width(c1_in);
-                            ui.set_max_width(c1_in);
-                            egui::ScrollArea::vertical()
-                                .id_salt("cc_families_scroll")
-                                .max_height((browser_h - 24.0).max(120.0))
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    // EDIT MODE: PATHS & SAVED ENGINES
-                                    if edit_mode {
-                                        render_setup_card(
-                                            ui,
-                                            pal,
-                                            cfg,
-                                            drafts,
-                                            scanned_models,
-                                            scanned_mmproj,
-                                            scanned_mtp,
-                                            gguf_cache,
-                                            &mut outcome,
-                                        );
+        },
+    );
+
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_model_groups_accordion(
+    ui: &mut egui::Ui,
+    width: f32,
+    avail_height: f32,
+    edit_mode: bool,
+    pal: UiPalette,
+    cfg: &mut StackConfig,
+    saved_cfg: &mut StackConfig,
+    drafts: &mut SidebarDrafts,
+    scanned_models: &[String],
+    status_msg: &mut String,
+) -> SidebarOutcome {
+    let mut outcome = SidebarOutcome::default();
+    let is_light = cfg.theme_mode == ThemeMode::Light;
+    let linked_col = if is_light {
+        egui::Color32::from_rgb(14, 124, 78)
+    } else {
+        egui::Color32::from_rgb(52, 211, 153)
+    };
+    let pair_badge_col = if is_light {
+        egui::Color32::from_rgb(8, 120, 145)
+    } else {
+        egui::Color32::from_rgb(34, 211, 238)
+    };
+
+    if let Some(open_i) = drafts.expanded_group_idx
+        && open_i >= cfg.groups.len()
+    {
+        drafts.expanded_group_idx = None;
+    }
+
+    let active_links: Vec<String> = cfg
+        .routing_sets
+        .get(cfg.selected_set_idx)
+        .map(|s| s.profile_ids.clone())
+        .unwrap_or_default();
+
+    elevated_card(ui, pal, None, |ui| {
+        let inner_w = (width - 26.0).max(160.0);
+        let inner_h = (avail_height - 18.0).max(140.0);
+        let card_top = ui.cursor().top();
+        let card_bottom = card_top + inner_h;
+        ui.set_min_width(inner_w);
+        ui.set_max_width(inner_w);
+        ui.set_min_height(inner_h);
+        ui.set_max_height(inner_h);
+
+                let hdr_col = if edit_mode { pal.edit_hl } else { pal.text };
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("MODEL GROUPS")
+                            .size(12.5)
+                            .family(semibold_family())
+                            .color(hdr_col),
+                    )
+                    .selectable(false),
+                );
+
+                ui.add_space(6.0);
+
+                // Search filter bar
+                ui.horizontal(|ui| {
+                    pasteable_singleline(
+                        ui,
+                        &mut drafts.search_query,
+                        (inner_w - 32.0).max(120.0),
+                        "Search model groups or sub-profiles...",
+                    );
+                    if !drafts.search_query.is_empty()
+                        && ui
+                            .small_button("X")
+                            .on_hover_text("Clear search filter")
+                            .clicked()
+                    {
+                        drafts.search_query.clear();
+                    }
+                });
+
+                if edit_mode {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        pasteable_singleline(
+                            ui,
+                            &mut drafts.new_group_name,
+                            (inner_w - 78.0).max(100.0),
+                            "New Model Group...",
+                        );
+                        if ui.button("+ Group").clicked()
+                            && !drafts.new_group_name.trim().is_empty()
+                        {
+                            let title = drafts.new_group_name.trim().to_string();
+                            let uid = cfg.make_unique_profile_id(&title);
+                            let default_prof = ModelProfile {
+                                id: uid,
+                                help_key: guess_help_key(&title, ""),
+                                ..ModelProfile::default()
+                            };
+                            cfg.groups.push(ModelGroup {
+                                model_title: title.clone(),
+                                subtitle: "Custom GGUF Family".to_string(),
+                                profiles: vec![default_prof],
+                            });
+                            let new_idx = cfg.groups.len() - 1;
+                            cfg.selected_group_idx = new_idx;
+                            cfg.selected_profile_idx = 0;
+                            drafts.expanded_group_idx = Some(new_idx);
+                            drafts.new_group_name.clear();
+                            outcome.save_note = Some(format!("Added Model Group '{title}'."));
+                        }
+                    });
+                }
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                let mut swap_groups: Option<(usize, usize)> = None;
+                let mut del_group_idx: Option<usize> = None;
+                let mut select_prof: Option<(usize, usize)> = None;
+                let mut toggle_link_pid: Option<String> = None;
+                let mut swap_profs: Option<(usize, usize, usize)> = None;
+                let mut dup_prof: Option<(usize, usize)> = None;
+                let mut del_prof: Option<(usize, usize)> = None;
+                let mut add_prof_for_group: Option<usize> = None;
+                let mut import_for_group: Option<usize> = None;
+
+                let filter_q = drafts.search_query.trim().to_string();
+                let glen = cfg.groups.len();
+                let mut matched_families = 0usize;
+                let acc_scroll_h = (card_bottom - ui.cursor().top() - 2.0).max(80.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("cc_accordion_groups_scroll")
+                    .min_scrolled_height(acc_scroll_h)
+                    .max_height(acc_scroll_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for idx in 0..glen {
+                            let title = cfg.groups[idx].model_title.clone();
+                            let sub = cfg.groups[idx].subtitle.clone();
+                            let count = cfg.groups[idx].profiles.len();
+                            if !filter_q.is_empty()
+                                && !cfg.groups[idx].profiles.iter().any(|p| {
+                                    profile_matches_search(&title, &sub, p, &filter_q)
+                                })
+                            {
+                                continue;
+                            }
+                            matched_families += 1;
+
+                            let is_open = if !filter_q.is_empty() {
+                                true
+                            } else {
+                                drafts.expanded_group_idx == Some(idx)
+                            };
+                            let is_selected_group = cfg.selected_group_idx == idx;
+
+                            let (hdr_resp, open_t) = accordion_group_header(
+                                ui,
+                                pal,
+                                ("grp", idx),
+                                &title,
+                                count,
+                                is_open,
+                                is_selected_group,
+                            );
+
+                            if hdr_resp.clicked() {
+                                if drafts.expanded_group_idx == Some(idx) {
+                                    drafts.expanded_group_idx = None;
+                                } else {
+                                    drafts.expanded_group_idx = Some(idx);
+                                    if cfg.selected_group_idx != idx {
+                                        cfg.selected_group_idx = idx;
+                                        cfg.selected_profile_idx = 0;
+                                        let _ = cfg.save();
+                                        *saved_cfg = cfg.clone();
                                     }
+                                }
+                            }
 
-                                    let hdr_col = if edit_mode { pal.edit_hl } else { pal.muted };
+                            if open_t > 0.01 {
+                                let h_id = ui.make_persistent_id(("acc_grp_h", idx));
+                                let est_h = (count as f32 * 56.0 + if edit_mode { 92.0 } else { 36.0 })
+                                    .max(64.0);
+                                let prev_h = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp::<f32>(h_id))
+                                    .unwrap_or(est_h);
+
+                                let mut render_children = |ui: &mut egui::Ui| {
+                                    ui.add_space(3.0);
+                                    let indent_w = (ui.available_width() - 8.0).max(130.0);
                                     ui.horizontal(|ui| {
-                                        pasteable_singleline(
-                                            ui,
-                                            &mut drafts.search_query,
-                                            (col1_w - 72.0).max(90.0),
-                                            "Search families/profiles...",
-                                        );
-                                        if !drafts.search_query.is_empty()
-                                            && ui
-                                                .small_button("X")
-                                                .on_hover_text("Clear search filter")
-                                                .clicked()
-                                        {
-                                            drafts.search_query.clear();
-                                        }
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new("1. MODEL FAMILIES")
-                                                .size(12.0)
-                                                .strong()
-                                                .color(hdr_col),
-                                        )
-                                        .selectable(false),
-                                    );
+                                        ui.add_space(6.0);
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(indent_w, 0.0),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.set_min_width(indent_w);
+                                                ui.set_max_width(indent_w);
+                                                recessed_subcard(ui, pal, |ui| {
+                                                    ui.set_min_width((indent_w - 20.0).max(110.0));
 
-                                    if edit_mode {
-                                        ui.horizontal(|ui| {
-                                            pasteable_singleline(
-                                                ui,
-                                                &mut drafts.new_group_name,
-                                                (col1_w - 108.0).max(80.0),
-                                                "New Family...",
-                                            );
-                                            if ui.button("+ Add").clicked()
-                                                && !drafts.new_group_name.trim().is_empty()
-                                            {
-                                                let title = drafts.new_group_name.trim().to_string();
-                                                let uid = cfg.make_unique_profile_id(&title);
-                                                let default_prof = ModelProfile {
-                                                    id: uid,
-                                                    help_key: guess_help_key(&title, ""),
-                                                    ..ModelProfile::default()
-                                                };
-                                                cfg.groups.push(ModelGroup {
-                                                    model_title: title.clone(),
-                                                    subtitle: "Custom GGUF Family".to_string(),
-                                                    profiles: vec![default_prof],
-                                                });
-                                                cfg.selected_group_idx = cfg.groups.len() - 1;
-                                                cfg.selected_profile_idx = 0;
-                                                drafts.new_group_name.clear();
-                                                outcome.save_note =
-                                                    Some(format!("Added Model Family '{title}'."));
-                                            }
-                                        });
-                                    }
-
-                                    ui.add_space(4.0);
-                                    let mut swap_groups: Option<(usize, usize)> = None;
-                                    let mut del_group_idx: Option<usize> = None;
-                                    let glen = cfg.groups.len();
-                                    let filter_q = drafts.search_query.trim().to_string();
-                                    let mut matched_families = 0usize;
-
-                                    for idx in 0..glen {
-                                        let is_sel = cfg.selected_group_idx == idx;
-                                        let title = cfg.groups[idx].model_title.clone();
-                                        let sub = cfg.groups[idx].subtitle.clone();
-                                        let count = cfg.groups[idx].profiles.len();
-                                        if !filter_q.is_empty()
-                                            && !cfg.groups[idx].profiles.iter().any(|p| {
-                                                profile_matches_search(&title, &sub, p, &filter_q)
-                                            })
-                                        {
-                                            continue;
-                                        }
-                                        matched_families += 1;
-
-                                        let (cfill, cborder) = if is_sel {
-                                            (pal.item_sel_bg, pal.item_sel_border)
-                                        } else {
-                                            (pal.item_bg, pal.item_border)
-                                        };
-
-                                        egui::Frame::new()
-                                            .fill(cfill)
-                                            .stroke(egui::Stroke::new(
-                                                if is_sel { 1.5 } else { 1.0 },
-                                                cborder,
-                                            ))
-                                            .corner_radius(egui::CornerRadius::same(10))
-                                            .inner_margin(egui::Margin::same(8))
-                                            .show(ui, |ui| {
-                                                ui.set_min_width((col1_w - 44.0).max(140.0));
-                                                let inner = ui.vertical(|ui| {
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            egui::RichText::new(&title)
-                                                                .strong()
-                                                                .color(pal.text),
-                                                        )
-                                                        .selectable(false),
-                                                    );
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            egui::RichText::new(format!(
-                                                                "{sub} ({count})"
-                                                            ))
-                                                            .size(11.0)
-                                                            .color(pal.muted),
-                                                        )
-                                                        .selectable(false),
-                                                    );
-                                                });
-                                                if ui
-                                                    .interact(
-                                                        inner.response.rect,
-                                                        ui.scope_id().with(("cc_grp", idx)),
-                                                        egui::Sense::click(),
-                                                    )
-                                                    .clicked()
-                                                    && cfg.selected_group_idx != idx {
-                                                        cfg.selected_group_idx = idx;
-                                                        cfg.selected_profile_idx = 0;
-                                                        let _ = cfg.save();
-                                                        *saved_cfg = cfg.clone();
-                                                    }
-
-                                                if edit_mode {
-                                                    ui.add_space(4.0);
-                                                    ui.separator();
-                                                    ui.horizontal(|ui| {
-                                                        if ui
-                                                            .add_enabled(
-                                                                idx > 0,
-                                                                egui::Button::new("^")
-                                                                    .min_size(egui::vec2(24.0, 18.0)),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            swap_groups = Some((idx, idx - 1));
-                                                        }
-                                                        if ui
-                                                            .add_enabled(
-                                                                idx + 1 < glen,
-                                                                egui::Button::new("v")
-                                                                    .min_size(egui::vec2(24.0, 18.0)),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            swap_groups = Some((idx, idx + 1));
-                                                        }
-                                                        if glen > 1 {
+                                                    if !sub.trim().is_empty() {
+                                                        ui.horizontal(|ui| {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    egui::RichText::new(&sub)
+                                                                        .size(10.5)
+                                                                        .color(pal.muted),
+                                                                )
+                                                                .truncate()
+                                                                .selectable(false),
+                                                            );
                                                             ui.with_layout(
                                                                 egui::Layout::right_to_left(
                                                                     egui::Align::Center,
                                                                 ),
                                                                 |ui| {
-                                                                    let del_b = egui::Button::new(
-                                                                        egui::RichText::new("Del")
-                                                                            .size(11.0)
-                                                                            .color(egui::Color32::WHITE),
-                                                                    )
-                                                                    .fill(egui::Color32::from_rgb(
-                                                                        145, 32, 38,
-                                                                    ));
-                                                                    if ui.add(del_b).clicked() {
-                                                                        del_group_idx = Some(idx);
+                                                                    if ui
+                                                                        .small_button("Import")
+                                                                        .on_hover_text(
+                                                                            "Import a portable profile (.toml) into this group",
+                                                                        )
+                                                                        .clicked()
+                                                                    {
+                                                                        import_for_group =
+                                                                            Some(idx);
                                                                     }
                                                                 },
                                                             );
-                                                        }
-                                                    });
-                                                }
-                                            });
-                                        ui.add_space(4.0);
-                                    }
-
-                                    if !filter_q.is_empty() && matched_families == 0 {
-                                        ui.label(
-                                            egui::RichText::new("No matching families or profiles.")
-                                                .size(11.0)
-                                                .color(pal.muted),
-                                        );
-                                    }
-                                    if let Some((a, b)) = swap_groups {
-                                        cfg.groups.swap(a, b);
-                                        if cfg.selected_group_idx == a {
-                                            cfg.selected_group_idx = b;
-                                        } else if cfg.selected_group_idx == b {
-                                            cfg.selected_group_idx = a;
-                                        }
-                                        outcome.save_note =
-                                            Some("Reordered Model Families and saved.".to_string());
-                                    }
-                                    if let Some(di) = del_group_idx
-                                        && cfg.groups.len() > 1 {
-                                            let removed = cfg.groups.remove(di);
-                                            let removed_ids: Vec<String> = removed
-                                                .profiles
-                                                .iter()
-                                                .map(|p| p.id.clone())
-                                                .collect();
-                                            for s in &mut cfg.routing_sets {
-                                                s.profile_ids.retain(|id| !removed_ids.contains(id));
-                                            }
-                                            if cfg.selected_group_idx >= cfg.groups.len() {
-                                                cfg.selected_group_idx = cfg.groups.len() - 1;
-                                            }
-                                            cfg.selected_profile_idx = 0;
-                                            outcome.save_note = Some(format!(
-                                                "Deleted Model Family '{}'.",
-                                                removed.model_title
-                                            ));
-                                        }
-                                });
-                        });
-                    },
-                );
-
-                ui.add_space(col_gap);
-
-                // =========================================================
-                // COLUMN 2: SUB-PROFILES FOR SELECTED FAMILY
-                // =========================================================
-                ui.allocate_ui_with_layout(
-                    egui::vec2(col2_w, browser_h),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_min_width(col2_w);
-                        ui.set_max_width(col2_w);
-                        themed_card(pal).show(ui, |ui| {
-                            let c2_in = (col2_w - 26.0).max(120.0);
-                            ui.set_min_width(c2_in);
-                            ui.set_max_width(c2_in);
-                            let g_idx = cfg.selected_group_idx;
-                            let g_title = cfg
-                                .groups
-                                .get(g_idx)
-                                .map(|g| g.model_title.clone())
-                                .unwrap_or_default();
-                            let hdr_col = if edit_mode { pal.edit_hl } else { pal.muted };
-                            let sub_col = if edit_mode { pal.edit_hl } else { pal.accent };
-
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new("2. SUB-PROFILES")
-                                            .size(12.0)
-                                            .strong()
-                                            .color(hdr_col),
-                                    )
-                                    .selectable(false),
-                                );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui
-                                        .small_button("Import")
-                                        .on_hover_text("Import a portable profile (.toml) into this Model Family")
-                                        .clicked()
-                                        && let Some(path) = file_dialog_in("")
-                                            .add_filter("Profile TOML", &["toml", "TOML"])
-                                            .pick_file()
-                                    {
-                                        match std::fs::read_to_string(&path) {
-                                            Ok(raw) => match ModelProfile::from_portable_toml(&raw, scanned_models) {
-                                                Ok(mut imported) => {
-                                                    let seed = if imported.name.trim().is_empty() {
-                                                        "imported-profile".to_string()
-                                                    } else {
-                                                        format!("{g_title}-{}", imported.name)
-                                                    };
-                                                    imported.id = cfg.make_unique_profile_id(&seed);
-                                                    let imported_name = imported.name.clone();
-                                                    if let Some(grp) = cfg.groups.get_mut(g_idx) {
-                                                        grp.profiles.push(imported);
-                                                        cfg.selected_profile_idx = grp.profiles.len() - 1;
-                                                        outcome.save_note = Some(format!(
-                                                            "Imported profile '{imported_name}' into '{g_title}'."
-                                                        ));
-                                                    }
-                                                }
-                                                Err(e) => {
-                                                    *status_msg = format!("Profile import failed: {e}");
-                                                }
-                                            },
-                                            Err(e) => {
-                                                *status_msg = format!("Failed reading file: {e}");
-                                            }
-                                        }
-                                    }
-                                });
-                            });
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&g_title)
-                                        .size(12.5)
-                                        .strong()
-                                        .color(sub_col),
-                                )
-                                .selectable(false),
-                            );
-                            ui.add_space(4.0);
-
-                            if edit_mode {
-                                ui.horizontal(|ui| {
-                                    pasteable_singleline(
-                                        ui,
-                                        &mut drafts.new_profile_name,
-                                        (col2_w - 108.0).max(80.0),
-                                        "New sub-profile...",
-                                    );
-                                    if ui.button("+ Add").clicked()
-                                        && !drafts.new_profile_name.trim().is_empty()
-                                    {
-                                        let pname = drafts.new_profile_name.trim().to_string();
-                                        let new_id =
-                                            cfg.make_unique_profile_id(&format!("{g_title}-{pname}"));
-                                        if let Some(grp) = cfg.groups.get_mut(g_idx) {
-                                            let mut base = grp
-                                                .profiles
-                                                .get(cfg.selected_profile_idx)
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            base.id = new_id;
-                                            base.name = pname.clone();
-                                            grp.profiles.push(base);
-                                            cfg.selected_profile_idx = grp.profiles.len() - 1;
-                                            drafts.new_profile_name.clear();
-                                            outcome.save_note =
-                                                Some(format!("Added sub-profile '{pname}'."));
-                                        }
-                                    }
-                                });
-                                ui.add_space(4.0);
-                            }
-
-                            let active_links: Vec<String> = cfg
-                                .routing_sets
-                                .get(cfg.selected_set_idx)
-                                .map(|s| s.profile_ids.clone())
-                                .unwrap_or_default();
-
-                            let scroll_trim = if edit_mode { 94.0 } else { 64.0 };
-                            let mut swap_profs: Option<(usize, usize)> = None;
-                            let mut dup_prof: Option<usize> = None;
-                            let mut del_prof: Option<usize> = None;
-                            let mut toggle_link_pid: Option<String> = None;
-                            let mut select_prof_idx: Option<usize> = None;
-                            let pair_labels: HashMap<String, String> = cfg
-                                .groups
-                                .get(g_idx)
-                                .map(|g| {
-                                    g.profiles
-                                        .iter()
-                                        .filter_map(|p| {
-                                            cfg.resolve_paired_fallback(p)
-                                                .map(|twin| (p.id.clone(), twin.name.clone()))
-                                                .or_else(|| {
-                                                    cfg.find_rpc_partner_for_local(&p.id)
-                                                        .map(|partner| (p.id.clone(), partner.name.clone()))
-                                                })
-                                        })
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-
-                            egui::ScrollArea::vertical()
-                                .id_salt("cc_subprofiles_scroll")
-                                .max_height((browser_h - scroll_trim).max(100.0))
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    if let Some(grp) = cfg.groups.get(g_idx) {
-                                        let plen = grp.profiles.len();
-                                        let filter_q = drafts.search_query.trim();
-                                        for (pidx, p) in grp.profiles.iter().enumerate() {
-                                            if !filter_q.is_empty()
-                                                && !profile_matches_search(
-                                                    &grp.model_title,
-                                                    &grp.subtitle,
-                                                    p,
-                                                    filter_q,
-                                                )
-                                            {
-                                                continue;
-                                            }
-                                            let is_sel = cfg.selected_profile_idx == pidx;
-                                            let pid = p.id.clone();
-                                            let pname = p.name.clone();
-                                            let prole = p.role_tag.clone();
-                                            let eng_badge = p.engine_badge_name().to_string();
-                                            let eng_col = engine_badge_color_for(
-                                                &eng_badge,
-                                                &cfg.saved_engines,
-                                            );
-                                            let is_linked = active_links.contains(&pid);
-
-                                            let (cfill, cborder) = if is_sel {
-                                                (pal.sub_sel_bg, pal.sub_sel_border)
-                                            } else {
-                                                (pal.item_bg, pal.item_border)
-                                            };
-
-                                            egui::Frame::new()
-                                                .fill(cfill)
-                                                .stroke(egui::Stroke::new(
-                                                    if is_sel { 1.5 } else { 1.0 },
-                                                    cborder,
-                                                ))
-                                                .corner_radius(egui::CornerRadius::same(10))
-                                                .inner_margin(egui::Margin::same(8))
-                                                .show(ui, |ui| {
-                                                    ui.set_min_width((col2_w - 44.0).max(150.0));
-
-                                                    let inner = ui.vertical(|ui| {
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                egui::RichText::new(&pname)
-                                                                    .strong()
-                                                                    .color(pal.text),
-                                                            )
-                                                            .selectable(false),
-                                                        );
-                                                        ui.horizontal_wrapped(|ui| {
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    egui::RichText::new(format!(
-                                                                        "[{eng_badge}]"
-                                                                    ))
-                                                                    .size(10.5)
-                                                                    .strong()
-                                                                    .color(eng_col),
-                                                                )
-                                                                .selectable(false),
-                                                            );
-                                                            if p.single.use_rpc {
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        egui::RichText::new("RPC")
-                                                                            .size(10.0)
-                                                                            .strong()
-                                                                            .color(linked_col),
-                                                                    )
-                                                                    .selectable(false),
-                                                                );
-                                                            }
-                                                            if is_linked {
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        egui::RichText::new(
-                                                                            "\u{2022} In Active Set",
-                                                                        )
-                                                                        .size(10.5)
-                                                                        .color(linked_col),
-                                                                    )
-                                                                    .selectable(false),
-                                                                );
-                                                            }
                                                         });
-                                                        let pair_badge_col = if is_light {
-                                                            egui::Color32::from_rgb(8, 120, 145)
-                                                        } else {
-                                                            egui::Color32::from_rgb(34, 211, 238)
-                                                        };
-                                                        if let Some(pair_name) = pair_labels.get(&pid) {
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    egui::RichText::new(format!(
-                                                                        "\u{21C4} Paired: {pair_name}"
-                                                                    ))
-                                                                    .size(10.5)
-                                                                    .strong()
-                                                                    .color(pair_badge_col),
-                                                                )
-                                                                .selectable(false),
-                                                            );
-                                                        }
-                                                        if !prole.is_empty() {
-                                                            ui.add(
-                                                                egui::Label::new(
-                                                                    egui::RichText::new(&prole)
-                                                                        .size(11.0)
-                                                                        .color(pal.muted),
-                                                                )
-                                                                .selectable(false),
-                                                            );
-                                                        }
-                                                    });
-                                                    if ui
-                                                        .interact(
-                                                            inner.response.rect,
-                                                            ui.scope_id()
-                                                                .with(("cc_subprof", g_idx, pidx)),
-                                                            egui::Sense::click(),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        select_prof_idx = Some(pidx);
+                                                        ui.add_space(4.0);
                                                     }
 
                                                     if edit_mode {
-                                                        ui.add_space(4.0);
-                                                        ui.separator();
                                                         ui.horizontal_wrapped(|ui| {
-                                                            let link_lbl = if is_linked {
-                                                                "Unlink"
-                                                            } else {
-                                                                "+ Link"
-                                                            };
-                                                            let link_fill = if is_linked {
-                                                                egui::Color32::from_rgb(16, 125, 78)
-                                                            } else {
-                                                                pal.btn_idle
-                                                            };
-                                                            let link_txt = if is_linked {
-                                                                egui::Color32::WHITE
-                                                            } else {
-                                                                pal.btn_idle_text
-                                                            };
                                                             if ui
-                                                                .add(
+                                                                .add_enabled(
+                                                                    idx > 0,
+                                                                    egui::Button::new("^ Group")
+                                                                        .min_size(egui::vec2(
+                                                                            58.0, 20.0,
+                                                                        )),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                swap_groups = Some((idx, idx - 1));
+                                                            }
+                                                            if ui
+                                                                .add_enabled(
+                                                                    idx + 1 < glen,
+                                                                    egui::Button::new("v Group")
+                                                                        .min_size(egui::vec2(
+                                                                            58.0, 20.0,
+                                                                        )),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                swap_groups = Some((idx, idx + 1));
+                                                            }
+                                                            if glen > 1 {
+                                                                let del_col =
+                                                                    egui::Color32::from_rgb(
+                                                                        220, 38, 38,
+                                                                    );
+                                                                let del_b = if pal.is_oled {
                                                                     egui::Button::new(
                                                                         egui::RichText::new(
-                                                                            link_lbl,
+                                                                            "Del Group",
                                                                         )
                                                                         .size(11.0)
-                                                                        .color(link_txt),
+                                                                        .color(del_col),
                                                                     )
-                                                                    .fill(link_fill),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                toggle_link_pid = Some(pid.clone());
-                                                            }
-                                                            if ui
-                                                                .add_enabled(
-                                                                    pidx > 0,
-                                                                    egui::Button::new("^").min_size(
-                                                                        egui::vec2(22.0, 18.0),
-                                                                    ),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                swap_profs = Some((pidx, pidx - 1));
-                                                            }
-                                                            if ui
-                                                                .add_enabled(
-                                                                    pidx + 1 < plen,
-                                                                    egui::Button::new("v").min_size(
-                                                                        egui::vec2(22.0, 18.0),
-                                                                    ),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                swap_profs = Some((pidx, pidx + 1));
-                                                            }
-                                                            if ui.small_button("Dup").clicked() {
-                                                                dup_prof = Some(pidx);
-                                                            }
-                                                            if plen > 1 {
-                                                                let del_b = egui::Button::new(
-                                                                    egui::RichText::new("Del")
+                                                                    .fill(egui::Color32::BLACK)
+                                                                    .stroke(egui::Stroke::new(
+                                                                        1.0, del_col,
+                                                                    ))
+                                                                } else {
+                                                                    egui::Button::new(
+                                                                        egui::RichText::new(
+                                                                            "Del Group",
+                                                                        )
                                                                         .size(11.0)
                                                                         .color(egui::Color32::WHITE),
-                                                                )
-                                                                .fill(egui::Color32::from_rgb(
-                                                                    145, 32, 38,
-                                                                ));
+                                                                    )
+                                                                    .fill(egui::Color32::from_rgb(
+                                                                        145, 32, 38,
+                                                                    ))
+                                                                };
                                                                 if ui.add(del_b).clicked() {
-                                                                    del_prof = Some(pidx);
+                                                                    del_group_idx = Some(idx);
                                                                 }
                                                             }
                                                         });
+                                                        ui.add_space(4.0);
+                                                        ui.horizontal(|ui| {
+                                                            pasteable_singleline(
+                                                                ui,
+                                                                &mut drafts.new_profile_name,
+                                                                (indent_w - 110.0).max(90.0),
+                                                                "New sub-profile...",
+                                                            );
+                                                            if ui.button("+ Add").clicked()
+                                                                && !drafts
+                                                                    .new_profile_name
+                                                                    .trim()
+                                                                    .is_empty()
+                                                            {
+                                                                add_prof_for_group = Some(idx);
+                                                            }
+                                                        });
+                                                        ui.add_space(4.0);
+                                                        ui.separator();
+                                                        ui.add_space(4.0);
+                                                    }
+
+                                                    let pair_labels: HashMap<String, String> = cfg
+                                                        .groups[idx]
+                                                        .profiles
+                                                        .iter()
+                                                        .filter_map(|p| {
+                                                            cfg.resolve_paired_fallback(p)
+                                                                .map(|twin| {
+                                                                    (
+                                                                        p.id.clone(),
+                                                                        twin.name.clone(),
+                                                                    )
+                                                                })
+                                                                .or_else(|| {
+                                                                    cfg.find_rpc_partner_for_local(
+                                                                        &p.id,
+                                                                    )
+                                                                    .map(|partner| {
+                                                                        (
+                                                                            p.id.clone(),
+                                                                            partner.name.clone(),
+                                                                        )
+                                                                    })
+                                                                })
+                                                        })
+                                                        .collect();
+
+                                                    let plen = cfg.groups[idx].profiles.len();
+                                                    for (pidx, p) in
+                                                        cfg.groups[idx].profiles.iter().enumerate()
+                                                    {
+                                                        if !filter_q.is_empty()
+                                                            && !profile_matches_search(
+                                                                &title, &sub, p, &filter_q,
+                                                            )
+                                                        {
+                                                            continue;
+                                                        }
+                                                        let is_sel = cfg.selected_group_idx == idx
+                                                            && cfg.selected_profile_idx == pidx;
+                                                        let pid = p.id.clone();
+                                                        let pname = p.name.clone();
+                                                        let prole = p.role_tag.clone();
+                                                        let eng_badge =
+                                                            p.engine_badge_name().to_string();
+                                                        let eng_col = engine_badge_color_for(
+                                                            &eng_badge,
+                                                            &cfg.saved_engines,
+                                                        );
+                                                        let is_linked = active_links.contains(&pid);
+                                                        let pair_name =
+                                                            pair_labels.get(&pid).cloned();
+
+                                                        let bar_col = if is_sel {
+                                                            linked_col
+                                                        } else {
+                                                            pal.accent
+                                                        };
+                                                        let card_fill = if pal.is_oled {
+                                                            egui::Color32::BLACK
+                                                        } else if is_sel {
+                                                            pal.item_sel_bg
+                                                        } else {
+                                                            pal.item_bg
+                                                        };
+                                                        let card_border = if is_sel {
+                                                            bar_col
+                                                        } else {
+                                                            pal.item_border
+                                                        };
+
+                                                        let card_resp = egui::Frame::new()
+                                                            .fill(card_fill)
+                                                            .stroke(egui::Stroke::new(
+                                                                if is_sel { 1.3 } else { 1.0 },
+                                                                card_border,
+                                                            ))
+                                                            .corner_radius(egui::CornerRadius::same(7))
+                                                            .inner_margin(egui::Margin {
+                                                                left: 10,
+                                                                right: 6,
+                                                                top: 4,
+                                                                bottom: 4,
+                                                            })
+                                                            .show(ui, |ui| {
+                                                                ui.set_min_width(
+                                                                    (indent_w - 40.0).max(120.0),
+                                                                );
+                                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(&pname)
+                                                                            .size(11.5)
+                                                                            .family(semibold_family())
+                                                                            .color(pal.text),
+                                                                    )
+                                                                    .wrap()
+                                                                    .selectable(false),
+                                                                );
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ghost_badge(
+                                                                        ui, pal, eng_col, &eng_badge,
+                                                                    );
+                                                                    if p.single.use_rpc {
+                                                                        ghost_badge(
+                                                                            ui, pal, linked_col, "RPC",
+                                                                        );
+                                                                    }
+                                                                    if is_linked {
+                                                                        ghost_badge(
+                                                                            ui,
+                                                                            pal,
+                                                                            linked_col,
+                                                                            "In Set",
+                                                                        );
+                                                                    }
+                                                                    if let Some(ref pn) = pair_name {
+                                                                        ghost_badge(
+                                                                            ui,
+                                                                            pal,
+                                                                            pair_badge_col,
+                                                                            &format!("Paired: {pn}"),
+                                                                        );
+                                                                    }
+                                                                });
+                                                                if !prole.is_empty() {
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new(&prole)
+                                                                                .size(10.5)
+                                                                                .color(pal.muted),
+                                                                        )
+                                                                        .wrap()
+                                                                        .selectable(false),
+                                                                    );
+                                                                }
+                                                            });
+
+                                                        if is_sel {
+                                                            let r = card_resp.response.rect;
+                                                            let bar = egui::Rect::from_min_max(
+                                                                egui::pos2(r.left() + 3.0, r.top() + 5.0),
+                                                                egui::pos2(
+                                                                    r.left() + 6.0,
+                                                                    r.bottom() - 5.0,
+                                                                ),
+                                                            );
+                                                            ui.painter().rect_filled(
+                                                                bar,
+                                                                egui::CornerRadius::same(2),
+                                                                bar_col,
+                                                            );
+                                                        }
+
+                                                        let click_resp = ui.interact(
+                                                            card_resp.response.rect,
+                                                            ui.make_persistent_id((
+                                                                "cc_acc_sub",
+                                                                idx,
+                                                                pidx,
+                                                            )),
+                                                            egui::Sense::click(),
+                                                        );
+                                                        if click_resp.clicked() {
+                                                            select_prof = Some((idx, pidx));
+                                                        }
+
+                                                        if edit_mode {
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                ui.add_space(6.0);
+                                                                {
+                                                                    let link_lbl = if is_linked {
+                                                                        "Unlink"
+                                                                    } else {
+                                                                        "+ Link"
+                                                                    };
+                                                                    let link_btn = if pal.is_oled {
+                                                                        let col = if is_linked {
+                                                                            linked_col
+                                                                        } else {
+                                                                            pal.text
+                                                                        };
+                                                                        egui::Button::new(
+                                                                            egui::RichText::new(
+                                                                                link_lbl,
+                                                                            )
+                                                                            .size(10.5)
+                                                                            .color(col),
+                                                                        )
+                                                                        .fill(egui::Color32::BLACK)
+                                                                        .stroke(egui::Stroke::new(
+                                                                            1.0,
+                                                                            if is_linked {
+                                                                                linked_col
+                                                                            } else {
+                                                                                pal.item_border
+                                                                            },
+                                                                        ))
+                                                                    } else {
+                                                                        let fill = if is_linked {
+                                                                            egui::Color32::from_rgb(
+                                                                                16, 125, 78,
+                                                                            )
+                                                                        } else {
+                                                                            pal.btn_idle
+                                                                        };
+                                                                        egui::Button::new(
+                                                                            egui::RichText::new(
+                                                                                link_lbl,
+                                                                            )
+                                                                            .size(10.5)
+                                                                            .color(contrast_on(
+                                                                                fill,
+                                                                            )),
+                                                                        )
+                                                                        .fill(fill)
+                                                                    };
+                                                                    if ui.add(link_btn).clicked() {
+                                                                        toggle_link_pid =
+                                                                            Some(pid.clone());
+                                                                    }
+                                                                    if ui
+                                                                        .add_enabled(
+                                                                            pidx > 0,
+                                                                            egui::Button::new("^")
+                                                                                .min_size(
+                                                                                    egui::vec2(
+                                                                                        22.0, 18.0,
+                                                                                    ),
+                                                                                ),
+                                                                        )
+                                                                        .clicked()
+                                                                    {
+                                                                        swap_profs = Some((
+                                                                            idx,
+                                                                            pidx,
+                                                                            pidx - 1,
+                                                                        ));
+                                                                    }
+                                                                    if ui
+                                                                        .add_enabled(
+                                                                            pidx + 1 < plen,
+                                                                            egui::Button::new("v")
+                                                                                .min_size(
+                                                                                    egui::vec2(
+                                                                                        22.0, 18.0,
+                                                                                    ),
+                                                                                ),
+                                                                        )
+                                                                        .clicked()
+                                                                    {
+                                                                        swap_profs = Some((
+                                                                            idx,
+                                                                            pidx,
+                                                                            pidx + 1,
+                                                                        ));
+                                                                    }
+                                                                    if ui
+                                                                        .small_button("Dup")
+                                                                        .clicked()
+                                                                    {
+                                                                        dup_prof =
+                                                                            Some((idx, pidx));
+                                                                    }
+                                                                    if plen > 1 {
+                                                                        let del_col =
+                                                                            egui::Color32::from_rgb(
+                                                                                220, 38, 38,
+                                                                            );
+                                                                        let del_b = if pal.is_oled {
+                                                                            egui::Button::new(
+                                                                                egui::RichText::new(
+                                                                                    "Del",
+                                                                                )
+                                                                                .size(10.5)
+                                                                                .color(del_col),
+                                                                            )
+                                                                            .fill(
+                                                                                egui::Color32::BLACK,
+                                                                            )
+                                                                            .stroke(
+                                                                                egui::Stroke::new(
+                                                                                    1.0, del_col,
+                                                                                ),
+                                                                            )
+                                                                        } else {
+                                                                            egui::Button::new(
+                                                                                egui::RichText::new(
+                                                                                    "Del",
+                                                                                )
+                                                                                .size(10.5)
+                                                                                .color(
+                                                                                    egui::Color32::WHITE,
+                                                                                ),
+                                                                            )
+                                                                            .fill(
+                                                                                egui::Color32::from_rgb(
+                                                                                    145, 32, 38,
+                                                                                ),
+                                                                            )
+                                                                        };
+                                                                        if ui.add(del_b).clicked() {
+                                                                            del_prof =
+                                                                                Some((idx, pidx));
+                                                                        }
+                                                                    }
+                                                                }
+                                                            });
+                                                        }
+                                                        ui.add_space(3.0);
                                                     }
                                                 });
-                                            ui.add_space(4.0);
-                                        }
-                                    }
-                                });
+                                            },
+                                        );
+                                    });
+                                };
 
-                            if let Some(pidx) = select_prof_idx {
-                                cfg.selected_profile_idx = pidx;
-                            }
-                            if let Some(pid) = toggle_link_pid
-                                && let Some(set) = cfg.routing_sets.get_mut(cfg.selected_set_idx) {
-                                    if let Some(pos) = set.profile_ids.iter().position(|x| x == &pid)
-                                    {
-                                        set.profile_ids.remove(pos);
-                                        outcome.save_note = Some(
-                                            "Unlinked sub-profile from active Routing Set."
-                                                .to_string(),
-                                        );
-                                    } else {
-                                        set.profile_ids.push(pid);
-                                        outcome.save_note = Some(
-                                            "Linked sub-profile to active Routing Set.".to_string(),
-                                        );
-                                    }
-                                }
-                            if let Some((a, b)) = swap_profs
-                                && let Some(grp) = cfg.groups.get_mut(g_idx) {
-                                    grp.profiles.swap(a, b);
-                                    if cfg.selected_profile_idx == a {
-                                        cfg.selected_profile_idx = b;
-                                    } else if cfg.selected_profile_idx == b {
-                                        cfg.selected_profile_idx = a;
-                                    }
-                                    outcome.save_note =
-                                        Some("Reordered sub-profiles and saved.".to_string());
-                                }
-                            if let Some(di) = dup_prof
-                                && let Some(orig) = cfg
-                                    .groups
-                                    .get(g_idx)
-                                    .and_then(|g| g.profiles.get(di))
-                                    .cloned()
-                                {
-                                    let new_id =
-                                        cfg.make_unique_profile_id(&format!("{}-copy", orig.id));
-                                    let mut copy = orig;
-                                    copy.id = new_id;
-                                    copy.name = format!("{} (Copy)", copy.name);
-                                    if let Some(grp) = cfg.groups.get_mut(g_idx) {
-                                        grp.profiles.insert(di + 1, copy);
-                                        cfg.selected_profile_idx = di + 1;
-                                        outcome.save_note =
-                                            Some("Duplicated sub-profile.".to_string());
-                                    }
-                                }
-                            if let Some(di) = del_prof {
-                                let mut removed_info: Option<(String, String)> = None;
-                                if let Some(grp) = cfg.groups.get_mut(g_idx)
-                                    && grp.profiles.len() > 1 {
-                                        let removed = grp.profiles.remove(di);
-                                        removed_info = Some((removed.id, removed.name));
-                                        if cfg.selected_profile_idx >= grp.profiles.len() {
-                                            cfg.selected_profile_idx = grp.profiles.len() - 1;
-                                        }
-                                    }
-                                if let Some((rid, rname)) = removed_info {
-                                    for s in &mut cfg.routing_sets {
-                                        s.profile_ids.retain(|x| x != &rid);
-                                    }
-                                    outcome.save_note =
-                                        Some(format!("Deleted sub-profile '{rname}'."));
+                                let _ = (h_id, prev_h);
+                                if open_t > 0.15 {
+                                    render_children(ui);
                                 }
                             }
-                        });
-                    },
-                );
+                            ui.add_space(4.0);
+                        }
+
+                        if !filter_q.is_empty() && matched_families == 0 {
+                            ui.label(
+                                egui::RichText::new("No matching groups or sub-profiles.")
+                                    .size(11.0)
+                                    .color(pal.muted),
+                            );
+                        }
+                    });
+
+                // Apply deferred mutations cleanly outside borrow loops
+                if let Some((gi, pi)) = select_prof {
+                    cfg.selected_group_idx = gi;
+                    cfg.selected_profile_idx = pi;
+                }
+                if let Some(gi) = add_prof_for_group {
+                    let g_title = cfg
+                        .groups
+                        .get(gi)
+                        .map(|g| g.model_title.clone())
+                        .unwrap_or_default();
+                    let pname = drafts.new_profile_name.trim().to_string();
+                    let new_id = cfg.make_unique_profile_id(&format!("{g_title}-{pname}"));
+                    if let Some(grp) = cfg.groups.get_mut(gi) {
+                        let mut base = grp
+                            .profiles
+                            .get(cfg.selected_profile_idx)
+                            .cloned()
+                            .unwrap_or_default();
+                        base.id = new_id;
+                        base.name = pname.clone();
+                        grp.profiles.push(base);
+                        cfg.selected_group_idx = gi;
+                        cfg.selected_profile_idx = grp.profiles.len() - 1;
+                        drafts.new_profile_name.clear();
+                        outcome.save_note = Some(format!("Added sub-profile '{pname}'."));
+                    }
+                }
+                if let Some(gi) = import_for_group
+                    && let Some(path) = file_dialog_in("")
+                        .add_filter("Profile TOML", &["toml", "TOML"])
+                        .pick_file()
+                {
+                    let g_title = cfg
+                        .groups
+                        .get(gi)
+                        .map(|g| g.model_title.clone())
+                        .unwrap_or_default();
+                    match std::fs::read_to_string(&path) {
+                        Ok(raw) => match ModelProfile::from_portable_toml(&raw, scanned_models) {
+                            Ok(mut imported) => {
+                                let seed = if imported.name.trim().is_empty() {
+                                    "imported-profile".to_string()
+                                } else {
+                                    format!("{g_title}-{}", imported.name)
+                                };
+                                imported.id = cfg.make_unique_profile_id(&seed);
+                                let imported_name = imported.name.clone();
+                                if let Some(grp) = cfg.groups.get_mut(gi) {
+                                    grp.profiles.push(imported);
+                                    cfg.selected_group_idx = gi;
+                                    cfg.selected_profile_idx = grp.profiles.len() - 1;
+                                    outcome.save_note = Some(format!(
+                                        "Imported profile '{imported_name}' into '{g_title}'."
+                                    ));
+                                }
+                            }
+                            Err(e) => {
+                                *status_msg = format!("Profile import failed: {e}");
+                            }
+                        },
+                        Err(e) => {
+                            *status_msg = format!("Failed reading file: {e}");
+                        }
+                    }
+                }
+                if let Some(pid) = toggle_link_pid
+                    && let Some(set) = cfg.routing_sets.get_mut(cfg.selected_set_idx)
+                {
+                    if let Some(pos) = set.profile_ids.iter().position(|x| x == &pid) {
+                        set.profile_ids.remove(pos);
+                        outcome.save_note =
+                            Some("Unlinked sub-profile from active Routing Set.".to_string());
+                    } else {
+                        set.profile_ids.push(pid);
+                        outcome.save_note =
+                            Some("Linked sub-profile to active Routing Set.".to_string());
+                    }
+                }
+                if let Some((a, b)) = swap_groups {
+                    cfg.groups.swap(a, b);
+                    if cfg.selected_group_idx == a {
+                        cfg.selected_group_idx = b;
+                    } else if cfg.selected_group_idx == b {
+                        cfg.selected_group_idx = a;
+                    }
+                    if drafts.expanded_group_idx == Some(a) {
+                        drafts.expanded_group_idx = Some(b);
+                    } else if drafts.expanded_group_idx == Some(b) {
+                        drafts.expanded_group_idx = Some(a);
+                    }
+                    outcome.save_note = Some("Reordered Model Groups and saved.".to_string());
+                }
+                if let Some(di) = del_group_idx
+                    && cfg.groups.len() > 1
+                {
+                    let removed = cfg.groups.remove(di);
+                    let removed_ids: Vec<String> =
+                        removed.profiles.iter().map(|p| p.id.clone()).collect();
+                    for s in &mut cfg.routing_sets {
+                        s.profile_ids.retain(|id| !removed_ids.contains(id));
+                    }
+                    if cfg.selected_group_idx >= cfg.groups.len() {
+                        cfg.selected_group_idx = cfg.groups.len() - 1;
+                    }
+                    cfg.selected_profile_idx = 0;
+                    drafts.expanded_group_idx = None;
+                    outcome.save_note =
+                        Some(format!("Deleted Model Group '{}'.", removed.model_title));
+                }
+                if let Some((gi, a, b)) = swap_profs
+                    && let Some(grp) = cfg.groups.get_mut(gi)
+                {
+                    grp.profiles.swap(a, b);
+                    if cfg.selected_group_idx == gi {
+                        if cfg.selected_profile_idx == a {
+                            cfg.selected_profile_idx = b;
+                        } else if cfg.selected_profile_idx == b {
+                            cfg.selected_profile_idx = a;
+                        }
+                    }
+                    outcome.save_note = Some("Reordered sub-profiles and saved.".to_string());
+                }
+                if let Some((gi, di)) = dup_prof
+                    && let Some(orig) = cfg
+                        .groups
+                        .get(gi)
+                        .and_then(|g| g.profiles.get(di))
+                        .cloned()
+                {
+                    let new_id = cfg.make_unique_profile_id(&format!("{}-copy", orig.id));
+                    let mut copy = orig;
+                    copy.id = new_id;
+                    copy.name = format!("{} (Copy)", copy.name);
+                    if let Some(grp) = cfg.groups.get_mut(gi) {
+                        grp.profiles.insert(di + 1, copy);
+                        cfg.selected_group_idx = gi;
+                        cfg.selected_profile_idx = di + 1;
+                        outcome.save_note = Some("Duplicated sub-profile.".to_string());
+                    }
+                }
+                if let Some((gi, di)) = del_prof {
+                    let mut removed_info: Option<(String, String)> = None;
+                    if let Some(grp) = cfg.groups.get_mut(gi)
+                        && grp.profiles.len() > 1
+                    {
+                        let removed = grp.profiles.remove(di);
+                        removed_info = Some((removed.id, removed.name));
+                        if cfg.selected_group_idx == gi
+                            && cfg.selected_profile_idx >= grp.profiles.len()
+                        {
+                            cfg.selected_profile_idx = grp.profiles.len() - 1;
+                        }
+                    }
+                    if let Some((rid, rname)) = removed_info {
+                        for s in &mut cfg.routing_sets {
+                            s.profile_ids.retain(|x| x != &rid);
+                        }
+                        outcome.save_note = Some(format!("Deleted sub-profile '{rname}'."));
+                    }
+                }
             });
-        },
-    );
 
     outcome
 }

@@ -1013,7 +1013,7 @@ rpc_fallback = "Auto"
 
     #[test]
     fn engine_schema_registry_covers_all_seven_engines_and_rpc_gating() {
-        assert_eq!(ALL_ENGINE_SCHEMAS.len(), 7);
+        assert_eq!(ALL_ENGINE_SCHEMAS.len(), 8);
         assert!(get_engine_schema("llama_cpp").supports_rpc);
         assert!(get_engine_schema("llama_cpp").uses_llama_cpp_inspector);
 
@@ -1042,27 +1042,26 @@ rpc_fallback = "Auto"
 
         assert!(poly.apply_preset("small_card", &mut opts));
         assert_eq!(opts.get("kv").map(String::as_str), Some("fp8"));
-        assert_eq!(opts.get("attn_requant").map(String::as_str), Some("q5_0"));
+        assert_eq!(opts.get("attn_requant").map(String::as_str), Some("q5_k"));
         assert_eq!(opts.get("loop_bf16").map(String::as_str), Some("true"));
-        assert_eq!(opts.get("tail_skip").map(String::as_str), Some("4"));
+        assert_eq!(opts.get("tail_skip").map(String::as_str), None);
         assert_eq!(opts.get("vram_pool").map(String::as_str), Some("true"));
         assert_eq!(opts.get("vram_reserve_mib").map(String::as_str), Some("768"));
 
         // Without probed flags, all options are visible and none reported unused
         assert!(poly.unused_options_for_version(&opts, &[]).is_empty());
 
-        // Simulate older PolyStrata build missing --attn-requant and --tail-skip
+        // Simulate older PolyStrata build missing --attn-requant and --vram-pool
         let older_probe: Vec<String> = vec![
             "--kv".to_string(),
             "--loop-bf16".to_string(),
-            "--vram-pool".to_string(),
             "--vram-reserve-mib".to_string(),
         ];
         let unused = poly.unused_options_for_version(&opts, &older_probe);
         let unused_keys: Vec<&str> = unused.iter().map(|o| o.key).collect();
         assert_eq!(unused_keys.len(), 2);
         assert!(unused_keys.contains(&"attn_requant"));
-        assert!(unused_keys.contains(&"tail_skip"));
+        assert!(unused_keys.contains(&"vram_pool"));
 
         // Reset preset clears all overrides cleanly
         assert!(poly.apply_preset("reset_defaults", &mut opts));
@@ -1134,10 +1133,9 @@ rpc_fallback = "Auto"
         assert!(generated.contains("--engine strata-poly"));
         assert!(generated.contains("--model {model}"));
         assert!(generated.contains("--max-context {ctx}"));
-        assert!(generated.contains("--attn-requant q5_0"));
+        assert!(generated.contains("--attn-requant q5_k"));
         assert!(generated.contains("--loop-bf16"));
         assert!(generated.contains("--expert-swaps 0"));
-        assert!(generated.contains("--tail-skip 4"));
         assert!(generated.contains("--vram-pool"));
         assert!(generated.contains("--vram-reserve-mib 768"));
         assert!(generated.contains("--kv fp8"));
@@ -1146,9 +1144,9 @@ rpc_fallback = "Auto"
         // Two-way reverse sync from edited manual_flags
         prof.manual_flags = format!("{generated} --custom-poly-flag 42");
         prof.sync_simple_from_manual_flags_for_schema(poly, cfg.model_dirs());
-        assert_eq!(prof.single.engine_opts.get("attn_requant").map(String::as_str), Some("q5_0"));
+        assert_eq!(prof.single.engine_opts.get("attn_requant").map(String::as_str), Some("q5_k"));
         assert_eq!(prof.single.engine_opts.get("expert_swaps").map(String::as_str), Some("0"));
-        assert_eq!(prof.single.engine_opts.get("tail_skip").map(String::as_str), Some("4"));
+        assert_eq!(prof.single.engine_opts.get("tail_skip").map(String::as_str), None);
         assert_eq!(prof.single.engine_opts.get("loop_bf16").map(String::as_str), Some("true"));
         assert_eq!(prof.single.extra_args, "--custom-poly-flag 42");
 
@@ -1168,8 +1166,8 @@ rpc_fallback = "Auto"
         assert!(yaml.contains("checkEndpoint: \"/v1/models\""));
         assert!(yaml.contains("'STRATA_KV_GROW=1'"));
         assert!(yaml.contains("--port ${PORT}"));
-        assert!(yaml.contains("--attn-requant q5_0"));
-        assert!(yaml.contains("--tail-skip 4"));
+        assert!(yaml.contains("--attn-requant q5_k"));
+        assert!(yaml.contains("--vram-pool"));
     }
 
     #[test]

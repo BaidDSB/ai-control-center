@@ -1,5 +1,26 @@
+use super::fonts::semibold_family;
 use super::theme::{engine_badge_color_for, UiPalette};
+use super::widgets::{recessed_subcard, segmented_toggle};
 use crate::config::{guess_help_key, DiffKind, HelpMap, ModelProfile, StackConfig, ThemeMode};
+
+fn drawer_accent_btn(pal: UiPalette, label: &str) -> egui::Button<'_> {
+    if pal.is_oled {
+        egui::Button::new(
+            egui::RichText::new(label)
+                .family(semibold_family())
+                .color(pal.accent),
+        )
+        .fill(egui::Color32::BLACK)
+        .stroke(egui::Stroke::new(1.25, pal.accent))
+    } else {
+        egui::Button::new(
+            egui::RichText::new(label)
+                .family(semibold_family())
+                .color(pal.accent_text),
+        )
+        .fill(pal.accent)
+    }
+}
 use crate::runtime;
 use eframe::egui;
 
@@ -144,30 +165,29 @@ pub(crate) fn render_right_drawer(
         )
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let code_sel = active_tab == RightDrawerTab::CodeYaml;
                 if cfg!(feature = "plus") {
-                    let help_sel = active_tab == RightDrawerTab::Help;
-                    let h_fill = if help_sel { pal.accent } else { pal.btn_idle };
-                    let h_btn = egui::Button::new(
-                        egui::RichText::new("Help")
-                            .strong()
-                            .color(super::theme::contrast_on(h_fill)),
-                    )
-                    .fill(h_fill);
-                    if ui.add(h_btn).clicked() {
-                        *right_drawer = Some(RightDrawerTab::Help);
+                    let mut tab = active_tab;
+                    if segmented_toggle(
+                        ui,
+                        pal,
+                        &mut tab,
+                        &[
+                            (RightDrawerTab::Help, "Help"),
+                            (RightDrawerTab::CodeYaml, "Code / YAML"),
+                        ],
+                    ) {
+                        *right_drawer = Some(tab);
                     }
-                }
-
-                let c_fill = if code_sel { pal.accent } else { pal.btn_idle };
-                let c_btn = egui::Button::new(
-                    egui::RichText::new("Code / YAML")
-                        .strong()
-                        .color(super::theme::contrast_on(c_fill)),
-                )
-                .fill(c_fill);
-                if ui.add(c_btn).clicked() {
-                    *right_drawer = Some(RightDrawerTab::CodeYaml);
+                } else {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new("Code / YAML")
+                                .size(13.0)
+                                .family(semibold_family())
+                                .color(pal.text),
+                        )
+                        .selectable(false),
+                    );
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -270,18 +290,14 @@ pub(crate) fn render_right_drawer(
                                     .color(pal.accent),
                             );
                             ui.add_space(4.0);
-                            egui::Frame::new()
-                                .fill(pal.item_bg)
-                                .stroke(egui::Stroke::new(1.0, pal.item_border))
-                                .corner_radius(egui::CornerRadius::same(8))
-                                .inner_margin(egui::Margin::same(10))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        gen_txt
-                                            .map(|s| s.as_str())
-                                            .unwrap_or("No general section found in help.md for this @model key."),
-                                    );
-                                });
+                            recessed_subcard(ui, pal, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(
+                                    gen_txt
+                                        .map(|s| s.as_str())
+                                        .unwrap_or("No general section found in help.md for this @model key."),
+                                );
+                            });
 
                             ui.add_space(12.0);
                             let eng_col = engine_badge_color_for(eng_tag, &cfg.saved_engines);
@@ -296,11 +312,12 @@ pub(crate) fn render_right_drawer(
                             );
                             ui.add_space(4.0);
                             egui::Frame::new()
-                                .fill(pal.item_bg)
+                                .fill(pal.well_bg)
                                 .stroke(egui::Stroke::new(1.0, eng_col))
                                 .corner_radius(egui::CornerRadius::same(8))
                                 .inner_margin(egui::Margin::same(10))
                                 .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
                                     ui.label(
                                         eng_txt
                                             .map(|s| s.as_str())
@@ -332,18 +349,15 @@ pub(crate) fn render_right_drawer(
                         }
                     }
                     RightDrawerTab::CodeYaml => {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.selectable_value(
-                                code_scope,
-                                CodePreviewScope::RoutingSet,
-                                "Active Routing Set",
-                            );
-                            ui.selectable_value(
-                                code_scope,
-                                CodePreviewScope::SelectedProfile,
-                                "Selected Profile CLI",
-                            );
-                        });
+                        segmented_toggle(
+                            ui,
+                            pal,
+                            code_scope,
+                            &[
+                                (CodePreviewScope::RoutingSet, "Active Routing Set"),
+                                (CodePreviewScope::SelectedProfile, "Selected Profile CLI"),
+                            ],
+                        );
                         ui.add_space(6.0);
 
                         let now = ui.ctx().input(|i| i.time);
@@ -388,12 +402,7 @@ pub(crate) fn render_right_drawer(
                                         }
                                     });
                                     ui.horizontal(|ui| {
-                                        let copy_btn = egui::Button::new(
-                                            egui::RichText::new("Copy YAML/INI")
-                                                .strong()
-                                                .color(pal.accent_text),
-                                        )
-                                        .fill(pal.accent);
+                                        let copy_btn = drawer_accent_btn(pal, "Copy YAML/INI");
                                         if ui.add(copy_btn).clicked()
                                             && runtime::copy_to_clipboard(&code)
                                         {
@@ -479,12 +488,7 @@ pub(crate) fn render_right_drawer(
                                         }
                                     });
                                     ui.horizontal_wrapped(|ui| {
-                                        let copy_btn = egui::Button::new(
-                                            egui::RichText::new("Copy CLI")
-                                                .strong()
-                                                .color(pal.accent_text),
-                                        )
-                                        .fill(pal.accent);
+                                        let copy_btn = drawer_accent_btn(pal, "Copy CLI");
                                         if ui.add(copy_btn).clicked()
                                             && runtime::copy_to_clipboard(&full_code)
                                         {

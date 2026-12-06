@@ -1,3 +1,4 @@
+use super::fonts::semibold_family;
 use super::theme::pasteable_singleline;
 use crate::runtime::{self, ProcStatus, SharedConsole, UiNotifier, UiNotifyTarget};
 use eframe::egui;
@@ -82,17 +83,27 @@ pub(crate) fn render_console_viewport(
                     } else {
                         ("STOPPED", egui::Color32::from_rgb(251, 191, 36))
                     };
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 4.0, st_col);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(format!("[{st_txt}]"))
-                                .strong()
+                            egui::RichText::new(st_txt)
+                                .size(11.5)
+                                .family(semibold_family())
                                 .color(st_col),
                         )
                         .selectable(false),
                     );
                     ui.add(
-                        egui::Label::new(egui::RichText::new(title).strong().color(accent))
-                            .selectable(false),
+                        egui::Label::new(
+                            egui::RichText::new(title)
+                                .size(12.5)
+                                .family(semibold_family())
+                                .color(accent),
+                        )
+                        .selectable(false),
                     );
                     ui.separator();
                     pasteable_singleline(ui, &mut guard.filter, 150.0, "Filter logs...");
@@ -119,21 +130,25 @@ pub(crate) fn render_console_viewport(
                         if ui.button("Notepad").clicked() {
                             notepad_req = true;
                         }
+                        let blue_ol = egui::Color32::from_rgb(96, 165, 250);
                         let copy_all_btn = egui::Button::new(
                             egui::RichText::new("Copy All")
-                                .strong()
-                                .color(egui::Color32::WHITE),
+                                .family(semibold_family())
+                                .color(blue_ol),
                         )
-                        .fill(egui::Color32::from_rgb(37, 99, 235));
+                        .fill(egui::Color32::BLACK)
+                        .stroke(egui::Stroke::new(1.15, blue_ol));
                         if ui.add(copy_all_btn).clicked() {
                             copy_all_req = true;
                         }
+                        let em_ol = egui::Color32::from_rgb(52, 211, 153);
                         let copy_last_btn = egui::Button::new(
                             egui::RichText::new("Copy Last 40")
-                                .strong()
-                                .color(egui::Color32::WHITE),
+                                .family(semibold_family())
+                                .color(em_ol),
                         )
-                        .fill(egui::Color32::from_rgb(16, 125, 78));
+                        .fill(egui::Color32::BLACK)
+                        .stroke(egui::Stroke::new(1.15, em_ol));
                         if ui.add(copy_last_btn).clicked() {
                             copy_last_req = true;
                         }
@@ -204,8 +219,8 @@ pub(crate) fn render_console_viewport(
             ui.add_space(4.0);
 
             egui::Frame::new()
-                .fill(egui::Color32::from_rgb(8, 9, 13))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(38, 42, 56)))
+                .fill(egui::Color32::BLACK)
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(48, 54, 70)))
                 .corner_radius(egui::CornerRadius::same(8))
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {

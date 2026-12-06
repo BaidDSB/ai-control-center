@@ -2140,9 +2140,17 @@ impl ModelProfile {
             args.push(self.single.parallel_slots.to_string());
         }
 
+        let rs_kv_sep = live.schema_id == "rustingstrata"
+            && crate::config::rustingstrata_kv_is_separate(&self.single.engine_opts);
         for sec in &live.sections {
             for opt in &sec.options {
                 if !opt.is_visible_for_probed(probed_flags) {
+                    continue;
+                }
+                if live.schema_id == "rustingstrata"
+                    && ((rs_kv_sep && opt.key == "kv")
+                        || (!rs_kv_sep && (opt.key == "kv_k" || opt.key == "kv_v")))
+                {
                     continue;
                 }
                 let raw = self.single.engine_opts.get(&opt.key).map(String::as_str);
