@@ -4,11 +4,19 @@ A fast, native, cross-platform (Windows & Linux) Rust desktop control plane for 
 
 ## Why Use AI Control Center
 
-* **One Interface for Every Local Engine:** Organize multiple builds under **Engine Families & Versions** with declarative, live-reloadable **`engine_schemas.toml`** definitions—Simple Mode automatically adapts to each engine's native flags (including full **RustingStrata 1.5.2** and **ik_llama.cpp** support) and stays in continuous two-way sync with **Advanced (Manual Flags)**.
-* **Seamless Model Hot-Swapping & Routing Sets:** Generate and live-sync `llama-swap.yaml` or `models.ini` routing sets with idle `ttl` auto-unload, session-scoped **`1st`** startup model overrides, remote `peers:`, concurrent `groups:`, and automatic `${PORT}` safety checks.
-* **Live Dedicated + Shared GPU Telemetry & Pre-Launch VRAM Estimator:** Catch silent Windows WDDM Shared GPU memory spillover (and Linux GTT) in real time alongside multi-GPU VRAM readouts, 60-second gradient sparklines, `/running` status with one-click **Soft Unload**, and an Apple Storage-style pre-launch GGUF VRAM budget bar.
-* **Tactile Native UI & Real-Time Resizing:** Bundled OFL **Inter** and **JetBrains Mono** fonts, three themes (**True `#000000` OLED Black**, **Dark Grey**, and **Warm Matte Light**) with per-theme saved accents, bespoke vector capsule toggles, a collapsible Hamburger drawer, and smooth 2-axis percentage resizing with a draggable splitter.
-* **Zero-Bloat Reliability & Safe Process Control:** PID + start-timestamp process-tree tracking (`running_state.toml`), pre-launch port-conflict guards, independent non-destructive live consoles with automatic error capture, and **Plus**-tier **Multi-Machine LAN Orchestration** (`Primary` / `Secondary` Standby, Peer, and locked RPC modes).
+* **All Your Engines in One Place:** Group builds under **Engine Families & Versions** (`llama.cpp`, `ik_llama.cpp`, `RustingStrata 1.5.2`, `PolyStrata`, `Strata`, and more).
+* **Live-Reloadable Engine Schemas:** Edit `engine_schemas.toml` to update flags, presets, and dropdowns without recompiling.
+* **True Two-Way CLI Sync:** Simple Mode adapts to each engine's native flags and stays synced with **Advanced (Manual Flags)**.
+* **Seamless Model Hot-Swapping:** Auto-generate and live-sync `llama-swap.yaml` or `models.ini` with `${PORT}` safety checks.
+* **Smart Routing Controls:** Configure idle `ttl` auto-unload, session `1st` preload overrides, remote `peers:`, and concurrent `groups:`.
+* **Live Dedicated + Shared GPU Telemetry:** Catch silent Windows WDDM Shared GPU (and Linux GTT) spillover in real time.
+* **Multi-GPU & VRAM Visibility:** Track active local GPUs, 60-second sparklines, `/running` models, and one-click **Soft Unload**.
+* **Pre-Launch VRAM Estimator:** Check estimated weights, KV cache, and overhead against your GPU before loading a GGUF.
+* **Tactile Native UI:** Bundled **Inter** & **JetBrains Mono** fonts, animated capsule toggles, and a collapsible Hamburger drawer.
+* **Three Themes + Saved Accents:** Switch between **True `#000000` OLED Black**, **Dark Grey**, and **Warm Matte Light** with per-theme accents.
+* **Live 2-Axis Resizing:** Scales smoothly from `1020x620` to full screen with a draggable vertical splitter.
+* **Safe Process Lifecycle:** PID process-tree tracking (`running_state.toml`), port-conflict guards, and non-destructive live consoles.
+* **Multi-Machine LAN Control (Plus):** Switch a Secondary PC cleanly between **Standby**, **Peer**, and locked **RPC** modes from one dashboard.
 
 ## Screenshots
 
