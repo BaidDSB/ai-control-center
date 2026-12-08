@@ -1,0 +1,387 @@
+# Machine-readable repository index for local LLMs and coding agents.
+# Keep 100% public-safe (no personal paths, LAN IPs, or hardware specs).
+
+[meta]
+project = "ai-control-center"
+version = "1.7.0"
+rust_edition = "2024"
+dependency_cap = 5
+dependencies = ["eframe", "serde", "toml", "rfd", "image"]
+tiers = { core = "default", plus = "--features plus", personal = "external overlay crate via AppPatch" }
+idle_cpu_target = "0.0% (no unconditional request_repaint)"
+
+[versioning]
+source_of_truth = "Cargo.toml -> [package].version (read via env!(\"CARGO_PKG_VERSION\") in AppPatch::effective_version)"
+bump_files = ["Cargo.toml", "CHANGELOG.md", "REPO_INDEX.toml"]
+in_app_displays = ["Window title (src/ui/mod.rs)", "Header badge (src/ui/header/mod.rs)", "Generated llama-swap.yaml comment (src/config/routing.rs)"]
+
+[invariants]
+rules = [
+  "Add #[serde(default)] on every new persisted field in StackConfig/ModelSpec/ModelProfile/RoutingSet.",
+  "Never use `gen` as an identifier (reserved keyword in Rust 2024).",
+  "Always use Path::join in tests so Linux CI (ubuntu-24.04) and Windows match.",
+  "Never add periodic TCP polling against ggml-rpc-server (crashes RPC server); probe only on startup, pre-launch, or user click.",
+  "Keep Core and Plus both warning-free under clippy --all-targets -- -D warnings.",
+  "Gate Plus-only fields/methods cleanly behind #[cfg(feature = \"plus\")].",
+  "Keep OLED Black (#000000) true black with crisp 1px outlines and no grey surface wash.",
+  "Never commit personal paths, LAN IPs, hardware names, or local scripts to Official Release."
+]
+
+[commands]
+clippy_core = "cargo clippy --all-targets -- -D warnings"
+clippy_plus = "cargo clippy --all-targets --features plus -- -D warnings"
+test_core = "cargo test"
+test_plus = "cargo test --features plus"
+build_core = "cargo build --release"
+build_plus = "cargo build --release --features plus"
+
+[[change_routes]]
+task = "Bump app version"
+files = ["Cargo.toml", "CHANGELOG.md", "REPO_INDEX.toml"]
+note = "In-app title, header badge, and YAML comment read CARGO_PKG_VERSION automatically."
+
+[[change_routes]]
+task = "Add/edit engine flags or presets"
+files = ["src/config/engine_schema/", "src/config/engine_schemas_store.rs"]
+note = "Bump schema_version in engine_schemas_store.rs when adding non-destructive migrations."
+
+[[change_routes]]
+task = "Change CLI flag generation or two-way sync"
+files = ["src/config/cli/llama_args.rs", "src/config/cli/manual_sync.rs", "src/config/cli/schema_args.rs"]
+note = "Add a contract test in tests/v1_7_contract_suite.rs."
+
+[[change_routes]]
+task = "Change llama-swap.yaml or models.ini generation"
+files = ["src/config/routing.rs"]
+note = "Preserve ${PORT}, hooks.on_startup.preload, peers, groups, and paired RPC fallback."
+
+[[change_routes]]
+task = "Add persisted config field"
+files = ["src/config/schema/mod.rs", "src/config/schema/profiles.rs", "src/config/schema/persistence.rs"]
+note = "Always annotate with #[serde(default)] for backward compatibility."
+
+[[change_routes]]
+task = "Edit Simple or Advanced Inspector UI"
+files = ["src/ui/inspector/llama_simple.rs", "src/ui/inspector/schema_simple.rs", "src/ui/inspector/advanced.rs", "src/ui/inspector/aux_pickers.rs"]
+note = "Reuse primitives from src/ui/widgets/."
+
+[[change_routes]]
+task = "Edit theme palettes, OS theme detection, or visual primitives"
+files = ["src/platform.rs", "src/ui/theme.rs", "src/ui/widgets/cards.rs", "src/ui/widgets/controls.rs", "src/ui/widgets/telemetry.rs"]
+note = "Verify OLED Black, Dark Grey, and Warm Matte Light."
+
+[[change_routes]]
+task = "Edit top header, local/remote telemetry bars, or Tools menu"
+files = ["src/ui/header/mod.rs", "src/ui/header/chrome.rs", "src/ui/header/lan_zone.rs", "src/runtime/telemetry.rs"]
+note = "Secondary node UI lives in header/lan_zone.rs behind #[cfg(feature = \"plus\")]."
+
+[[change_routes]]
+task = "Edit Routing Sets, Linked Model chips, or Model Groups sidebar"
+files = ["src/ui/sidebar.rs", "src/ui/widgets/controls.rs"]
+note = "Keep Edit Mode reorder arrows and session 1st-load override intact."
+
+[[change_routes]]
+task = "Edit Setup pages (Paths, Engines, LAN & Nodes)"
+files = ["src/ui/setup.rs", "src/ui/mod.rs"]
+note = "Appearance settings live in src/ui/mod.rs."
+
+[[change_routes]]
+task = "Edit Primary <-> Secondary LAN protocol (Plus)"
+files = ["src/runtime/node_sync.rs", "src/ui/header/lan_zone.rs", "src/ui/mod.rs"]
+note = "Preserve Bearer auth and 423 Locked lease behavior."
+
+[[files]]
+path = "src/config/cli/diff.rs"
+lines = 140
+role = "Live CLI diff engine for Code / YAML drawer"
+
+[[files]]
+path = "src/config/cli/llama_args.rs"
+lines = 973
+role = "llama.cpp Simple/Manual CLI arg, template, and models.ini section builders"
+
+[[files]]
+path = "src/config/cli/manual_sync.rs"
+lines = 848
+role = "llama.cpp Advanced-to-Simple two-way flag parser"
+
+[[files]]
+path = "src/config/cli/mod.rs"
+lines = 11
+role = "CLI builder module exports"
+
+[[files]]
+path = "src/config/cli/schema_args.rs"
+lines = 597
+role = "Schema-driven multi-engine CLI builder, two-way sync, and profile code preview"
+
+[[files]]
+path = "src/config/cli/tokenize.rs"
+lines = 107
+role = "Quoted CLI tokenizer and aux GGUF path resolution"
+
+[[files]]
+path = "src/config/engine_schema/basalt.rs"
+lines = 473
+role = "Built-in Basalt schema"
+
+[[files]]
+path = "src/config/engine_schema/generic.rs"
+lines = 26
+role = "Generic/Custom fallback engine schema"
+
+[[files]]
+path = "src/config/engine_schema/ik_llama.rs"
+lines = 412
+role = "Built-in ik_llama.cpp schema (Fused MoE/MLA/RTR/Graph Split)"
+
+[[files]]
+path = "src/config/engine_schema/llama_cpp.rs"
+lines = 26
+role = "Built-in llama.cpp schema metadata"
+
+[[files]]
+path = "src/config/engine_schema/maya.rs"
+lines = 251
+role = "Built-in Project Maya schema"
+
+[[files]]
+path = "src/config/engine_schema/mod.rs"
+lines = 80
+role = "Built-in engine schema registry (8 engines) and RustingStrata KV mode helper"
+
+[[files]]
+path = "src/config/engine_schema/polystrata.rs"
+lines = 628
+role = "Built-in PolyStrata (strata-poly) schema"
+
+[[files]]
+path = "src/config/engine_schema/rustingstrata.rs"
+lines = 863
+role = "Built-in RustingStrata schema (TurboQuant, Unified/Separate KV)"
+
+[[files]]
+path = "src/config/engine_schema/strata.rs"
+lines = 1682
+role = "Built-in Strata tiered engine schema"
+
+[[files]]
+path = "src/config/engine_schema/types.rs"
+lines = 242
+role = "Declarative EngineSchema, EngineSectionSpec, EngineOptionSpec, and Preset types"
+
+[[files]]
+path = "src/config/engine_schemas_store.rs"
+lines = 1101
+role = "Live external engine_schemas.toml loader, non-destructive migrator, and reloader"
+
+[[files]]
+path = "src/config/gguf.rs"
+lines = 343
+role = "GGUF header parser, model directory scanner, and VRAM estimator"
+
+[[files]]
+path = "src/config/help.rs"
+lines = 57
+role = "help.md parser and profile-to-help-key matching"
+
+[[files]]
+path = "src/config/mod.rs"
+lines = 1313
+role = "Config module exports and core unit tests"
+
+[[files]]
+path = "src/config/routing.rs"
+lines = 544
+role = "llama-swap.yaml and models.ini builders plus LaunchAdapterFn hook"
+
+[[files]]
+path = "src/config/schema/engines.rs"
+lines = 385
+role = "EngineFamily, EngineVersion, EnginePreset, and family migration helpers"
+
+[[files]]
+path = "src/config/schema/mod.rs"
+lines = 505
+role = "StackConfig root struct, ThemeMode, path/RPC helpers"
+
+[[files]]
+path = "src/config/schema/persistence.rs"
+lines = 381
+role = "StackConfig::load_with_hooks, save, Default, theme override, and legacy v2 migration"
+
+[[files]]
+path = "src/config/schema/portable.rs"
+lines = 72
+role = "PortableProfileBundle TOML export and import"
+
+[[files]]
+path = "src/config/schema/profiles.rs"
+lines = 345
+role = "ModelSpec, ModelProfile, ModelGroup, ModelDirs, and profile search"
+
+[[files]]
+path = "src/config/schema/routing.rs"
+lines = 325
+role = "RoutingSet, SwapPeer, SwapGroup, NodeRole, SecondaryMode, SecondaryNodeConfig"
+
+[[files]]
+path = "src/lib.rs"
+lines = 56
+role = "Public crate root and AppPatch overlay contract (Core/Plus/Personal)"
+
+[[files]]
+path = "src/main.rs"
+lines = 10
+role = "Public binary entrypoint calling run_app(AppPatch::default())"
+
+[[files]]
+path = "src/platform.rs"
+lines = 726
+role = "Cross-platform process spawn/kill, exe naming, and OS Light/Dark theme detection"
+
+[[files]]
+path = "src/runtime/console.rs"
+lines = 149
+role = "Thread-safe ring-buffered process console log stream"
+
+[[files]]
+path = "src/runtime/launcher.rs"
+lines = 1463
+role = "Process launcher/stopper for engines, llama-swap, frontend, mcpo, and companion services"
+
+[[files]]
+path = "src/runtime/mod.rs"
+lines = 431
+role = "Runtime exports and async engine --help/--version flag prober"
+
+[[files]]
+path = "src/runtime/node_sync.rs"
+lines = 824
+role = "Plus Primary <-> Secondary LAN HTTP control server/client, Bearer auth, and RPC lease locking"
+
+[[files]]
+path = "src/runtime/state.rs"
+lines = 326
+role = "running_state.toml PID tracking and orphan recovery"
+
+[[files]]
+path = "src/runtime/telemetry.rs"
+lines = 850
+role = "NVML/nvidia-smi + PDH Shared GPU telemetry, llama-swap /running poll, and on-demand RPC probe"
+
+[[files]]
+path = "src/ui/console.rs"
+lines = 247
+role = "Native secondary egui viewport windows for Engine and Frontend consoles"
+
+[[files]]
+path = "src/ui/drawer.rs"
+lines = 564
+role = "Right-side collapsible Help / Code & YAML live diff drawer"
+
+[[files]]
+path = "src/ui/fonts.rs"
+lines = 53
+role = "Bundled Inter and JetBrains Mono font registration"
+
+[[files]]
+path = "src/ui/header/chrome.rs"
+lines = 139
+role = "Compact strip card, strip buttons, and Tools dropdown button primitives"
+
+[[files]]
+path = "src/ui/header/lan_zone.rs"
+lines = 262
+role = "Plus-only Secondary node filled telemetry bars and Standby/Peer/RPC mode switcher"
+
+[[files]]
+path = "src/ui/header/mod.rs"
+lines = 817
+role = "Two-strip top header: controls, local VRAM/Shared meters, Tools popover"
+
+[[files]]
+path = "src/ui/inspector/advanced.rs"
+lines = 325
+role = "Advanced/Manual raw CLI flag editor with two-way sync controls"
+
+[[files]]
+path = "src/ui/inspector/aux_pickers.rs"
+lines = 200
+role = "Shared Context Size dropdown, format-aware model cache, and engine_schemas.toml footer"
+
+[[files]]
+path = "src/ui/inspector/llama_simple.rs"
+lines = 1269
+role = "llama.cpp Simple Mode Inspector (Hardware/MoE, Context/KV, Thinking/MTP, Samplers)"
+
+[[files]]
+path = "src/ui/inspector/mod.rs"
+lines = 8
+role = "Inspector module exports"
+
+[[files]]
+path = "src/ui/inspector/schema_simple.rs"
+lines = 735
+role = "Dynamic schema-driven Simple Mode Inspector for all non-llama.cpp engines"
+
+[[files]]
+path = "src/ui/mod.rs"
+lines = 3995
+role = "ControlCenterApp state, background poller, main 2-axis layout, Appearance & Setup views, run_app"
+
+[[files]]
+path = "src/ui/nav.rs"
+lines = 689
+role = "Collapsible left Hamburger navigation drawer"
+
+[[files]]
+path = "src/ui/setup.rs"
+lines = 1403
+role = "Setup pages: Paths & Folders, Engines & Schemas, and LAN & Nodes"
+
+[[files]]
+path = "src/ui/sidebar.rs"
+lines = 1636
+role = "Routing Sets deck, reorderable tabs, Linked Model chips, and Model Groups accordion"
+
+[[files]]
+path = "src/ui/theme.rs"
+lines = 619
+role = "OLED Black, Dark Grey, and Warm Matte Light palettes and egui Visuals setup"
+
+[[files]]
+path = "src/ui/tray.rs"
+lines = 523
+role = "Windows System Tray icon and context menu integration"
+
+[[files]]
+path = "src/ui/widgets/cards.rs"
+lines = 513
+role = "Elevated/recessed cards, badges, status pills, accordion headers, and inspector_section_with_badge"
+
+[[files]]
+path = "src/ui/widgets/controls.rs"
+lines = 793
+role = "Segmented toggles, capsule switches, hero launch button, vector mini_icon_button, and chips"
+
+[[files]]
+path = "src/ui/widgets/mod.rs"
+lines = 11
+role = "Reusable native vector UI widget kit exports"
+
+[[files]]
+path = "src/ui/widgets/rows.rs"
+lines = 255
+role = "Inspector search filter state and 2-column property/setting row layouts"
+
+[[files]]
+path = "src/ui/widgets/telemetry.rs"
+lines = 320
+role = "Filled telemetry_meter bars + sparklines, segmented vram_budget_bar, and ring-buffer helper"
+
+[[files]]
+path = "tests/v1_7_contract_suite.rs"
+lines = 233
+role = "Black-box external contract & compatibility test suite (carry forward into v2.0.0)"
+

@@ -1,0 +1,233 @@
+#![allow(clippy::field_reassign_with_default)]
+
+use ai_control_center::config::{
+    compute_cli_diff, get_engine_schema, rustingstrata_kv_is_separate, split_cli_tokens,
+    EnginePreset, EngineSchemasFile, ModelGroup, ModelProfile, NodeRole, RoutingSet, StackConfig,
+    SwapGroup, SwapPeer, ThemeMode, ALL_ENGINE_SCHEMAS,
+};
+use ai_control_center::AppPatch;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+fn sample_models_dir() -> String {
+    PathBuf::from("models").to_string_lossy().to_string()
+}
+
+#[test]
+fn app_version_reflects_cargo_pkg_version() {
+    let patch = AppPatch::default();
+    assert_eq!(
+        patch.effective_version(),
+        concat!("v", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn theme_mode_follows_system_until_overridden_and_preserves_per_theme_accents() {
+    let mut cfg = StackConfig::default();
+    assert!(!cfg.theme_user_override);
+    assert_eq!(cfg.effective_theme_mode(true), ThemeMode::Light);
+    assert_eq!(cfg.effective_theme_mode(false), ThemeMode::OledBlack);
+
+    cfg.set_accent_for_theme(ThemeMode::OledBlack, [16, 185, 129]);
+    cfg.set_accent_for_theme(ThemeMode::Light, [217, 119, 6]);
+    assert_eq!(cfg.accent_for_theme(ThemeMode::OledBlack), [16, 185, 129]);
+    assert_eq!(cfg.accent_for_theme(ThemeMode::Light), [217, 119, 6]);
+
+    cfg.theme_user_override = true;
+    cfg.theme_mode = ThemeMode::Grey;
+    assert_eq!(cfg.effective_theme_mode(true), ThemeMode::Grey);
+    assert_eq!(cfg.effective_theme_mode(false), ThemeMode::Grey);
+}
+
+#[test]
+fn config_v3_round_trip_preserves_legacy_and_v1_7_fields() {
+    let mut cfg = StackConfig::default();
+    cfg.theme_user_override = false;
+    cfg.secondary_node.host = "10.0.0.25".to_string();
+    cfg.secondary_node.rpc_port = 50052;
+    cfg.secondary_node.peer_port = 8080;
+    cfg.engine_families.clear();
+    cfg.saved_engines.push(EnginePreset {
+        label: "RustingStrata".to_string(),
+        engine_kind: "custom".to_string(),
+        dir_path: PathBuf::from("engines")
+            .join("rustingstrata")
+            .to_string_lossy()
+            .to_string(),
+        exe_name: "rustingstrata".to_string(),
+        default_args: String::new(),
+        color_rgb: Some([249, 115, 22]),
+    });
+    cfg.ensure_engine_families_migrated();
+
+    let raw = toml::to_string_pretty(&cfg).expect("serialize StackConfig");
+    let loaded: StackConfig = toml::from_str(&raw).expect("deserialize StackConfig");
+    assert_eq!(loaded.secondary_node.host, "10.0.0.25");
+    assert_eq!(loaded.secondary_node.rpc_port, 50052);
+    assert!(!loaded.theme_user_override);
+    assert!(loaded
+        .engine_families
+        .iter()
+        .any(|f| f.schema_id == "rustingstrata"));
+}
+
+#[test]
+fn all_eight_engine_schemas_exist_and_round_trip_external_toml() {
+    let expected = [
+        "llama_cpp",
+        "ik_llama",
+        "polystrata",
+        "rustingstrata",
+        "strata",
+        "basalt",
+        "maya",
+        "generic_custom",
+    ];
+    for id in expected {
+        let s = get_engine_schema(id);
+        assert_eq!(s.schema_id, id, "missing built-in schema '{id}'");
+    }
+    assert_eq!(ALL_ENGINE_SCHEMAS.len(), expected.len());
+
+    let built_in = EngineSchemasFile::built_in_default();
+    let raw = built_in.to_pretty_toml().expect("serialize engine_schemas.toml");
+    let parsed: EngineSchemasFile = toml::from_str(&raw).expect("parse engine_schemas.toml");
+    assert_eq!(parsed.schema_version, built_in.schema_version);
+    assert_eq!(parsed.engines.len(), built_in.engines.len());
+}
+
+#[test]
+fn llama_cli_builder_two_way_sync_and_diff_contract() {
+    let models_dir = sample_models_dir();
+    let mut prof = ModelProfile::default();
+    prof.single.model_rel_path = "demo-q4.gguf".to_string();
+    prof.single.alias = "demo-4b".to_string();
+    prof.single.ctx_size = 32768;
+    prof.single.fit_mode = "off".to_string();
+
+    let args = prof.build_args_with_port(&models_dir, "${PORT}");
+    assert!(args.iter().any(|a| a == "-c"));
+    assert!(args.iter().any(|a| a == "32768"));
+    assert!(args.iter().any(|a| a == "${PORT}"));
+
+    let seeded = prof.seed_advanced_flags_from_simple(&models_dir);
+    assert!(!seeded.trim().is_empty());
+    assert!(seeded.contains("-c"));
+
+    let saved = prof.clone();
+    prof.use_manual_flags = true;
+    prof.manual_flags = "-m {model} -c 65536 --host {host} --port {port}".to_string();
+    prof.sync_simple_from_manual_flags(&models_dir);
+    assert_eq!(prof.single.ctx_size, 65536);
+
+    let diff = compute_cli_diff(&prof, &saved, &models_dir);
+    assert!(diff.change_count > 0);
+}
+
+#[test]
+fn rustingstrata_kv_mode_contract_separates_unified_and_split_kv() {
+    let mut opts = BTreeMap::new();
+    assert!(!rustingstrata_kv_is_separate(&opts));
+    opts.insert("kv_mode".to_string(), "separate".to_string());
+    opts.insert("kv_k".to_string(), "q8".to_string());
+    opts.insert("kv_v".to_string(), "q4".to_string());
+    assert!(rustingstrata_kv_is_separate(&opts));
+
+    opts.insert("kv_mode".to_string(), "unified".to_string());
+    assert!(!rustingstrata_kv_is_separate(&opts));
+}
+
+#[test]
+fn routing_set_yaml_and_ini_and_rpc_peer_collision_contract() {
+    let mut cfg = StackConfig::default();
+    cfg.models_dir = sample_models_dir();
+    cfg.secondary_node.enabled = true;
+    cfg.secondary_node.role = NodeRole::Primary;
+    cfg.secondary_node.host = "10.0.0.42".to_string();
+    cfg.secondary_node.rpc_port = 50052;
+    cfg.secondary_node.peer_port = 8080;
+
+    let mut p1 = ModelProfile::default();
+    p1.id = "p-main".to_string();
+    p1.name = "Main 4B".to_string();
+    p1.single.alias = "main-4b".to_string();
+    p1.single.model_rel_path = "main-4b.gguf".to_string();
+    p1.single.ctx_size = 16384;
+    p1.single.use_rpc = true;
+
+    let mut p2 = ModelProfile::default();
+    p2.id = "p-aux".to_string();
+    p2.name = "Aux 4B".to_string();
+    p2.single.alias = "aux-4b".to_string();
+    p2.single.model_rel_path = "aux-4b.gguf".to_string();
+
+    cfg.groups = vec![ModelGroup {
+        model_title: "Demo Family".to_string(),
+        subtitle: "Contract Test".to_string(),
+        profiles: vec![p1.clone(), p2.clone()],
+    }];
+
+    let set = RoutingSet {
+        id: "set-main".to_string(),
+        name: "Main".to_string(),
+        description: "Contract routing set".to_string(),
+        mode: "llama_swap".to_string(),
+        no_models_autoload: false,
+        profile_ids: vec![p1.id.clone(), p2.id.clone()],
+        peers: vec![SwapPeer {
+            enabled: true,
+            name: "secondary".to_string(),
+            proxy: "http://10.0.0.42:8080".to_string(),
+            api_key: String::new(),
+            models: vec!["remote-4b".to_string()],
+        }],
+        concurrent_groups: vec![SwapGroup {
+            name: "keep-warm".to_string(),
+            swap: false,
+            exclusive: false,
+            persistent: true,
+            members: vec![p1.id.clone()],
+        }],
+    };
+
+    let collisions = cfg.detect_rpc_peer_collisions(&set);
+    assert!(
+        !collisions.is_empty(),
+        "expected RPC + Peer same-host collision warning"
+    );
+
+    let yaml = cfg.build_routing_set_yaml_with_options(&set, Some(true), Some(&p2.id));
+    assert!(yaml.contains("models:"));
+    assert!(yaml.contains("${PORT}"));
+    assert!(yaml.contains("peers:"));
+    assert!(yaml.contains("remote-4b"));
+    assert!(yaml.contains("groups:"));
+    assert!(yaml.contains("keep-warm"));
+    assert!(yaml.contains("aux-4b"));
+
+    let ini = cfg.build_routing_set_ini_with_options(&set, Some(false), None);
+    assert!(ini.contains("[main-4b]"));
+    assert!(ini.contains("[aux-4b]"));
+}
+
+#[test]
+fn portable_profile_toml_and_cli_tokenizer_contract() {
+    let tokens = split_cli_tokens(r#"-m "path with spaces/a.gguf" -c 32768 --jinja"#);
+    assert_eq!(
+        tokens,
+        vec!["-m", "path with spaces/a.gguf", "-c", "32768", "--jinja"]
+    );
+
+    let mut prof = ModelProfile::default();
+    prof.name = "Portable Test".to_string();
+    prof.single.model_rel_path = "subdir/model-q4.gguf".to_string();
+    prof.single.ctx_size = 24576;
+
+    let raw = prof.to_portable_toml().expect("export portable profile");
+    let imported =
+        ModelProfile::from_portable_toml(&raw, &["found/model-q4.gguf".to_string()])
+            .expect("import portable profile");
+    assert_eq!(imported.single.ctx_size, 24576);
+    assert_eq!(imported.single.model_rel_path, "found/model-q4.gguf");
+}
