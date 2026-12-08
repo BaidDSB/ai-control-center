@@ -438,6 +438,80 @@ impl CommandExtPlatform for Command {
     }
 }
 
+/// Detects whether the OS prefers a light appearance (zero extra crates).
+/// Windows reads HKCU\...\Themes\Personalize\AppsUseLightTheme via advapi32;
+/// Unix checks GTK_THEME / GNOME gsettings color-scheme, defaulting to dark (false).
+#[cfg(windows)]
+pub fn detect_system_prefers_light() -> bool {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut core::ffi::c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+    const HKEY_CURRENT_USER: isize = -2147483647_i32 as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    let sub_key: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+        .encode_utf16()
+        .collect();
+    let val_name: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+    let mut data: u32 = 0;
+    let mut data_size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub_key.as_ptr(),
+            val_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut data_size,
+        )
+    };
+    status == 0 && data == 1
+}
+
+#[cfg(unix)]
+pub fn detect_system_prefers_light() -> bool {
+    if let Ok(gtk_theme) = std::env::var("GTK_THEME") {
+        let low = gtk_theme.to_ascii_lowercase();
+        if low.contains("dark") {
+            return false;
+        }
+        if low.contains("light") {
+            return true;
+        }
+    }
+    if let Ok(out) = Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+        .output()
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        if s.contains("dark") {
+            return false;
+        }
+        if s.contains("light") || s.contains("default") {
+            if let Ok(out2) = Command::new("gsettings")
+                .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
+                .output()
+                && out2.status.success()
+            {
+                let t = String::from_utf8_lossy(&out2.stdout).to_ascii_lowercase();
+                return !t.contains("dark");
+            }
+            return s.contains("light");
+        }
+    }
+    false
+}
+
 // =========================================================================
 // PID-Based Process Verification & Process-Tree Termination (v1.1)
 // =========================================================================

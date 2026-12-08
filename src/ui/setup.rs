@@ -234,17 +234,33 @@ pub(crate) fn render_paths_setup(
                     ui.label("Frontend:");
                     ui.add(egui::DragValue::new(&mut cfg.owu_port).range(1024..=65535));
                     if cfg!(feature = "plus") {
-                        ui.checkbox(&mut cfg.enable_mcpo_toggle, "mcpo");
+                        super::widgets::capsule_toggle_labeled(
+                            ui,
+                            pal,
+                            &mut cfg.enable_mcpo_toggle,
+                            "mcpo",
+                        );
                     }
                 });
-                if ui.checkbox(&mut cfg.use_external_cmd_windows, "Use External CMD").changed() {
+                if super::widgets::capsule_toggle_labeled(
+                    ui,
+                    pal,
+                    &mut cfg.use_external_cmd_windows,
+                    "Use External CMD",
+                )
+                .changed()
+                {
                     outcome.save_note = Some("Saved console mode preference.".to_string());
                 }
                 #[cfg(windows)]
-                if ui
-                    .checkbox(&mut cfg.minimize_to_tray, "Close to System Tray")
-                    .on_hover_text("Closing the window hides AI Control Center to the Windows notification area instead of exiting.")
-                    .changed()
+                if super::widgets::capsule_toggle_labeled(
+                    ui,
+                    pal,
+                    &mut cfg.minimize_to_tray,
+                    "Close to System Tray",
+                )
+                .on_hover_text("Closing the window hides AI Control Center to the Windows notification area instead of exiting.")
+                .changed()
                 {
                     outcome.save_note = Some("Saved system tray preference.".to_string());
                 }
@@ -278,7 +294,10 @@ pub(crate) fn render_paths_setup(
                                 .inner_margin(egui::Margin::same(6))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        if ui.checkbox(&mut svc.enabled, "").on_hover_text("Show toggle pill in header").changed() {
+                                        if super::widgets::capsule_toggle(ui, pal, &mut svc.enabled)
+                                            .on_hover_text("Show toggle pill in header")
+                                            .changed()
+                                        {
                                             svc_dirty = true;
                                         }
                                         if pasteable_singleline(ui, &mut svc.name, 105.0, "Name (e.g. SearXNG)").lost_focus() {
@@ -288,7 +307,15 @@ pub(crate) fn render_paths_setup(
                                         if ui.add(egui::DragValue::new(&mut svc.check_port).speed(1.0)).changed() {
                                             svc_dirty = true;
                                         }
-                                        if ui.small_button("X").clicked() {
+                                        if super::widgets::mini_icon_button(
+                                            ui,
+                                            pal,
+                                            super::widgets::MiniIcon::Close,
+                                            true,
+                                            "Remove service",
+                                        )
+                                        .clicked()
+                                        {
                                             del_svc = Some(si);
                                         }
                                     });
@@ -363,7 +390,15 @@ pub(crate) fn render_paths_setup(
                                         if pasteable_singleline(ui, &mut sc.label, 170.0, "Button label...").lost_focus() {
                                             sc_dirty = true;
                                         }
-                                        if ui.small_button("X").clicked() {
+                                        if super::widgets::mini_icon_button(
+                                            ui,
+                                            pal,
+                                            super::widgets::MiniIcon::Close,
+                                            true,
+                                            "Remove script",
+                                        )
+                                        .clicked()
+                                        {
                                             del_sc = Some(qi);
                                         }
                                     });
@@ -788,7 +823,14 @@ pub(crate) fn render_engines_setup(
                                             );
                                         }
                                         if ver_count > 1
-                                            && ui.small_button("X").on_hover_text("Remove version").clicked()
+                                            && super::widgets::mini_icon_button(
+                                                ui,
+                                                pal,
+                                                super::widgets::MiniIcon::Close,
+                                                true,
+                                                "Remove version",
+                                            )
+                                            .clicked()
                                         {
                                             del_ver_idx = Some(vidx);
                                         }

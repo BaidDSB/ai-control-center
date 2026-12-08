@@ -128,27 +128,59 @@ pub(crate) fn render_routing_sets_card(
 
                 ui.add_space(4.0);
 
-                // Set Selector Pills + Edit Mode Add/Del
+                // Set Selector Pills + Edit Mode Reorder / Add / Del
                 let mut select_set_idx: Option<usize> = None;
+                let mut swap_set_req: Option<(usize, usize)> = None;
                 let mut del_active_set = false;
+                let set_count = cfg.routing_sets.len();
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
                     for (sidx, set) in cfg.routing_sets.iter().enumerate() {
                         let is_active = sidx == cfg.selected_set_idx;
-                        let pill = egui::Button::new(
-                            egui::RichText::new(format!("{} ({})", set.name, set.profile_ids.len()))
-                                .size(11.0)
-                                .strong()
-                                .color(if is_active {
-                                    pal.accent_text
-                                } else {
-                                    pal.btn_idle_text
-                                }),
-                        )
-                        .fill(if is_active { pal.accent } else { pal.btn_idle })
-                        .corner_radius(egui::CornerRadius::same(8));
-                        if ui.add(pill).on_hover_text(&set.description).clicked() {
-                            select_set_idx = Some(sidx);
-                        }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            if super::widgets::routing_set_pill(
+                                ui,
+                                pal,
+                                &set.name,
+                                set.profile_ids.len(),
+                                is_active,
+                                &set.description,
+                            )
+                            .clicked()
+                            {
+                                select_set_idx = Some(sidx);
+                            }
+                            if edit_mode && set_count > 1 {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    if sidx > 0
+                                        && super::widgets::mini_icon_button(
+                                            ui,
+                                            pal,
+                                            super::widgets::MiniIcon::Left,
+                                            false,
+                                            "Move Routing Set left",
+                                        )
+                                        .clicked()
+                                    {
+                                        swap_set_req = Some((sidx, sidx - 1));
+                                    }
+                                    if sidx + 1 < set_count
+                                        && super::widgets::mini_icon_button(
+                                            ui,
+                                            pal,
+                                            super::widgets::MiniIcon::Right,
+                                            false,
+                                            "Move Routing Set right",
+                                        )
+                                        .clicked()
+                                    {
+                                        swap_set_req = Some((sidx, sidx + 1));
+                                    }
+                                });
+                            }
+                        });
                     }
 
                     if edit_mode {
@@ -190,6 +222,18 @@ pub(crate) fn render_routing_sets_card(
                     cfg.selected_set_idx = sidx;
                     let _ = cfg.save();
                     *saved_cfg = cfg.clone();
+                }
+                if let Some((a, b)) = swap_set_req
+                    && a < cfg.routing_sets.len()
+                    && b < cfg.routing_sets.len()
+                {
+                    cfg.routing_sets.swap(a, b);
+                    if cfg.selected_set_idx == a {
+                        cfg.selected_set_idx = b;
+                    } else if cfg.selected_set_idx == b {
+                        cfg.selected_set_idx = a;
+                    }
+                    outcome.save_note = Some("Reordered Routing Sets.".to_string());
                 }
                 if del_active_set && cfg.routing_sets.len() > 1 {
                     let removed = cfg.routing_sets.remove(cfg.selected_set_idx);
@@ -241,7 +285,12 @@ pub(crate) fn render_routing_sets_card(
                                     );
                                 });
                             if s_mut.mode == "llama_ini" {
-                                ui.checkbox(&mut s_mut.no_models_autoload, "No Autoload");
+                                super::widgets::capsule_toggle_labeled(
+                                    ui,
+                                    pal,
+                                    &mut s_mut.no_models_autoload,
+                                    "No Autoload",
+                                );
                             }
                         });
                         ui.horizontal(|ui| {
@@ -269,7 +318,10 @@ pub(crate) fn render_routing_sets_card(
                                 let mut peer_dirty = false;
                                 for (pi, peer) in s_mut.peers.iter_mut().enumerate() {
                                     ui.horizontal_wrapped(|ui| {
-                                        if ui.checkbox(&mut peer.enabled, "").changed() {
+                                        if super::widgets::capsule_toggle(ui, pal, &mut peer.enabled)
+                                            .on_hover_text("Enable or disable this peer")
+                                            .changed()
+                                        {
                                             peer_dirty = true;
                                         }
                                         ui.label("Name:");
@@ -280,7 +332,15 @@ pub(crate) fn render_routing_sets_card(
                                         if pasteable_singleline(ui, &mut peer.proxy, 165.0, "http://10.0.0.20:8080").lost_focus() {
                                             peer_dirty = true;
                                         }
-                                        if ui.small_button("X").on_hover_text("Remove peer").clicked() {
+                                        if super::widgets::mini_icon_button(
+                                            ui,
+                                            pal,
+                                            super::widgets::MiniIcon::Close,
+                                            true,
+                                            "Remove peer",
+                                        )
+                                        .clicked()
+                                        {
                                             del_peer = Some(pi);
                                         }
                                     });
@@ -376,25 +436,33 @@ pub(crate) fn render_routing_sets_card(
                                         if pasteable_singleline(ui, &mut grp.name, 110.0, "concurrent").lost_focus() {
                                             grp_dirty = true;
                                         }
-                                        if ui.checkbox(&mut grp.swap, "swap")
+                                        if super::widgets::capsule_toggle_labeled(ui, pal, &mut grp.swap, "swap")
                                             .on_hover_text("false = keep members loaded concurrently; true = one member at a time.")
                                             .changed()
                                         {
                                             grp_dirty = true;
                                         }
-                                        if ui.checkbox(&mut grp.exclusive, "exclusive")
+                                        if super::widgets::capsule_toggle_labeled(ui, pal, &mut grp.exclusive, "exclusive")
                                             .on_hover_text("true = loading this group unloads other groups.")
                                             .changed()
                                         {
                                             grp_dirty = true;
                                         }
-                                        if ui.checkbox(&mut grp.persistent, "persistent")
+                                        if super::widgets::capsule_toggle_labeled(ui, pal, &mut grp.persistent, "persistent")
                                             .on_hover_text("true = other groups will not unload members of this group.")
                                             .changed()
                                         {
                                             grp_dirty = true;
                                         }
-                                        if ui.small_button("X").on_hover_text("Remove group").clicked() {
+                                        if super::widgets::mini_icon_button(
+                                            ui,
+                                            pal,
+                                            super::widgets::MiniIcon::Close,
+                                            true,
+                                            "Remove group",
+                                        )
+                                        .clicked()
+                                        {
                                             del_grp = Some(gi);
                                         }
                                     });
@@ -617,128 +685,63 @@ pub(crate) fn render_routing_sets_card(
                                         let ecol =
                                             engine_badge_color_for(&eng_lbl, &cfg.saved_engines);
                                         let is_cur = cur_selected_pid == *pid;
-                                        let star = if is_default { "* " } else { "" };
-
-                                        let mut job = egui::text::LayoutJob::default();
-                                        job.append(
-                                            &format!("{star}{short_label}"),
-                                            0.0,
-                                            egui::TextFormat {
-                                                font_id: egui::FontId::proportional(11.5),
-                                                color: pal.text,
-                                                ..Default::default()
-                                            },
-                                        );
-                                        if is_init {
-                                            job.append(
-                                                "  1st",
-                                                0.0,
-                                                egui::TextFormat {
-                                                    font_id: egui::FontId::proportional(10.0),
-                                                    color: if edit_mode { pal.edit_hl } else { pal.accent },
-                                                    ..Default::default()
-                                                },
-                                            );
-                                        }
-                                        job.append(
-                                            &format!("\n[{eng_lbl}]"),
-                                            0.0,
-                                            egui::TextFormat {
-                                                font_id: egui::FontId::proportional(10.0),
-                                                color: ecol,
-                                                ..Default::default()
-                                            },
-                                        );
-                                        if chip_use_rpc {
-                                            let rpc_green = if is_light {
-                                                egui::Color32::from_rgb(14, 124, 78)
-                                            } else {
-                                                egui::Color32::from_rgb(52, 211, 153)
-                                            };
-                                            let local_hl = if is_light {
-                                                egui::Color32::from_rgb(8, 120, 145)
-                                            } else {
-                                                egui::Color32::from_rgb(34, 211, 238)
-                                            };
-                                            if chip_pair_name.is_some() {
-                                                job.append(
-                                                    "  RPC",
-                                                    0.0,
-                                                    egui::TextFormat {
-                                                        font_id: egui::FontId::proportional(10.0),
-                                                        color: if rpc_is_up { rpc_green } else { pal.muted },
-                                                        ..Default::default()
-                                                    },
-                                                );
-                                                job.append(
-                                                    " \u{21C4} ",
-                                                    0.0,
-                                                    egui::TextFormat {
-                                                        font_id: egui::FontId::proportional(10.0),
-                                                        color: pal.muted,
-                                                        ..Default::default()
-                                                    },
-                                                );
-                                                job.append(
-                                                    "Local",
-                                                    0.0,
-                                                    egui::TextFormat {
-                                                        font_id: egui::FontId::proportional(10.0),
-                                                        color: if rpc_is_up { pal.muted } else { local_hl },
-                                                        ..Default::default()
-                                                    },
-                                                );
-                                            } else {
-                                                let tag = if chip_strict { "  RPC*" } else { "  RPC" };
-                                                job.append(
-                                                    tag,
-                                                    0.0,
-                                                    egui::TextFormat {
-                                                        font_id: egui::FontId::proportional(10.0),
-                                                        color: if rpc_is_up { rpc_green } else { pal.muted },
-                                                        ..Default::default()
-                                                    },
-                                                );
-                                            }
-                                        }
-
-                                        let chip_fill =
-                                            if is_cur { pal.item_sel_bg } else { pal.code_bg };
-                                        let chip_stroke = if is_init {
-                                            egui::Stroke::new(
-                                                2.0,
-                                                if edit_mode { pal.edit_hl } else { pal.accent },
-                                            )
-                                        } else if is_cur {
-                                            egui::Stroke::new(1.5, pal.item_sel_border)
-                                        } else {
-                                            egui::Stroke::new(1.0, ecol)
+                                        let chip_spec = super::widgets::LinkedChipSpec {
+                                            label: &short_label,
+                                            engine_label: &eng_lbl,
+                                            engine_color: ecol,
+                                            is_default,
+                                            is_init,
+                                            is_selected: is_cur,
+                                            edit_mode,
+                                            use_rpc: chip_use_rpc,
+                                            rpc_online: rpc_is_up,
+                                            rpc_strict: chip_strict,
+                                            has_pair: chip_pair_name.is_some(),
+                                            hover_tip: &hover_tip,
                                         };
 
                                         ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 2.0;
-                                            let chip_btn = egui::Button::new(job)
-                                                .fill(chip_fill)
-                                                .stroke(chip_stroke)
-                                                .corner_radius(egui::CornerRadius::same(7));
-                                            if ui.add(chip_btn).on_hover_text(hover_tip).clicked() {
+                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                            if super::widgets::linked_model_chip(ui, pal, &chip_spec)
+                                                .clicked()
+                                            {
                                                 jump_to_pid = Some(pid.clone());
                                             }
                                             if edit_mode {
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 3.0;
-                                                    if li > 0 && ui.small_button("<").clicked() {
+                                                    if li > 0
+                                                        && super::widgets::mini_icon_button(
+                                                            ui,
+                                                            pal,
+                                                            super::widgets::MiniIcon::Left,
+                                                            false,
+                                                            "Move profile left",
+                                                        )
+                                                        .clicked()
+                                                    {
                                                         move_link_req = Some((li, li - 1));
                                                     }
                                                     if li + 1 < lcount
-                                                        && ui.small_button(">").clicked()
+                                                        && super::widgets::mini_icon_button(
+                                                            ui,
+                                                            pal,
+                                                            super::widgets::MiniIcon::Right,
+                                                            false,
+                                                            "Move profile right",
+                                                        )
+                                                        .clicked()
                                                     {
                                                         move_link_req = Some((li, li + 1));
                                                     }
-                                                    if ui
-                                                        .small_button("x")
-                                                        .on_hover_text("Unlink")
-                                                        .clicked()
+                                                    if super::widgets::mini_icon_button(
+                                                        ui,
+                                                        pal,
+                                                        super::widgets::MiniIcon::Close,
+                                                        true,
+                                                        "Unlink profile from set",
+                                                    )
+                                                    .clicked()
                                                     {
                                                         unlink_req = Some(li);
                                                     }
@@ -880,10 +883,14 @@ pub(crate) fn render_model_groups_accordion(
                         "Search model groups or sub-profiles...",
                     );
                     if !drafts.search_query.is_empty()
-                        && ui
-                            .small_button("X")
-                            .on_hover_text("Clear search filter")
-                            .clicked()
+                        && super::widgets::mini_icon_button(
+                            ui,
+                            pal,
+                            super::widgets::MiniIcon::Close,
+                            false,
+                            "Clear search filter",
+                        )
+                        .clicked()
                     {
                         drafts.search_query.clear();
                     }

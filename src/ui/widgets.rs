@@ -808,6 +808,19 @@ pub(crate) fn inspector_section(
     default_open: bool,
     add_body: impl FnOnce(&mut egui::Ui),
 ) {
+    inspector_section_with_badge(ui, pal, id_salt, title, default_open, None, add_body);
+}
+
+/// Collapsible Inspector section with an optional right-aligned status pill (e.g. "Active" or "3 tuned").
+pub(crate) fn inspector_section_with_badge(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    default_open: bool,
+    badge: Option<(&str, egui::Color32)>,
+    add_body: impl FnOnce(&mut egui::Ui),
+) {
     let state_id = ui.make_persistent_id(("cc_insp_sec_open", &id_salt));
     let search_active = !active_inspector_search_query(ui.ctx()).is_empty();
     let stored_open = ui
@@ -854,7 +867,11 @@ pub(crate) fn inspector_section(
                 );
             }
 
-            let dot_col = if is_open { pal.accent } else { pal.muted };
+            let dot_col = if is_open || badge.is_some() {
+                badge.map(|(_, c)| c).unwrap_or(pal.accent)
+            } else {
+                pal.muted
+            };
             ui.painter().circle_filled(
                 egui::pos2(hdr_rect.left() + 5.0, hdr_rect.center().y),
                 2.2,
@@ -876,6 +893,40 @@ pub(crate) fn inspector_section(
                 g,
                 title_col,
             );
+
+            if let Some((b_txt, b_col)) = badge {
+                let bg_gal = ui.painter().layout_no_wrap(
+                    b_txt.to_string(),
+                    egui::FontId::new(9.5, semibold_family()),
+                    b_col,
+                );
+                let bw = bg_gal.size().x + 12.0;
+                let bh = 16.0;
+                let br = egui::Rect::from_min_size(
+                    egui::pos2(hdr_rect.right() - 20.0 - bw, hdr_rect.center().y - bh * 0.5),
+                    egui::vec2(bw, bh),
+                );
+                let bfill = if pal.is_oled {
+                    egui::Color32::BLACK
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(b_col.r(), b_col.g(), b_col.b(), 26)
+                };
+                ui.painter().rect_filled(br, egui::CornerRadius::same(8), bfill);
+                ui.painter().rect_stroke(
+                    br,
+                    egui::CornerRadius::same(8),
+                    egui::Stroke::new(
+                        1.0,
+                        egui::Color32::from_rgba_unmultiplied(b_col.r(), b_col.g(), b_col.b(), 150),
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().galley(
+                    egui::pos2(br.center().x - bg_gal.size().x * 0.5, br.center().y - bg_gal.size().y * 0.5),
+                    bg_gal,
+                    b_col,
+                );
+            }
 
             let chev_col = if hovered || is_open {
                 pal.accent
@@ -1314,4 +1365,504 @@ mod tests {
         assert!(buf.iter().all(|&v| (0.0..=1.0).contains(&v)));
         assert_eq!(*buf.last().unwrap(), 1.0);
     }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MiniIcon {
+    Left,
+    Right,
+    Close,
+}
+
+/// Crisp painted vector micro-button (arrows and close icon) replacing raw ASCII `<` `>` `X` buttons.
+pub(crate) fn mini_icon_button(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    icon: MiniIcon,
+    danger: bool,
+    hover_text: &str,
+) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(19.0, 19.0), egui::Sense::click());
+    if !hover_text.is_empty() {
+        resp = resp.on_hover_text(hover_text);
+    }
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let hov_t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("mini_hov"), hovered, 0.08);
+        let active_col = if danger {
+            egui::Color32::from_rgb(239, 68, 68)
+        } else {
+            pal.accent
+        };
+        let fill = if pal.is_oled {
+            if hov_t > 0.02 {
+                egui::Color32::from_rgba_unmultiplied(
+                    active_col.r(),
+                    active_col.g(),
+                    active_col.b(),
+                    (hov_t * 34.0) as u8,
+                )
+            } else {
+                egui::Color32::BLACK
+            }
+        } else if hov_t > 0.02 {
+            super::theme::blend_color(pal.btn_idle, active_col, 0.16 * hov_t)
+        } else {
+            pal.btn_idle
+        };
+        let border = if hovered { active_col } else { pal.item_border };
+        let fg = if hovered {
+            active_col
+        } else if danger {
+            super::theme::blend_color(pal.muted, active_col, 0.55)
+        } else {
+            pal.text
+        };
+
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(5), fill);
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(5),
+            egui::Stroke::new(if hovered { 1.15 } else { 1.0 }, border),
+            egui::StrokeKind::Inside,
+        );
+
+        let c = rect.center();
+        let stroke = egui::Stroke::new(1.5, fg);
+        match icon {
+            MiniIcon::Left => {
+                ui.painter().line_segment(
+                    [egui::pos2(c.x + 1.8, c.y - 3.6), egui::pos2(c.x - 2.0, c.y)],
+                    stroke,
+                );
+                ui.painter().line_segment(
+                    [egui::pos2(c.x - 2.0, c.y), egui::pos2(c.x + 1.8, c.y + 3.6)],
+                    stroke,
+                );
+            }
+            MiniIcon::Right => {
+                ui.painter().line_segment(
+                    [egui::pos2(c.x - 1.8, c.y - 3.6), egui::pos2(c.x + 2.0, c.y)],
+                    stroke,
+                );
+                ui.painter().line_segment(
+                    [egui::pos2(c.x + 2.0, c.y), egui::pos2(c.x - 1.8, c.y + 3.6)],
+                    stroke,
+                );
+            }
+            MiniIcon::Close => {
+                let d = 3.1;
+                ui.painter().line_segment(
+                    [egui::pos2(c.x - d, c.y - d), egui::pos2(c.x + d, c.y + d)],
+                    stroke,
+                );
+                ui.painter().line_segment(
+                    [egui::pos2(c.x + d, c.y - d), egui::pos2(c.x - d, c.y + d)],
+                    stroke,
+                );
+            }
+        }
+    }
+    resp
+}
+
+/// Sleek Routing Set selector pill with integrated count micro-badge.
+pub(crate) fn routing_set_pill(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    name: &str,
+    count: usize,
+    active: bool,
+    hover_text: &str,
+) -> egui::Response {
+    let name_font = egui::FontId::new(11.0, super::fonts::semibold_family());
+    let cnt_font = egui::FontId::new(9.5, egui::FontFamily::Monospace);
+    let g_name = ui
+        .painter()
+        .layout_no_wrap(name.to_string(), name_font.clone(), pal.text);
+    let g_cnt = ui
+        .painter()
+        .layout_no_wrap(count.to_string(), cnt_font.clone(), pal.text);
+
+    let cnt_pill_w = (g_cnt.size().x + 8.0).max(16.0);
+    let total_w = g_name.size().x + 16.0 + 6.0 + cnt_pill_w + 4.0;
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(total_w, 24.0), egui::Sense::click());
+    if !hover_text.is_empty() {
+        resp = resp.on_hover_text(hover_text);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let hov_t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("rset_hov"), hovered, 0.08);
+        let fill = if pal.is_oled {
+            if hovered && !active {
+                egui::Color32::from_rgba_unmultiplied(
+                    pal.accent.r(),
+                    pal.accent.g(),
+                    pal.accent.b(),
+                    (hov_t * 24.0) as u8,
+                )
+            } else {
+                egui::Color32::BLACK
+            }
+        } else if active {
+            super::theme::blend_color(pal.accent, egui::Color32::WHITE, 0.06 * hov_t)
+        } else if hovered {
+            pal.row_hover
+        } else {
+            pal.btn_idle
+        };
+
+        let border = if active {
+            pal.accent
+        } else if hovered {
+            super::theme::blend_color(pal.item_border, pal.accent, 0.65)
+        } else {
+            pal.item_border
+        };
+
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(8), fill);
+        if pal.is_oled || !active {
+            ui.painter().rect_stroke(
+                rect,
+                egui::CornerRadius::same(8),
+                egui::Stroke::new(if active { 1.35 } else { 1.0 }, border),
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            let y = rect.top() + 1.0;
+            ui.painter().line_segment(
+                [egui::pos2(rect.left() + 7.0, y), egui::pos2(rect.right() - 7.0, y)],
+                egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 65)),
+            );
+        }
+
+        let fg = if active {
+            if pal.is_oled {
+                pal.accent
+            } else {
+                pal.accent_text
+            }
+        } else if hovered || pal.is_oled {
+            pal.text
+        } else {
+            pal.btn_idle_text
+        };
+        let gn = ui
+            .painter()
+            .layout_no_wrap(name.to_string(), name_font, fg);
+        ui.painter().galley(
+            egui::pos2(rect.left() + 9.0, rect.center().y - gn.size().y * 0.5),
+            gn,
+            fg,
+        );
+
+        let cnt_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - cnt_pill_w - 5.0, rect.center().y - 7.5),
+            egui::vec2(cnt_pill_w, 15.0),
+        );
+        let cnt_bg = if pal.is_oled {
+            egui::Color32::BLACK
+        } else if active {
+            egui::Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 36)
+        } else {
+            pal.well_bg
+        };
+        ui.painter()
+            .rect_filled(cnt_rect, egui::CornerRadius::same(7), cnt_bg);
+        if pal.is_oled {
+            ui.painter().rect_stroke(
+                cnt_rect,
+                egui::CornerRadius::same(7),
+                egui::Stroke::new(
+                    1.0,
+                    if active {
+                        pal.accent
+                    } else {
+                        pal.item_border
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let cnt_fg = if active { fg } else { pal.muted };
+        let gc = ui
+            .painter()
+            .layout_no_wrap(count.to_string(), cnt_font, cnt_fg);
+        ui.painter().galley(
+            egui::pos2(
+                cnt_rect.center().x - gc.size().x * 0.5,
+                cnt_rect.center().y - gc.size().y * 0.5,
+            ),
+            gc,
+            cnt_fg,
+        );
+    }
+    resp
+}
+
+pub(crate) struct LinkedChipSpec<'a> {
+    pub label: &'a str,
+    pub engine_label: &'a str,
+    pub engine_color: egui::Color32,
+    pub is_default: bool,
+    pub is_init: bool,
+    pub is_selected: bool,
+    pub edit_mode: bool,
+    pub use_rpc: bool,
+    pub rpc_online: bool,
+    pub rpc_strict: bool,
+    pub has_pair: bool,
+    pub hover_tip: &'a str,
+}
+
+/// Bespoke Routing Set linked-model chip with 5px engine dot and micro-pills for Default / 1st / RPC.
+pub(crate) fn linked_model_chip(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    spec: &LinkedChipSpec<'_>,
+) -> egui::Response {
+    let title_font = egui::FontId::new(11.3, super::fonts::semibold_family());
+    let sub_font = egui::FontId::new(9.8, egui::FontFamily::Proportional);
+    let badge_font = egui::FontId::new(8.8, super::fonts::semibold_family());
+
+    let g_title = ui
+        .painter()
+        .layout_no_wrap(spec.label.to_string(), title_font.clone(), pal.text);
+    let g_eng = ui
+        .painter()
+        .layout_no_wrap(spec.engine_label.to_string(), sub_font.clone(), spec.engine_color);
+
+    let init_w = if spec.is_init { 26.0 } else { 0.0 };
+    let def_w = if spec.is_default { 10.0 } else { 0.0 };
+    let row1_w = def_w + g_title.size().x + if spec.is_init { 6.0 + init_w } else { 0.0 };
+
+    let rpc_txt = if !spec.use_rpc {
+        ""
+    } else if spec.has_pair {
+        if spec.rpc_online {
+            "RPC \u{21C4} Local"
+        } else {
+            "Local (Twin)"
+        }
+    } else if spec.rpc_strict {
+        "RPC*"
+    } else {
+        "RPC"
+    };
+    let g_rpc = if rpc_txt.is_empty() {
+        None
+    } else {
+        Some(
+            ui.painter()
+                .layout_no_wrap(rpc_txt.to_string(), badge_font.clone(), pal.text),
+        )
+    };
+    let rpc_w = g_rpc.as_ref().map(|g| g.size().x + 12.0).unwrap_or(0.0);
+    let row2_w = 10.0 + g_eng.size().x + if rpc_w > 0.0 { 7.0 + rpc_w } else { 0.0 };
+
+    let w = row1_w.max(row2_w) + 18.0;
+    let h = 38.0;
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    if !spec.hover_tip.is_empty() {
+        resp = resp.on_hover_text(spec.hover_tip);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let hov_t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("lchip_hov"), hovered, 0.08);
+        let init_col = if spec.edit_mode {
+            pal.edit_hl
+        } else {
+            pal.accent
+        };
+
+        let fill = if pal.is_oled {
+            if hovered {
+                egui::Color32::from_rgba_unmultiplied(
+                    spec.engine_color.r(),
+                    spec.engine_color.g(),
+                    spec.engine_color.b(),
+                    (hov_t * 20.0) as u8,
+                )
+            } else {
+                egui::Color32::BLACK
+            }
+        } else if spec.is_selected {
+            pal.item_sel_bg
+        } else if hovered {
+            pal.row_hover
+        } else {
+            pal.well_bg
+        };
+
+        let stroke = if spec.is_init {
+            egui::Stroke::new(1.75, init_col)
+        } else if spec.is_selected {
+            egui::Stroke::new(1.35, pal.item_sel_border)
+        } else if hovered {
+            egui::Stroke::new(1.15, spec.engine_color)
+        } else {
+            egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgba_unmultiplied(
+                    spec.engine_color.r(),
+                    spec.engine_color.g(),
+                    spec.engine_color.b(),
+                    if pal.is_oled { 145 } else { 115 },
+                ),
+            )
+        };
+
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(8), fill);
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(8),
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+
+        // Row 1: optional default indicator dot + alias + optional 1st micro-pill
+        let mut x1 = rect.left() + 9.0;
+        let y1 = rect.top() + 12.0;
+        if spec.is_default {
+            ui.painter().circle_filled(
+                egui::pos2(x1 + 2.5, y1),
+                2.5,
+                if spec.is_init { init_col } else { pal.muted },
+            );
+            x1 += 9.5;
+        }
+        let gt = ui
+            .painter()
+            .layout_no_wrap(spec.label.to_string(), title_font, pal.text);
+        ui.painter()
+            .galley(egui::pos2(x1, y1 - gt.size().y * 0.5), gt, pal.text);
+
+        if spec.is_init {
+            let b_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - 8.0 - 24.0, y1 - 7.0),
+                egui::vec2(24.0, 14.0),
+            );
+            let b_fill = if pal.is_oled {
+                egui::Color32::BLACK
+            } else {
+                init_col
+            };
+            let b_fg = if pal.is_oled {
+                init_col
+            } else {
+                super::theme::contrast_on(init_col)
+            };
+            ui.painter()
+                .rect_filled(b_rect, egui::CornerRadius::same(7), b_fill);
+            if pal.is_oled {
+                ui.painter().rect_stroke(
+                    b_rect,
+                    egui::CornerRadius::same(7),
+                    egui::Stroke::new(1.0, init_col),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let g1 = ui
+                .painter()
+                .layout_no_wrap("1st".to_string(), badge_font.clone(), b_fg);
+            ui.painter().galley(
+                egui::pos2(
+                    b_rect.center().x - g1.size().x * 0.5,
+                    b_rect.center().y - g1.size().y * 0.5,
+                ),
+                g1,
+                b_fg,
+            );
+        }
+
+        // Row 2: 5px engine-color dot + clean engine label + optional RPC micro-pill
+        let y2 = rect.bottom() - 10.5;
+        let dot_c = egui::pos2(rect.left() + 11.5, y2);
+        ui.painter().circle_filled(
+            dot_c,
+            4.5,
+            egui::Color32::from_rgba_unmultiplied(
+                spec.engine_color.r(),
+                spec.engine_color.g(),
+                spec.engine_color.b(),
+                42,
+            ),
+        );
+        ui.painter().circle_filled(dot_c, 2.5, spec.engine_color);
+
+        let ge = ui.painter().layout_no_wrap(
+            spec.engine_label.to_string(),
+            sub_font,
+            if pal.is_light {
+                super::theme::blend_color(pal.text, spec.engine_color, 0.55)
+            } else {
+                spec.engine_color
+            },
+        );
+        let eng_x = rect.left() + 19.0;
+        let eng_right = eng_x + ge.size().x;
+        ui.painter()
+            .galley(egui::pos2(eng_x, y2 - ge.size().y * 0.5), ge, spec.engine_color);
+
+        if let Some(g_r) = g_rpc {
+            let rpc_col = if spec.rpc_online {
+                if pal.is_light {
+                    egui::Color32::from_rgb(14, 124, 78)
+                } else {
+                    egui::Color32::from_rgb(52, 211, 153)
+                }
+            } else if spec.has_pair {
+                if pal.is_light {
+                    egui::Color32::from_rgb(8, 120, 145)
+                } else {
+                    egui::Color32::from_rgb(34, 211, 238)
+                }
+            } else {
+                pal.muted
+            };
+            let pr_w = g_r.size().x + 10.0;
+            let pr = egui::Rect::from_min_size(
+                egui::pos2((eng_right + 6.0).min(rect.right() - 8.0 - pr_w), y2 - 6.5),
+                egui::vec2(pr_w, 13.0),
+            );
+            let pr_fill = if pal.is_oled {
+                egui::Color32::BLACK
+            } else {
+                egui::Color32::from_rgba_unmultiplied(rpc_col.r(), rpc_col.g(), rpc_col.b(), 26)
+            };
+            ui.painter()
+                .rect_filled(pr, egui::CornerRadius::same(6), pr_fill);
+            ui.painter().rect_stroke(
+                pr,
+                egui::CornerRadius::same(6),
+                egui::Stroke::new(
+                    0.9,
+                    egui::Color32::from_rgba_unmultiplied(rpc_col.r(), rpc_col.g(), rpc_col.b(), 145),
+                ),
+                egui::StrokeKind::Inside,
+            );
+            let gr2 = ui
+                .painter()
+                .layout_no_wrap(rpc_txt.to_string(), badge_font, rpc_col);
+            ui.painter().galley(
+                egui::pos2(
+                    pr.center().x - gr2.size().x * 0.5,
+                    pr.center().y - gr2.size().y * 0.5,
+                ),
+                gr2,
+                rpc_col,
+            );
+        }
+    }
+    resp
 }

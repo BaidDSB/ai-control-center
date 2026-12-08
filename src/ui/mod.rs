@@ -122,6 +122,10 @@ struct ControlCenterApp {
     last_tele_seq: u64,
     vram_history: Vec<f32>,
     shared_history: Vec<f32>,
+    #[cfg(feature = "plus")]
+    remote_vram_history: Vec<f32>,
+    #[cfg(feature = "plus")]
+    remote_shared_history: Vec<f32>,
     show_tools_menu: bool,
     right_drawer: Option<RightDrawerTab>,
     code_scope: CodePreviewScope,
@@ -181,6 +185,8 @@ impl ControlCenterApp {
                     cfg.secondary_node.host = host;
                     cfg.secondary_node.rpc_port = port;
                 }
+        let sys_light = platform::detect_system_prefers_light();
+        cfg.theme_mode = cfg.effective_theme_mode(sys_light);
         cfg.accent_rgb = cfg.accent_for_theme(cfg.theme_mode);
         let saved_cfg = cfg.clone();
         let scanned_models = scan_gguf_models(&cfg.models_dir);
@@ -397,6 +403,10 @@ impl ControlCenterApp {
          last_tele_seq: 0,
          vram_history: Vec::with_capacity(24),
          shared_history: Vec::with_capacity(24),
+         #[cfg(feature = "plus")]
+         remote_vram_history: Vec::with_capacity(24),
+         #[cfg(feature = "plus")]
+         remote_shared_history: Vec::with_capacity(24),
          show_tools_menu: false,
          right_drawer: None,
          code_scope: CodePreviewScope::RoutingSet,
@@ -1132,18 +1142,48 @@ impl eframe::App for ControlCenterApp {
             .get(self.cfg.selected_set_idx)
             .and_then(|s| self.session_initial_pid.get(&s.id).map(|id| id.as_str()));
         let tele_tick = self.current_telemetry();
-        if tele_tick.poll_seq != self.last_tele_seq
-            && let Some(ref gpu) = tele_tick.gpu_vram
-        {
+        if tele_tick.poll_seq != self.last_tele_seq {
             self.last_tele_seq = tele_tick.poll_seq;
-            push_telemetry_sample(&mut self.vram_history, gpu.usage_ratio() as f32, 24);
-            if let Some(sh_used) = gpu.shared_used_mib {
-                let sh_ratio = if let Some(st) = gpu.shared_total_mib.filter(|&v| v > 0) {
-                    sh_used as f32 / st as f32
-                } else {
-                    sh_used as f32 / 4096.0
-                };
-                push_telemetry_sample(&mut self.shared_history, sh_ratio, 24);
+            if let Some(ref gpu) = tele_tick.gpu_vram {
+                push_telemetry_sample(&mut self.vram_history, gpu.usage_ratio() as f32, 24);
+                if let Some(sh_used) = gpu.shared_used_mib {
+                    let sh_ratio = if let Some(st) = gpu.shared_total_mib.filter(|&v| v > 0) {
+                        sh_used as f32 / st as f32
+                    } else {
+                        sh_used as f32 / 4096.0
+                    };
+                    push_telemetry_sample(&mut self.shared_history, sh_ratio, 24);
+                }
+            }
+            if !self.cfg.theme_user_override {
+                let want_mode = self
+                    .cfg
+                    .effective_theme_mode(platform::detect_system_prefers_light());
+                if want_mode != self.cfg.theme_mode {
+                    self.cfg.theme_mode = want_mode;
+                    self.cfg.accent_rgb = self.cfg.accent_for_theme(want_mode);
+                    self.saved_cfg.theme_mode = want_mode;
+                    self.saved_cfg.accent_rgb = self.cfg.accent_rgb;
+                }
+            }
+            #[cfg(feature = "plus")]
+            if let Some(rem) = self.current_remote_status() {
+                if rem.vram_total_mib > 0 {
+                    let r_ratio =
+                        (rem.vram_used_mib as f32 / rem.vram_total_mib as f32).clamp(0.0, 1.0);
+                    push_telemetry_sample(&mut self.remote_vram_history, r_ratio, 24);
+                }
+                if let Some(su) = rem.shared_used_mib {
+                    let s_ratio = if let Some(st) = rem.shared_total_mib.filter(|&v| v > 0) {
+                        su as f32 / st as f32
+                    } else {
+                        su as f32 / 4096.0
+                    };
+                    push_telemetry_sample(&mut self.remote_shared_history, s_ratio, 24);
+                }
+            } else {
+                self.remote_vram_history.clear();
+                self.remote_shared_history.clear();
             }
         }
         let live_rpc_online = tele_tick.rpc_online;
@@ -1965,17 +2005,35 @@ impl eframe::App for ControlCenterApp {
                                                                     16, 185, 129,
                                                                 )
                                                             };
-                                                            let save_btn = if pal.is_oled {
+                                                            let save_lbl = if has_unsaved {
+                                                                "\u{2022} Save Changes"
+                                                            } else {
+                                                                "Save Changes"
+                                                            };
+                                                            let save_btn = if !has_unsaved {
                                                                 egui::Button::new(
-                                                                    egui::RichText::new(
-                                                                        "Save Changes",
-                                                                    )
-                                                                    .family(semibold_family())
-                                                                    .color(save_accent),
+                                                                    egui::RichText::new(save_lbl)
+                                                                        .family(semibold_family())
+                                                                        .color(pal.muted),
+                                                                )
+                                                                .fill(if pal.is_oled {
+                                                                    egui::Color32::BLACK
+                                                                } else {
+                                                                    pal.btn_idle
+                                                                })
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.0,
+                                                                    pal.item_border,
+                                                                ))
+                                                            } else if pal.is_oled {
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(save_lbl)
+                                                                        .family(semibold_family())
+                                                                        .color(save_accent),
                                                                 )
                                                                 .fill(egui::Color32::BLACK)
                                                                 .stroke(egui::Stroke::new(
-                                                                    1.3,
+                                                                    1.35,
                                                                     save_accent,
                                                                 ))
                                                             } else {
@@ -1987,16 +2045,19 @@ impl eframe::App for ControlCenterApp {
                                                                     )
                                                                 };
                                                                 egui::Button::new(
-                                                                    egui::RichText::new(
-                                                                        "Save Changes",
-                                                                    )
-                                                                    .family(semibold_family())
-                                                                    .color(contrast_on(fill)),
+                                                                    egui::RichText::new(save_lbl)
+                                                                        .family(semibold_family())
+                                                                        .color(contrast_on(fill)),
                                                                 )
                                                                 .fill(fill)
                                                             };
                                                             if ui
-                                                                .add_sized([96.0, 22.0], save_btn)
+                                                                .add_sized([104.0, 22.0], save_btn)
+                                                                .on_hover_text(if has_unsaved {
+                                                                    "Unsaved edits pending - click to save config & sync live llama-swap.yaml."
+                                                                } else {
+                                                                    "All changes saved (click anytime to force-save & re-sync)."
+                                                                })
                                                                 .clicked()
                                                             {
                                                                 trigger_save_msg = Some(
@@ -3142,34 +3203,67 @@ impl eframe::App for ControlCenterApp {
                                             ui.separator();
                                             ui.add_space(6.0);
 
+                                            #[derive(Clone, Copy, PartialEq, Eq)]
+                                            enum ThemeChoice {
+                                                System,
+                                                OledBlack,
+                                                Grey,
+                                                Light,
+                                            }
                                             let mut theme_changed = false;
                                             fluent_setting_row(
                                                 ui,
                                                 pal,
                                                 "Surface Theme",
-                                                "OLED Black (#000000), 4-layer Dark Grey, or Warm Matte Light.",
+                                                "System follows OS (Light -> Warm Matte Light, Dark -> OLED Black), or lock a fixed theme once.",
                                                 |ui| {
                                                     let prev_mode = self.cfg.theme_mode;
+                                                    let mut choice = if !self.cfg.theme_user_override {
+                                                        ThemeChoice::System
+                                                    } else {
+                                                        match self.cfg.theme_mode {
+                                                            ThemeMode::OledBlack => ThemeChoice::OledBlack,
+                                                            ThemeMode::Grey => ThemeChoice::Grey,
+                                                            ThemeMode::Light => ThemeChoice::Light,
+                                                        }
+                                                    };
                                                     if segmented_toggle(
                                                         ui,
                                                         pal,
-                                                        &mut self.cfg.theme_mode,
+                                                        &mut choice,
                                                         &[
-                                                            (
-                                                                ThemeMode::OledBlack,
-                                                                "OLED Black (#000)",
-                                                            ),
-                                                            (ThemeMode::Grey, "Dark Grey"),
-                                                            (
-                                                                ThemeMode::Light,
-                                                                "Warm Matte Light",
-                                                            ),
+                                                            (ThemeChoice::System, "System"),
+                                                            (ThemeChoice::OledBlack, "OLED Black"),
+                                                            (ThemeChoice::Grey, "Dark Grey"),
+                                                            (ThemeChoice::Light, "Warm Matte Light"),
                                                         ],
                                                     ) {
                                                         self.cfg.set_accent_for_theme(
                                                             prev_mode,
                                                             self.cfg.accent_rgb,
                                                         );
+                                                        match choice {
+                                                            ThemeChoice::System => {
+                                                                self.cfg.theme_user_override = false;
+                                                                self.cfg.theme_mode = self
+                                                                    .cfg
+                                                                    .effective_theme_mode(
+                                                                        platform::detect_system_prefers_light(),
+                                                                    );
+                                                            }
+                                                            ThemeChoice::OledBlack => {
+                                                                self.cfg.theme_user_override = true;
+                                                                self.cfg.theme_mode = ThemeMode::OledBlack;
+                                                            }
+                                                            ThemeChoice::Grey => {
+                                                                self.cfg.theme_user_override = true;
+                                                                self.cfg.theme_mode = ThemeMode::Grey;
+                                                            }
+                                                            ThemeChoice::Light => {
+                                                                self.cfg.theme_user_override = true;
+                                                                self.cfg.theme_mode = ThemeMode::Light;
+                                                            }
+                                                        }
                                                         self.cfg.accent_rgb = self
                                                             .cfg
                                                             .accent_for_theme(self.cfg.theme_mode);
@@ -3438,7 +3532,8 @@ pub fn run_app(patch: AppPatch) -> eframe::Result<()> {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    let (init_mode, init_accent) = (cfg.theme_mode, cfg.accent_rgb);
+    let init_mode = cfg.effective_theme_mode(platform::detect_system_prefers_light());
+    let init_accent = cfg.accent_for_theme(init_mode);
     let title = format!(
         "{} {}",
         effective_app_title(&cfg, &patch),

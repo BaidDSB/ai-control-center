@@ -890,6 +890,8 @@ pub struct StackConfig {
     pub app_title: String,
     #[serde(default)]
     pub theme_mode: ThemeMode,
+    #[serde(default)]
+    pub theme_user_override: bool,
     #[serde(default = "default_accent")]
     pub accent_rgb: [u8; 3],
     #[serde(default)]
@@ -1360,6 +1362,9 @@ impl StackConfig {
                     if !cfg.routing_sets.is_empty() && cfg.selected_set_idx >= cfg.routing_sets.len() {
                         cfg.selected_set_idx = 0;
                     }
+                    if !cfg.theme_user_override && cfg.theme_mode == ThemeMode::Grey {
+                        cfg.theme_user_override = true;
+                    }
                     cfg.migrate_legacy_rpc_to_secondary_node();
                     if let Some(post) = post_load_fn { post(&mut cfg); }
                     cfg.ensure_engine_families_migrated();
@@ -1439,6 +1444,7 @@ impl Default for StackConfig {
         Self {
             app_title: "AI Control Center".to_string(),
             theme_mode: ThemeMode::OledBlack,
+            theme_user_override: false,
             accent_rgb: default_accent(),
             accent_oled_rgb: None,
             accent_grey_rgb: None,
@@ -1495,6 +1501,41 @@ impl Default for StackConfig {
             }],
             groups,
         }
+    }
+}
+
+impl StackConfig {
+    /// Resolves active theme: follows OS (Light -> Warm Matte Light, Dark -> OLED Black)
+    /// until the user explicitly chooses a fixed theme once (`theme_user_override = true`).
+    pub fn effective_theme_mode(&self, system_prefers_light: bool) -> ThemeMode {
+        if self.theme_user_override {
+            self.theme_mode
+        } else if system_prefers_light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::OledBlack
+        }
+    }
+}
+
+#[cfg(test)]
+mod theme_override_tests {
+    use super::*;
+
+    #[test]
+    fn effective_theme_follows_system_until_overridden() {
+        let mut cfg = StackConfig::default();
+        assert!(!cfg.theme_user_override);
+        assert_eq!(cfg.effective_theme_mode(true), ThemeMode::Light);
+        assert_eq!(cfg.effective_theme_mode(false), ThemeMode::OledBlack);
+
+        cfg.theme_user_override = true;
+        cfg.theme_mode = ThemeMode::Grey;
+        assert_eq!(cfg.effective_theme_mode(true), ThemeMode::Grey);
+        assert_eq!(cfg.effective_theme_mode(false), ThemeMode::Grey);
+
+        cfg.theme_mode = ThemeMode::OledBlack;
+        assert_eq!(cfg.effective_theme_mode(true), ThemeMode::OledBlack);
     }
 }
 

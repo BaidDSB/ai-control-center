@@ -327,10 +327,11 @@ pub(crate) fn render_spec_inspector(
                     ui.add(
                         egui::DragValue::new(&mut spec.fit_target_mib)
                             .range(256..=4096)
-                            .speed(64),
+                            .speed(64)
+                            .suffix(" MiB"),
                     )
                     .on_hover_text(fit_tip);
-                    ui.label(egui::RichText::new("Margin MiB:").size(11.0).color(pal.muted));
+                    ui.label(egui::RichText::new("Margin:").size(11.0).color(pal.muted));
                 }
                 egui::ComboBox::from_id_salt((id_salt, "fit"))
                     .width(145.0)
@@ -406,7 +407,8 @@ pub(crate) fn render_spec_inspector(
                         ui.add(
                             egui::DragValue::new(&mut spec.moe_cache_mib)
                                 .range(0..=6144)
-                                .speed(64),
+                                .speed(64)
+                                .suffix(" MiB"),
                         )
                         .on_hover_text(cache_tip);
                     },
@@ -704,7 +706,8 @@ pub(crate) fn render_spec_inspector(
                     ui.add(
                         egui::DragValue::new(&mut spec.cache_ram_mib)
                             .range(-1..=16384)
-                            .speed(128),
+                            .speed(128)
+                            .suffix(" MiB"),
                     );
                 },
             );
@@ -1021,13 +1024,15 @@ pub(crate) fn render_spec_inspector(
                     ui.add(
                         egui::DragValue::new(&mut spec.ubatch_size)
                             .range(64..=4096)
-                            .speed(64),
+                            .speed(64)
+                            .suffix(" tok"),
                     );
                     ui.label(egui::RichText::new("uBatch:").size(11.0).color(pal.muted));
                     ui.add(
                         egui::DragValue::new(&mut spec.batch_size)
                             .range(128..=8192)
-                            .speed(128),
+                            .speed(128)
+                            .suffix(" tok"),
                     );
                     ui.label(egui::RichText::new("Batch:").size(11.0).color(pal.muted));
                 },
@@ -1090,7 +1095,8 @@ pub(crate) fn render_spec_inspector(
                     ui.add(
                         egui::DragValue::new(&mut spec.server_timeout)
                             .range(0..=3600)
-                            .speed(30),
+                            .speed(30)
+                            .suffix(" s"),
                     );
                 },
             );
@@ -1138,12 +1144,25 @@ pub(crate) fn render_spec_inspector(
     );
 
     // 4. OPTIONAL SAMPLERS & DRY
-    inspector_section(
+    let sampler_badge = if spec.use_custom_sampling {
+        Some((
+            "Active",
+            if pal.is_light {
+                egui::Color32::from_rgb(14, 124, 78)
+            } else {
+                egui::Color32::from_rgb(52, 211, 153)
+            },
+        ))
+    } else {
+        None
+    };
+    super::widgets::inspector_section_with_badge(
         ui,
         pal,
         (id_salt, "sec_samplers"),
-        "4. Samplers & DRY (Optional — Open WebUI Overrides When Set)",
+        "4. Samplers & DRY (Optional \u{2014} Open WebUI Overrides When Set)",
         false,
+        sampler_badge,
         |ui| {
             plain_help_row(
                 ui,
@@ -1325,12 +1344,30 @@ fn render_live_sections(
         if visible_opts.is_empty() {
             continue;
         }
-        inspector_section(
+        let tuned_cnt = visible_opts
+            .iter()
+            .filter(|o| {
+                spec.engine_opts.get(&o.key).is_some_and(|v| {
+                    !matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "" | "default" | "false" | "0" | "0.0" | "0.00" | "-1"
+                    )
+                })
+            })
+            .count();
+        let tuned_lbl = format!("{tuned_cnt} tuned");
+        let sec_badge = if tuned_cnt > 0 {
+            Some((tuned_lbl.as_str(), pal.accent))
+        } else {
+            None
+        };
+        super::widgets::inspector_section_with_badge(
             ui,
             pal,
             (id_salt, schema_id, "sec", sidx),
             &sec.title,
             sec.default_open,
+            sec_badge,
             |ui| {
                 for opt in visible_opts {
                     if !search_q.is_empty() {
@@ -1430,7 +1467,25 @@ fn render_live_sections(
                                     .and_then(|s| s.trim().parse::<i32>().ok())
                                     .unwrap_or(default);
                                 if ui
-                                    .add(egui::DragValue::new(&mut cur).range(min..=max))
+                                    .add(
+                                        egui::DragValue::new(&mut cur)
+                                            .range(min..=max)
+                                            .suffix(if opt.label.contains("(MiB)") {
+                                                " MiB"
+                                            } else if opt.label.contains("(GiB)") {
+                                                " GiB"
+                                            } else if opt.label.contains("(MB)") {
+                                                " MB"
+                                            } else if opt.label.contains("(s)") {
+                                                " s"
+                                            } else if opt.label.contains("(min)") {
+                                                " min"
+                                            } else if opt.label.contains("(ms)") {
+                                                " ms"
+                                            } else {
+                                                ""
+                                            }),
+                                    )
                                     .on_hover_text(&opt.tooltip)
                                     .changed()
                                 {
