@@ -1,13 +1,14 @@
+use crate::config::{NodeRole, RpcBackendKind, SecondaryMode};
+use crate::runtime::ProcStatus;
 use crate::ui::theme::{contrast_on, UiPalette};
 use crate::ui::widgets::telemetry_meter;
 use crate::ui::ControlCenterApp;
-use crate::runtime::ProcStatus;
 use eframe::egui;
 use std::sync::atomic::Ordering;
 
 impl ControlCenterApp {
     pub(super) fn render_primary_remote_telemetry(&self, ui: &mut egui::Ui, pal: UiPalette) {
-        if self.cfg.secondary_node.role != crate::config::NodeRole::Primary {
+        if self.cfg.secondary_node.role != NodeRole::Primary {
             return;
         }
         let Some(rem) = self.current_remote_status() else {
@@ -39,10 +40,14 @@ impl ControlCenterApp {
         } else {
             format!("{:.1} GB", rem.vram_used_mib as f64 / 1024.0)
         };
+        let mode_desc = if rem.mode == SecondaryMode::Rpc {
+            format!("RPC ({})", rem.rpc_backend.label())
+        } else {
+            rem.mode.label().to_string()
+        };
         let mut tip = format!(
-            "{lbl_prefix} ({}) \u{2014} Mode: {}\nDedicated: {} / {} MiB",
+            "{lbl_prefix} ({}) \u{2014} Mode: {mode_desc}\nDedicated: {} / {} MiB",
             rem.gpu_name,
-            rem.mode.label(),
             rem.vram_used_mib,
             rem.vram_total_mib
         );
@@ -93,7 +98,10 @@ impl ControlCenterApp {
         pal: UiPalette,
         procs: &mut ProcStatus,
     ) -> bool {
-        if self.cfg.secondary_node.role != crate::config::NodeRole::Primary {
+        if self.cfg.secondary_node.role == NodeRole::Secondary {
+            return self.render_secondary_local_rpc_zone4(ui, pal, procs);
+        }
+        if self.cfg.secondary_node.role != NodeRole::Primary {
             return false;
         }
         if self.cfg.secondary_node.host.trim().is_empty() {
@@ -114,7 +122,7 @@ impl ControlCenterApp {
 
             ui.label(egui::RichText::new(format!("{sec_name}:")).size(11.0).strong().color(pal.muted));
 
-            let sb_active = rem.mode == crate::config::SecondaryMode::Standby;
+            let sb_active = rem.mode == SecondaryMode::Standby;
             let sb_fill = if sb_active { pal.accent } else { pal.btn_idle };
             let sb_btn = ui
                 .add_enabled(
@@ -132,7 +140,7 @@ impl ControlCenterApp {
                 self.send_primary_mode_cmd(ui.ctx(), "/mode/standby", None, "Standby");
             }
 
-            let peer_active = rem.mode == crate::config::SecondaryMode::Peer;
+            let peer_active = rem.mode == SecondaryMode::Peer;
             let peer_fill = if peer_active {
                 egui::Color32::from_rgb(14, 116, 144)
             } else {
@@ -183,32 +191,99 @@ impl ControlCenterApp {
                 }
             }
 
-            let rpc_active = rem.mode == crate::config::SecondaryMode::Rpc;
-            let rpc_fill = if rpc_active {
-                egui::Color32::from_rgb(16, 125, 78)
-            } else {
-                pal.btn_idle
-            };
-            let rpc_lbl = if locked && rpc_active {
-                "RPC [Locked]"
-            } else {
-                "RPC"
-            };
-            if ui
-                .add_enabled(
-                    !busy,
-                    egui::Button::new(
-                        egui::RichText::new(rpc_lbl)
-                            .size(11.0)
-                            .strong()
-                            .color(contrast_on(rpc_fill)),
+            let rpc_active = rem.mode == SecondaryMode::Rpc;
+            let has_ik = rem
+                .available_rpc_backends
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case("ik_llama"))
+                || (rpc_active && rem.rpc_backend == RpcBackendKind::IkLlama);
+            let rpc_green = egui::Color32::from_rgb(16, 125, 78);
+
+            if has_ik {
+                let llama_on = rpc_active && rem.rpc_backend == RpcBackendKind::LlamaCpp;
+                let llama_fill = if llama_on { rpc_green } else { pal.btn_idle };
+                let llama_lbl = if locked && llama_on {
+                    "RPC: llama [Locked]"
+                } else {
+                    "RPC: llama"
+                };
+                let llama_btn = ui
+                    .add_enabled(
+                        !busy && (!locked || llama_on),
+                        egui::Button::new(
+                            egui::RichText::new(llama_lbl)
+                                .size(11.0)
+                                .strong()
+                                .color(contrast_on(llama_fill)),
+                        )
+                        .fill(llama_fill),
                     )
-                    .fill(rpc_fill),
-                )
-                .clicked()
-                && !rpc_active
-            {
-                self.send_primary_mode_cmd(ui.ctx(), "/mode/rpc", None, "RPC");
+                    .on_hover_text("Start llama.cpp ggml-rpc-server on Secondary")
+                    .on_disabled_hover_text(lock_tip);
+                if llama_btn.clicked() && !llama_on {
+                    self.send_primary_mode_cmd(
+                        ui.ctx(),
+                        "/mode/rpc",
+                        Some(r#"{"backend":"llama_cpp"}"#.to_string()),
+                        "RPC (llama.cpp)",
+                    );
+                }
+
+                let ik_on = rpc_active && rem.rpc_backend == RpcBackendKind::IkLlama;
+                let ik_fill = if ik_on {
+                    egui::Color32::from_rgb(14, 116, 100)
+                } else {
+                    pal.btn_idle
+                };
+                let ik_lbl = if locked && ik_on {
+                    "RPC: ik [Locked]"
+                } else {
+                    "RPC: ik"
+                };
+                let ik_btn = ui
+                    .add_enabled(
+                        !busy && (!locked || ik_on),
+                        egui::Button::new(
+                            egui::RichText::new(ik_lbl)
+                                .size(11.0)
+                                .strong()
+                                .color(contrast_on(ik_fill)),
+                        )
+                        .fill(ik_fill),
+                    )
+                    .on_hover_text("Start ik_llama.cpp rpc-server on Secondary")
+                    .on_disabled_hover_text(lock_tip);
+                if ik_btn.clicked() && !ik_on {
+                    self.send_primary_mode_cmd(
+                        ui.ctx(),
+                        "/mode/rpc",
+                        Some(r#"{"backend":"ik_llama"}"#.to_string()),
+                        "RPC (ik_llama.cpp)",
+                    );
+                }
+            } else {
+                let rpc_fill = if rpc_active { rpc_green } else { pal.btn_idle };
+                let rpc_lbl = if locked && rpc_active {
+                    "RPC [Locked]"
+                } else {
+                    "RPC"
+                };
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(
+                            egui::RichText::new(rpc_lbl)
+                                .size(11.0)
+                                .strong()
+                                .color(contrast_on(rpc_fill)),
+                        )
+                        .fill(rpc_fill),
+                    )
+                    .clicked()
+                    && !rpc_active
+                {
+                    self.send_primary_mode_cmd(ui.ctx(), "/mode/rpc", None, "RPC");
+                }
             }
 
             if self.lan_reload_pending && procs.llama {
@@ -255,6 +330,98 @@ impl ControlCenterApp {
                 .clicked()
             {
                 self.trigger_primary_status_refresh(ui.ctx());
+            }
+        }
+        true
+    }
+
+    fn render_secondary_local_rpc_zone4(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: UiPalette,
+        procs: &mut ProcStatus,
+    ) -> bool {
+        let has_llama = !self.cfg.secondary_node.rpc_server_exe.trim().is_empty();
+        let has_ik = !self.cfg.secondary_node.ik_rpc_server_exe.trim().is_empty();
+        if !has_llama && !has_ik {
+            return false;
+        }
+
+        ui.separator();
+        let locked = self.is_secondary_rpc_locked();
+        let lock_tip = "Locked by active Primary RPC session";
+        let rpc_green = egui::Color32::from_rgb(16, 125, 78);
+
+        ui.label(egui::RichText::new("Local Mode:").size(11.0).strong().color(pal.muted));
+
+        let sb_active = !procs.rpc_server && !procs.llama;
+        let sb_fill = if sb_active { pal.accent } else { pal.btn_idle };
+        if ui
+            .add_enabled(
+                !locked,
+                egui::Button::new(
+                    egui::RichText::new("Standby")
+                        .size(11.0)
+                        .strong()
+                        .color(contrast_on(sb_fill)),
+                )
+                .fill(sb_fill),
+            )
+            .on_disabled_hover_text(lock_tip)
+            .clicked()
+            && !sb_active
+        {
+            self.switch_local_secondary_standby(procs);
+        }
+
+        if has_llama {
+            let on = procs.rpc_server && self.active_secondary_rpc_backend == RpcBackendKind::LlamaCpp;
+            let fill = if on { rpc_green } else { pal.btn_idle };
+            let lbl = if has_ik { "RPC: llama" } else { "RPC" };
+            if ui
+                .add_enabled(
+                    !locked || on,
+                    egui::Button::new(
+                        egui::RichText::new(lbl)
+                            .size(11.0)
+                            .strong()
+                            .color(contrast_on(fill)),
+                    )
+                    .fill(fill),
+                )
+                .on_hover_text("Start local llama.cpp RPC server on this machine")
+                .on_disabled_hover_text(lock_tip)
+                .clicked()
+                && !on
+            {
+                self.switch_local_secondary_rpc(procs, RpcBackendKind::LlamaCpp);
+            }
+        }
+
+        if has_ik {
+            let on = procs.rpc_server && self.active_secondary_rpc_backend == RpcBackendKind::IkLlama;
+            let fill = if on {
+                egui::Color32::from_rgb(14, 116, 100)
+            } else {
+                pal.btn_idle
+            };
+            if ui
+                .add_enabled(
+                    !locked || on,
+                    egui::Button::new(
+                        egui::RichText::new("RPC: ik")
+                            .size(11.0)
+                            .strong()
+                            .color(contrast_on(fill)),
+                    )
+                    .fill(fill),
+                )
+                .on_hover_text("Start local ik_llama.cpp RPC server on this machine")
+                .on_disabled_hover_text(lock_tip)
+                .clicked()
+                && !on
+            {
+                self.switch_local_secondary_rpc(procs, RpcBackendKind::IkLlama);
             }
         }
         true

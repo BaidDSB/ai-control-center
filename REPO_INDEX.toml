@@ -112,7 +112,7 @@ role = "CLI builder module exports"
 
 [[files]]
 path = "src/config/cli/schema_args.rs"
-lines = 597
+lines = 617
 role = "Schema-driven multi-engine CLI builder, two-way sync, and profile code preview"
 
 [[files]]
@@ -132,7 +132,7 @@ role = "Generic/Custom fallback engine schema"
 
 [[files]]
 path = "src/config/engine_schema/ik_llama.rs"
-lines = 412
+lines = 480
 role = "Built-in ik_llama.cpp schema (Fused MoE/MLA/RTR/Graph Split)"
 
 [[files]]
@@ -172,7 +172,7 @@ role = "Declarative EngineSchema, EngineSectionSpec, EngineOptionSpec, and Prese
 
 [[files]]
 path = "src/config/engine_schemas_store.rs"
-lines = 1101
+lines = 1103
 role = "Live external engine_schemas.toml loader, non-destructive migrator, and reloader"
 
 [[files]]
@@ -202,7 +202,7 @@ role = "EngineFamily, EngineVersion, EnginePreset, and family migration helpers"
 
 [[files]]
 path = "src/config/schema/mod.rs"
-lines = 505
+lines = 514
 role = "StackConfig root struct, ThemeMode, path/RPC helpers"
 
 [[files]]
@@ -222,7 +222,7 @@ role = "ModelSpec, ModelProfile, ModelGroup, ModelDirs, and profile search"
 
 [[files]]
 path = "src/config/schema/routing.rs"
-lines = 325
+lines = 387
 role = "RoutingSet, SwapPeer, SwapGroup, NodeRole, SecondaryMode, SecondaryNodeConfig"
 
 [[files]]
@@ -252,12 +252,12 @@ role = "Process launcher/stopper for engines, llama-swap, frontend, mcpo, and co
 
 [[files]]
 path = "src/runtime/mod.rs"
-lines = 431
+lines = 448
 role = "Runtime exports and async engine --help/--version flag prober"
 
 [[files]]
 path = "src/runtime/node_sync.rs"
-lines = 824
+lines = 864
 role = "Plus Primary <-> Secondary LAN HTTP control server/client, Bearer auth, and RPC lease locking"
 
 [[files]]
@@ -292,12 +292,12 @@ role = "Compact strip card, strip buttons, and Tools dropdown button primitives"
 
 [[files]]
 path = "src/ui/header/lan_zone.rs"
-lines = 262
+lines = 429
 role = "Plus-only Secondary node filled telemetry bars and Standby/Peer/RPC mode switcher"
 
 [[files]]
 path = "src/ui/header/mod.rs"
-lines = 817
+lines = 819
 role = "Two-strip top header: controls, local VRAM/Shared meters, Tools popover"
 
 [[files]]
@@ -322,12 +322,12 @@ role = "Inspector module exports"
 
 [[files]]
 path = "src/ui/inspector/schema_simple.rs"
-lines = 735
+lines = 863
 role = "Dynamic schema-driven Simple Mode Inspector for all non-llama.cpp engines"
 
 [[files]]
 path = "src/ui/mod.rs"
-lines = 3995
+lines = 4138
 role = "ControlCenterApp state, background poller, main 2-axis layout, Appearance & Setup views, run_app"
 
 [[files]]
@@ -337,7 +337,7 @@ role = "Collapsible left Hamburger navigation drawer"
 
 [[files]]
 path = "src/ui/setup.rs"
-lines = 1403
+lines = 1446
 role = "Setup pages: Paths & Folders, Engines & Schemas, and LAN & Nodes"
 
 [[files]]
@@ -382,6 +382,6 @@ role = "Filled telemetry_meter bars + sparklines, segmented vram_budget_bar, and
 
 [[files]]
 path = "tests/v1_7_contract_suite.rs"
-lines = 233
+lines = 272
 role = "Black-box external contract & compatibility test suite (carry forward into v2.0.0)"
 

@@ -534,7 +534,7 @@ impl EngineSchemasFile {
             engines.insert(s.schema_id.to_string(), LiveEngineSchema::from_static(s));
         }
         Self {
-            schema_version: 10,
+            schema_version: 11,
             llama_cpp: LlamaCppSchemaConfig::default(),
             engines,
         }
@@ -737,6 +737,7 @@ fn merge_built_in_updates_if_older(parsed: &mut EngineSchemasFile) -> bool {
     // - Adds isolated `ik_llama` engine schema
     // - Preserves any genuinely user-authored custom options not in the built-in or retired sets
     let retired: std::collections::HashSet<&str> = [
+        "fused_moe",
         "conv_cache",
         "kv_streaming",
         "low_ram",
@@ -978,7 +979,8 @@ mod tests {
         assert!(parsed.llama_cpp.kv_cache_types.contains(&"q8_0".to_string()));
         let ik = parsed.engines.get("ik_llama").expect("ik_llama engine");
         assert!(!ik.uses_llama_cpp_inspector);
-        assert!(ik.find_option_by_flag("-fmoe").is_some());
+        assert!(ik.supports_rpc);
+        assert!(ik.find_option_by_flag("-no-fmoe").is_some());
         assert!(ik.find_option_by_flag("-rtr").is_some());
         assert!(ik.find_option_by_flag("-mla").is_some());
 

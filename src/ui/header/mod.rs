@@ -204,6 +204,8 @@ impl ControlCenterApp {
                                 self.sync_backend_exes();
                                 let init_pid =
                                     self.active_session_initial_pid(&set.id).map(str::to_string);
+                                #[cfg(feature = "plus")]
+                                self.maybe_switch_secondary_rpc_backend_for_set(&set, init_pid.as_deref());
                                 match launch_routing_set_detailed(
                                     &self.cfg,
                                     &set,

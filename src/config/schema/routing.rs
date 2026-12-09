@@ -208,6 +208,44 @@ impl SecondaryMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RpcBackendKind {
+    #[default]
+    LlamaCpp,
+    IkLlama,
+}
+
+impl RpcBackendKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LlamaCpp => "llama_cpp",
+            Self::IkLlama => "ik_llama",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "llama_cpp" | "llama" | "llamacpp" => Some(Self::LlamaCpp),
+            "ik_llama" | "ik" | "ikllama" => Some(Self::IkLlama),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LlamaCpp => "llama.cpp",
+            Self::IkLlama => "ik_llama.cpp",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::LlamaCpp => "llama",
+            Self::IkLlama => "ik_llama",
+        }
+    }
+}
+
 fn default_node_control_port() -> u16 {
     11450
 }
@@ -244,6 +282,10 @@ pub struct SecondaryNodeConfig {
     pub bind_ip: String,
     #[serde(default)]
     pub rpc_server_exe: String,
+    #[serde(default)]
+    pub ik_rpc_server_exe: String,
+    #[serde(default)]
+    pub active_rpc_backend: RpcBackendKind,
     #[serde(default = "default_node_rpc_cache")]
     pub rpc_enable_cache: bool,
     #[serde(default)]
@@ -268,6 +310,8 @@ impl Default for SecondaryNodeConfig {
             node_auth_token: String::new(),
             bind_ip: default_node_bind_ip(),
             rpc_server_exe: String::new(),
+            ik_rpc_server_exe: String::new(),
+            active_rpc_backend: RpcBackendKind::LlamaCpp,
             rpc_enable_cache: default_node_rpc_cache(),
             allowed_primary_ip: String::new(),
             pre_rpc_cleanup_enabled: false,
@@ -277,6 +321,24 @@ impl Default for SecondaryNodeConfig {
 }
 
 impl SecondaryNodeConfig {
+    pub fn rpc_exe_for_backend(&self, backend: RpcBackendKind) -> &str {
+        match backend {
+            RpcBackendKind::LlamaCpp => self.rpc_server_exe.trim(),
+            RpcBackendKind::IkLlama => self.ik_rpc_server_exe.trim(),
+        }
+    }
+
+    pub fn available_rpc_backends(&self) -> Vec<RpcBackendKind> {
+        let mut out = Vec::new();
+        if !self.rpc_server_exe.trim().is_empty() {
+            out.push(RpcBackendKind::LlamaCpp);
+        }
+        if !self.ik_rpc_server_exe.trim().is_empty() {
+            out.push(RpcBackendKind::IkLlama);
+        }
+        out
+    }
+
     pub fn control_endpoint(&self) -> Option<String> {
         let host = self.host.trim();
         if host.is_empty() || self.control_port == 0 {

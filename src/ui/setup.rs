@@ -1316,8 +1316,8 @@ pub(crate) fn render_lan_nodes_setup(
 
                         if cfg.secondary_node.role == crate::config::NodeRole::Secondary {
                             ui.horizontal_wrapped(|ui| {
-                                ui.label("RPC Exe:");
-                                if pasteable_singleline(ui, &mut cfg.secondary_node.rpc_server_exe, 165.0, "ggml-rpc-server").lost_focus() {
+                                ui.label("llama.cpp RPC Exe:");
+                                if pasteable_singleline(ui, &mut cfg.secondary_node.rpc_server_exe, 170.0, "ggml-rpc-server.exe").lost_focus() {
                                     sn_dirty = true;
                                 }
                                 if ui.small_button("Pick").clicked() {
@@ -1333,6 +1333,49 @@ pub(crate) fn render_lan_nodes_setup(
                                         cfg.secondary_node.rpc_server_exe = p.to_string_lossy().to_string();
                                         sn_dirty = true;
                                     }
+                                }
+                            });
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("ik_llama RPC Exe:");
+                                if pasteable_singleline(ui, &mut cfg.secondary_node.ik_rpc_server_exe, 170.0, "rpc-server.exe (ik_llama)").lost_focus() {
+                                    sn_dirty = true;
+                                }
+                                if ui.small_button("Pick").clicked() {
+                                    let base = std::path::Path::new(&cfg.secondary_node.ik_rpc_server_exe)
+                                        .parent()
+                                        .and_then(|p| p.to_str())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(&cfg.llama_dir);
+                                    let mut dlg = file_dialog_in(base);
+                                    if cfg!(windows) {
+                                        dlg = dlg.add_filter("Executable", &["exe"]);
+                                    }
+                                    if let Some(p) = dlg.pick_file() {
+                                        cfg.secondary_node.ik_rpc_server_exe = p.to_string_lossy().to_string();
+                                        sn_dirty = true;
+                                    }
+                                }
+                            });
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Default RPC Backend:");
+                                let mut b_idx: u8 = match cfg.secondary_node.active_rpc_backend {
+                                    crate::config::RpcBackendKind::LlamaCpp => 0,
+                                    crate::config::RpcBackendKind::IkLlama => 1,
+                                };
+                                if crate::ui::widgets::segmented_toggle(
+                                    ui,
+                                    pal,
+                                    &mut b_idx,
+                                    &[(0u8, "llama.cpp"), (1u8, "ik_llama.cpp")],
+                                ) {
+                                    cfg.secondary_node.active_rpc_backend = if b_idx == 1 {
+                                        crate::config::RpcBackendKind::IkLlama
+                                    } else {
+                                        crate::config::RpcBackendKind::LlamaCpp
+                                    };
+                                    sn_dirty = true;
                                 }
                             });
 

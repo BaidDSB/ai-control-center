@@ -231,3 +231,42 @@ fn portable_profile_toml_and_cli_tokenizer_contract() {
     assert_eq!(imported.single.ctx_size, 24576);
     assert_eq!(imported.single.model_rel_path, "found/model-q4.gguf");
 }
+
+#[test]
+fn ik_llama_schema_supports_rpc_and_verified_flags_contract() {
+    use ai_control_center::config::RpcBackendKind;
+
+    let ik = get_engine_schema("ik_llama");
+    assert!(ik.supports_rpc);
+
+    let mut cfg = StackConfig::default();
+    cfg.models_dir = sample_models_dir();
+    cfg.secondary_node.enabled = true;
+    cfg.secondary_node.host = "10.0.0.50".to_string();
+    cfg.secondary_node.rpc_port = 50052;
+    cfg.secondary_node.rpc_server_exe = "ggml-rpc-server.exe".to_string();
+    cfg.secondary_node.ik_rpc_server_exe = "rpc-server.exe".to_string();
+    assert_eq!(
+        cfg.secondary_node.available_rpc_backends(),
+        vec![RpcBackendKind::LlamaCpp, RpcBackendKind::IkLlama]
+    );
+
+    let mut prof = ModelProfile::default();
+    prof.single.model_rel_path = "moe-model.gguf".to_string();
+    prof.single.ctx_size = 16384;
+    prof.single.use_rpc = true;
+    prof.single.engine_opts.insert("flash_attn".to_string(), "on".to_string());
+    prof.single.engine_opts.insert("run_time_repack".to_string(), "true".to_string());
+
+    let args = prof.build_schema_args_with_rpc(
+        ik,
+        cfg.model_dirs(),
+        "8080",
+        Some("10.0.0.50:50052"),
+        &[],
+    );
+    assert!(args.windows(2).any(|w| w == ["--rpc", "10.0.0.50:50052"]));
+    assert!(args.windows(2).any(|w| w == ["-fa", "on"]));
+    assert!(args.iter().any(|a| a == "-rtr"));
+    assert!(!args.iter().any(|a| a == "-fmoe"));
+}

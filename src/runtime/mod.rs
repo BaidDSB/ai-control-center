@@ -199,6 +199,8 @@ mod tests {
             rpc_locked: true,
             peer_port: 8080,
             rpc_port: 50052,
+            rpc_backend: crate::config::RpcBackendKind::LlamaCpp,
+            available_rpc_backends: Vec::new(),
         };
         let encoded = payload.to_json();
         let decoded = NodeStatusPayload::from_json(&encoded).expect("valid status json");
@@ -314,7 +316,24 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(
             state.lock().unwrap().pending_actions.pop_front(),
-            Some(NodeControlAction::SetRpc)
+            Some(NodeControlAction::SetRpc { backend: None })
+        );
+
+        let (code, _) = post_secondary_mode(
+            "127.0.0.1",
+            port,
+            &token,
+            "/mode/rpc",
+            Some(r#"{"backend":"ik_llama"}"#),
+            1000,
+        )
+        .expect("rpc ik_llama mode");
+        assert_eq!(code, 200);
+        assert_eq!(
+            state.lock().unwrap().pending_actions.pop_front(),
+            Some(NodeControlAction::SetRpc {
+                backend: Some(crate::config::RpcBackendKind::IkLlama)
+            })
         );
 
         server.stop();

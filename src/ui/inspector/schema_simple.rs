@@ -1,7 +1,7 @@
 use super::aux_pickers::{hint_tag_colors, render_engine_schemas_footer, cached_models_for_format, render_context_size_selector};
 use crate::ui::theme::{file_dialog_in, pasteable_singleline, pill_switch, UiPalette};
 use crate::ui::widgets::{capsule_toggle_labeled, ghost_badge, property_row, property_row_wide, recessed_subcard};
-use crate::config::{scan_gguf_models, suggest_matching_aux_gguf, EngineOptionSpec, EngineSchema, GgufInfo, LiveEngineOption, LiveEngineSection, ModelSpec};
+use crate::config::{scan_gguf_models, suggest_matching_aux_gguf, EngineOptionSpec, EngineSchema, GgufInfo, LiveEngineOption, LiveEngineSection, ModelSpec, ProfileRpcPolicy, RpcFallbackPolicy};
 use eframe::egui;
 use std::collections::HashMap;
 
@@ -325,6 +325,10 @@ pub(crate) fn render_schema_spec_inspector(
     scanned_mtp: &[String],
     gguf_cache: &mut HashMap<String, GgufInfo>,
     port_val: &mut u16,
+    secondary_rpc_ep: Option<&str>,
+    rpc_fallback: RpcFallbackPolicy,
+    local_twin_candidates: &[(String, String)],
+    paired_rpc_partner_name: Option<&str>,
     id_salt: &str,
     trigger_save_msg: &mut Option<String>,
 ) {
@@ -346,7 +350,9 @@ pub(crate) fn render_schema_spec_inspector(
 
         ui.horizontal_wrapped(|ui| {
             ghost_badge(ui, pal, pal.accent, &format!("Schema: {}", live.display_name));
-            if !live.supports_rpc {
+            if live.supports_rpc {
+                ghost_badge(ui, pal, ok_col, "LAN RPC: Supported");
+            } else {
                 ghost_badge(ui, pal, pal.muted, "LAN RPC: Local Only");
             }
             if !probed_flags.is_empty() {
@@ -699,6 +705,128 @@ pub(crate) fn render_schema_spec_inspector(
             );
         }
     });
+
+    if live.supports_rpc {
+        let (c_vram, c_speed, c_qual, _c_ram) = hint_tag_colors(is_light);
+        ui.add_space(6.0);
+        recessed_subcard(ui, pal, |ui| {
+            ui.set_min_width(ui.available_width());
+            property_row_wide(
+                ui,
+                pal,
+                "LAN RPC VRAM Pool",
+                Some("--rpc"),
+                "Pools remote GPU VRAM from the centralized Secondary Node configured in Setup -> LAN & Nodes.",
+                |ui| {
+                    if spec.use_rpc {
+                        if let Some(ep) = secondary_rpc_ep {
+                            ghost_badge(ui, pal, c_vram, &format!("-> {ep}"));
+                        } else {
+                            ghost_badge(ui, pal, c_qual, "Configure in Setup -> LAN & Nodes");
+                        }
+                    } else if let Some(partner) = paired_rpc_partner_name {
+                        let pair_col = if is_light {
+                            egui::Color32::from_rgb(8, 120, 145)
+                        } else {
+                            egui::Color32::from_rgb(34, 211, 238)
+                        };
+                        ghost_badge(ui, pal, pair_col, &format!("Paired Twin for: {partner}"));
+                    }
+                    pill_switch(
+                        ui,
+                        &mut spec.use_rpc,
+                        "RPC: ON",
+                        "RPC: OFF",
+                        edit_mode,
+                        pal,
+                        "Pools remote GPU VRAM from the Secondary Node (requires matching ik_llama rpc-server).",
+                    );
+                },
+            );
+
+            if spec.use_rpc {
+                let mut cur_pol = spec.rpc_policy.unwrap_or(match rpc_fallback {
+                    RpcFallbackPolicy::Auto => ProfileRpcPolicy::Auto,
+                    RpcFallbackPolicy::Strict => ProfileRpcPolicy::Strict,
+                });
+                let prev_pol = cur_pol;
+                property_row(
+                    ui,
+                    pal,
+                    "RPC Fallback Policy",
+                    None,
+                    "Behavior when the Secondary RPC node is offline.",
+                    |ui| {
+                        egui::ComboBox::from_id_salt((id_salt, "schema_rpc_policy_combo"))
+                            .width(195.0)
+                            .selected_text(cur_pol.label())
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut cur_pol,
+                                    ProfileRpcPolicy::Auto,
+                                    ProfileRpcPolicy::Auto.label(),
+                                );
+                                ui.selectable_value(
+                                    &mut cur_pol,
+                                    ProfileRpcPolicy::Strict,
+                                    ProfileRpcPolicy::Strict.label(),
+                                );
+                                ui.selectable_value(
+                                    &mut cur_pol,
+                                    ProfileRpcPolicy::PairedFallback,
+                                    ProfileRpcPolicy::PairedFallback.label(),
+                                );
+                            });
+                    },
+                );
+                if cur_pol != prev_pol {
+                    spec.rpc_policy = Some(cur_pol);
+                }
+
+                if cur_pol == ProfileRpcPolicy::PairedFallback {
+                    property_row_wide(
+                        ui,
+                        pal,
+                        "Paired Local Twin",
+                        None,
+                        "Local non-RPC profile launched automatically when the Secondary node is offline.",
+                        |ui| {
+                            let sel_label = local_twin_candidates
+                                .iter()
+                                .find(|(id, _)| id == &spec.rpc_fallback_profile_id)
+                                .map(|(_, lbl)| lbl.as_str())
+                                .unwrap_or("(Select local non-RPC profile...)");
+                            if let Some((_, twin_lbl)) = local_twin_candidates
+                                .iter()
+                                .find(|(id, _)| id == &spec.rpc_fallback_profile_id)
+                            {
+                                ghost_badge(ui, pal, c_speed, &format!("Twin: {twin_lbl}"));
+                            } else {
+                                ghost_badge(ui, pal, c_qual, "Pick a local twin");
+                            }
+                            egui::ComboBox::from_id_salt((id_salt, "schema_rpc_twin_combo"))
+                                .width(190.0)
+                                .selected_text(sel_label)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut spec.rpc_fallback_profile_id,
+                                        String::new(),
+                                        "(None)",
+                                    );
+                                    for (tid, tlbl) in local_twin_candidates {
+                                        ui.selectable_value(
+                                            &mut spec.rpc_fallback_profile_id,
+                                            tid.clone(),
+                                            tlbl,
+                                        );
+                                    }
+                                });
+                        },
+                    );
+                }
+            }
+        });
+    }
 
     ui.add_space(6.0);
 

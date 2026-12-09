@@ -433,6 +433,15 @@ impl StackConfig {
         (prof, configured_ep, false)
     }
 
+    pub fn rpc_backend_for_profile(&self, prof: &ModelProfile) -> RpcBackendKind {
+        let (schema, _) = self.resolve_profile_engine_schema_and_probe(prof);
+        if schema.schema_id == "ik_llama" {
+            RpcBackendKind::IkLlama
+        } else {
+            RpcBackendKind::LlamaCpp
+        }
+    }
+
     pub fn effective_rpc_for_profile(
         &self,
         spec: &ModelSpec,

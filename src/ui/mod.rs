@@ -157,6 +157,8 @@ struct ControlCenterApp {
     secondary_server: Option<crate::runtime::SecondaryControlServer>,
     #[cfg(feature = "plus")]
     secondary_server_sig: Option<(String, u16)>,
+    #[cfg(feature = "plus")]
+    active_secondary_rpc_backend: crate::config::RpcBackendKind,
 }
 
 impl ControlCenterApp {
@@ -438,6 +440,8 @@ impl ControlCenterApp {
          secondary_server: None,
          #[cfg(feature = "plus")]
          secondary_server_sig: None,
+         #[cfg(feature = "plus")]
+         active_secondary_rpc_backend: crate::config::RpcBackendKind::default(),
      }
  }
 
@@ -1432,6 +1436,11 @@ impl eframe::App for ControlCenterApp {
                                                         let init_pid = self
                                                             .active_session_initial_pid(&set.id)
                                                             .map(str::to_string);
+                                                        #[cfg(feature = "plus")]
+                                                        self.maybe_switch_secondary_rpc_backend_for_set(
+                                                            &set,
+                                                            init_pid.as_deref(),
+                                                        );
                                                         match launch_routing_set_detailed(
                                                             &self.cfg,
                                                             &set,
@@ -1507,6 +1516,8 @@ impl eframe::App for ControlCenterApp {
                                                                 })
                                                         });
                                                     if let Some((gtitle, prof)) = target {
+                                                        #[cfg(feature = "plus")]
+                                                        self.maybe_switch_secondary_rpc_backend_for_profile(&prof);
                                                         match launch_single_profile_detailed(
                                                             &self.cfg,
                                                             &prof,
@@ -2940,6 +2951,11 @@ impl eframe::App for ControlCenterApp {
                                                                             &self.scanned_mtp,
                                                                             &mut self.gguf_cache,
                                                                             &mut port_copy,
+                                                                            sec_rpc_ep.as_deref(),
+                                                                            self.cfg.secondary_node.rpc_fallback,
+                                                                            &local_twin_candidates,
+                                                                            paired_rpc_partner_name
+                                                                                .as_deref(),
                                                                             "cc_schema_slot",
                                                                             &mut trigger_save_msg,
                                                                         );
@@ -3729,6 +3745,7 @@ impl ControlCenterApp {
                 .cloned()
         {
             let init_pid = self.active_session_initial_pid(&set.id).map(str::to_string);
+            self.maybe_switch_secondary_rpc_backend_for_set(&set, init_pid.as_deref());
             match launch_routing_set_detailed(
                 &self.cfg,
                 &set,
@@ -3880,6 +3897,18 @@ impl ControlCenterApp {
                 st.status.mode = active_mode;
                 st.status.peer_port = self.cfg.secondary_node.peer_port;
                 st.status.rpc_port = self.cfg.secondary_node.rpc_port;
+                st.status.rpc_backend = if procs.rpc_server {
+                    self.active_secondary_rpc_backend
+                } else {
+                    self.cfg.secondary_node.active_rpc_backend
+                };
+                st.status.available_rpc_backends = self
+                    .cfg
+                    .secondary_node
+                    .available_rpc_backends()
+                    .into_iter()
+                    .map(|b| b.as_str().to_string())
+                    .collect();
                 st.status.available_aliases = available_aliases;
                 st.status.loaded_model_alias = loaded_alias;
                 if let Some(ref gpu) = tele.gpu_vram {
@@ -3904,23 +3933,10 @@ impl ControlCenterApp {
                         self.set_procs(*procs);
                         self.status_msg = "Secondary switched to Standby (0 MB inference VRAM).".to_string();
                     }
-                    crate::runtime::NodeControlAction::SetRpc => {
-                        match crate::runtime::launch_rpc_server(&self.cfg) {
-                            Ok(pid) => {
-                                procs.llama = false;
-                                procs.rpc_server = true;
-                                self.loaded_label = Some(format!(
-                                    "RPC Worker (:{} PID {pid})",
-                                    self.cfg.secondary_node.rpc_port
-                                ));
-                                self.set_procs(*procs);
-                                self.status_msg = format!(
-                                    "Secondary entered RPC mode on port {} (PID {pid}).",
-                                    self.cfg.secondary_node.rpc_port
-                                );
-                            }
-                            Err(e) => self.push_error(e),
-                        }
+                    crate::runtime::NodeControlAction::SetRpc { backend } => {
+                        let target_backend =
+                            backend.unwrap_or(self.cfg.secondary_node.active_rpc_backend);
+                        self.switch_local_secondary_rpc(procs, target_backend);
                     }
                     crate::runtime::NodeControlAction::SetPeer { model } => {
                         crate::runtime::stop_tracked_rpc_server();
@@ -3990,6 +4006,137 @@ impl ControlCenterApp {
         } else if self.secondary_server.is_some() {
             self.secondary_server = None;
             self.secondary_server_sig = None;
+        }
+    }
+
+    pub(super) fn switch_local_secondary_standby(&mut self, procs: &mut ProcStatus) {
+        crate::runtime::stop_secondary_worker();
+        procs.llama = false;
+        procs.rpc_server = false;
+        self.loaded_label = None;
+        self.set_procs(*procs);
+        self.status_msg = "Secondary switched to Standby (0 MB inference VRAM).".to_string();
+    }
+
+    pub(super) fn switch_local_secondary_rpc(
+        &mut self,
+        procs: &mut ProcStatus,
+        backend: crate::config::RpcBackendKind,
+    ) {
+        match crate::runtime::launch_rpc_server(&self.cfg, backend) {
+            Ok(pid) => {
+                self.active_secondary_rpc_backend = backend;
+                if self.cfg.secondary_node.active_rpc_backend != backend {
+                    self.cfg.secondary_node.active_rpc_backend = backend;
+                    let _ = self.cfg.save();
+                }
+                procs.llama = false;
+                procs.rpc_server = true;
+                self.loaded_label = Some(format!(
+                    "RPC Worker [{}] (:{} PID {pid})",
+                    backend.short_label(),
+                    self.cfg.secondary_node.rpc_port
+                ));
+                self.set_procs(*procs);
+                self.status_msg = format!(
+                    "Secondary entered {} RPC mode on port {} (PID {pid}).",
+                    backend.label(),
+                    self.cfg.secondary_node.rpc_port
+                );
+            }
+            Err(e) => self.push_error(e),
+        }
+    }
+
+    fn maybe_switch_secondary_rpc_backend_for_profile(&mut self, prof: &crate::config::ModelProfile) {
+        if !prof.single.use_rpc {
+            return;
+        }
+        let wanted = self.cfg.rpc_backend_for_profile(prof);
+        self.maybe_switch_secondary_rpc_backend(wanted);
+    }
+
+    fn maybe_switch_secondary_rpc_backend_for_set(
+        &mut self,
+        set: &crate::config::RoutingSet,
+        init_pid: Option<&str>,
+    ) {
+        let target_prof = init_pid
+            .and_then(|pid| self.cfg.find_profile(pid))
+            .filter(|p| p.single.use_rpc)
+            .or_else(|| {
+                set.profile_ids
+                    .iter()
+                    .filter_map(|pid| self.cfg.find_profile(pid))
+                    .find(|p| p.single.use_rpc)
+            });
+        if let Some(p) = target_prof {
+            let wanted = self.cfg.rpc_backend_for_profile(p);
+            self.maybe_switch_secondary_rpc_backend(wanted);
+        }
+    }
+
+    fn maybe_switch_secondary_rpc_backend(&mut self, wanted: crate::config::RpcBackendKind) {
+        if self.cfg.secondary_node.role != crate::config::NodeRole::Primary {
+            return;
+        }
+        let Some(rem) = self.current_remote_status() else {
+            return;
+        };
+        if rem.mode != crate::config::SecondaryMode::Rpc || rem.rpc_locked || rem.rpc_backend == wanted {
+            return;
+        }
+        let has_target = rem
+            .available_rpc_backends
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(wanted.as_str()));
+        if !has_target {
+            if let Ok(mut buf) = self.llama_console.lock() {
+                buf.push(format!(
+                    "[LAN RPC] Warning: Secondary is running {} RPC, but this profile uses {} (configure {} RPC Exe on Secondary).",
+                    rem.rpc_backend.label(),
+                    wanted.label(),
+                    wanted.label()
+                ));
+            }
+            return;
+        }
+
+        let host = self.cfg.secondary_node.host.trim().to_string();
+        let ctrl_port = self.cfg.secondary_node.control_port;
+        let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
+        if host.is_empty() || ctrl_port == 0 || token.is_empty() {
+            return;
+        }
+        let body = format!(r#"{{"backend":"{}"}}"#, wanted.as_str());
+        if let Ok((200, _)) =
+            crate::runtime::post_secondary_mode(&host, ctrl_port, &token, "/mode/rpc", Some(&body), 800)
+        {
+            let rpc_ep = self.cfg.secondary_node.rpc_endpoint();
+            for _ in 0..12 {
+                thread::sleep(Duration::from_millis(250));
+                if let Ok(st) = crate::runtime::fetch_secondary_status(&host, ctrl_port, &token, 500)
+                    && st.mode == crate::config::SecondaryMode::Rpc
+                    && st.rpc_backend == wanted
+                {
+                    let port_ready = rpc_ep
+                        .as_deref()
+                        .map(|ep| crate::runtime::probe_tcp_endpoint(ep, 250))
+                        .unwrap_or(true);
+                    if let Ok(mut g) = self.shared_remote_status.lock() {
+                        *g = Some(st);
+                    }
+                    if port_ready {
+                        if let Ok(mut buf) = self.llama_console.lock() {
+                            buf.push(format!(
+                                "[LAN RPC] Auto-switched Secondary RPC worker -> {} to match profile.",
+                                wanted.label()
+                            ));
+                        }
+                        break;
+                    }
+                }
+            }
         }
     }
 }

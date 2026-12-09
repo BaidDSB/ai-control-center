@@ -16,6 +16,17 @@ impl ModelProfile {
         port_token: &str,
         probed_flags: &[String],
     ) -> Vec<String> {
+        self.build_schema_args_with_rpc(schema, dirs, port_token, None, probed_flags)
+    }
+
+    pub fn build_schema_args_with_rpc(
+        &self,
+        schema: &crate::config::EngineSchema,
+        dirs: ModelDirs<'_>,
+        port_token: &str,
+        resolved_rpc: Option<&str>,
+        probed_flags: &[String],
+    ) -> Vec<String> {
         let live = crate::config::get_live_engine_schema(schema.schema_id);
         let mut args: Vec<String> = Vec::new();
         if let Some(sub) = live.serve_subcommand.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -129,6 +140,15 @@ impl ModelProfile {
             }
         }
 
+        if live.supports_rpc
+            && let Some(ep) = resolved_rpc.map(str::trim).filter(|s| !s.is_empty())
+            && !args.iter().any(|a| a == "--rpc")
+            && !self.single.extra_args.contains("--rpc")
+        {
+            args.push("--rpc".to_string());
+            args.push(ep.to_string());
+        }
+
         if !self.single.extra_args.trim().is_empty() {
             let extra_toks = Self::split_quoted_args(&self.single.extra_args);
             args.extend(extra_toks);
@@ -148,7 +168,7 @@ impl ModelProfile {
         if live.uses_llama_cpp_inspector || live.schema_id == "generic_custom" {
             return self.generate_manual_template_with_dirs(dirs, resolved_rpc);
         }
-        let mut args = self.build_schema_args_with_dirs(schema, dirs, "{port}", probed_flags);
+        let mut args = self.build_schema_args_with_rpc(schema, dirs, "{port}", resolved_rpc, probed_flags);
         let full_model = if self.single.model_rel_path.trim().is_empty() {
             String::new()
         } else if dirs.models.trim().is_empty() {
@@ -410,7 +430,7 @@ impl crate::config::StackConfig {
                 port_token,
             );
         }
-        prof.build_schema_args_with_dirs(schema, self.model_dirs(), port_token, &probed)
+        prof.build_schema_args_with_rpc(schema, self.model_dirs(), port_token, resolved_rpc, &probed)
     }
 }
 pub fn resolve_schema_and_probe_from_families(
