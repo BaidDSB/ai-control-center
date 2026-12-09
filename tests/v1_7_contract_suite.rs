@@ -269,4 +269,9 @@ fn ik_llama_schema_supports_rpc_and_verified_flags_contract() {
     assert!(args.windows(2).any(|w| w == ["-fa", "on"]));
     assert!(args.iter().any(|a| a == "-rtr"));
     assert!(!args.iter().any(|a| a == "-fmoe"));
+
+    // Offline Auto fallback (resolved_rpc = None) must never emit --rpc even if legacy engine_opts["rpc"] exists
+    prof.single.engine_opts.insert("rpc".to_string(), "10.0.0.50:50052".to_string());
+    let local_args = prof.build_schema_args_with_rpc(ik, cfg.model_dirs(), "8080", None, &[]);
+    assert!(!local_args.iter().any(|a| a == "--rpc"));
 }

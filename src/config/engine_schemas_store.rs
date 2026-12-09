@@ -535,7 +535,7 @@ impl EngineSchemasFile {
             engines.insert(s.schema_id.to_string(), LiveEngineSchema::from_static(s));
         }
         Self {
-            schema_version: 11,
+            schema_version: 12,
             llama_cpp: LlamaCppSchemaConfig::default(),
             engines,
         }
@@ -739,6 +739,7 @@ fn merge_built_in_updates_if_older(parsed: &mut EngineSchemasFile) -> bool {
     // - Preserves any genuinely user-authored custom options not in the built-in or retired sets
     let retired: std::collections::HashSet<&str> = [
         "fused_moe",
+        "rpc",
         "conv_cache",
         "kv_streaming",
         "low_ram",

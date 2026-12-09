@@ -107,6 +107,9 @@ impl ModelProfile {
                 if !opt.is_visible_for_probed(probed_flags) {
                     continue;
                 }
+                if live.supports_rpc && opt.cli_flag.trim() == "--rpc" {
+                    continue;
+                }
                 if live.schema_id == "rustingstrata"
                     && ((rs_kv_sep && opt.key == "kv")
                         || (!rs_kv_sep && (opt.key == "kv_k" || opt.key == "kv_v")))
