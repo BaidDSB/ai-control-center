@@ -701,35 +701,33 @@ pub(crate) fn render_spec_inspector(
         "3. Thinking, Speculative / MTP & Engine Throughput",
         true,
         |ui| {
-            if edit_mode {
-                property_row(
-                    ui,
-                    pal,
-                    "Reasoning Family",
-                    None,
-                    "Select how this model exposes thinking/reasoning switches.",
-                    |ui| {
-                        egui::ComboBox::from_id_salt((id_salt, "rfam"))
-                            .width(175.0)
-                            .selected_text(&spec.reasoning_family)
-                            .show_ui(ui, |ui| {
-                                for choice in &llama_cfg.reasoning_families {
-                                    let lbl = match choice.as_str() {
-                                        "none" => "none (Instruct)",
-                                        "binary" => "binary (on/off)",
-                                        "effort3" => "effort3 (low/med/xhigh)",
-                                        other => other,
-                                    };
-                                    ui.selectable_value(
-                                        &mut spec.reasoning_family,
-                                        choice.clone(),
-                                        lbl,
-                                    );
-                                }
-                            });
-                    },
-                );
-            }
+            property_row(
+                ui,
+                pal,
+                "Reasoning Family",
+                None,
+                "Select how this model exposes thinking/reasoning switches.",
+                |ui| {
+                    egui::ComboBox::from_id_salt((id_salt, "rfam"))
+                        .width(175.0)
+                        .selected_text(&spec.reasoning_family)
+                        .show_ui(ui, |ui| {
+                            for choice in &llama_cfg.reasoning_families {
+                                let lbl = match choice.as_str() {
+                                    "none" => "none (Instruct)",
+                                    "binary" => "binary (on/off)",
+                                    "effort3" => "effort3 (low/med/xhigh)",
+                                    other => other,
+                                };
+                                ui.selectable_value(
+                                    &mut spec.reasoning_family,
+                                    choice.clone(),
+                                    lbl,
+                                );
+                            }
+                        });
+                },
+            );
 
             match spec.reasoning_family.as_str() {
                 "effort3" => {
@@ -790,25 +788,7 @@ pub(crate) fn render_spec_inspector(
                         },
                     );
                 }
-                _ => {
-                    property_row(
-                        ui,
-                        pal,
-                        "Reasoning Mode",
-                        None,
-                        "Unlock Edit Mode to change Reasoning Family if this model supports thinking.",
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new("Pure Instruct")
-                                        .size(11.5)
-                                        .color(pal.muted),
-                                )
-                                .selectable(false),
-                            );
-                        },
-                    );
-                }
+                _ => {}
             }
 
             if spec.reasoning_family != "none" && spec.reasoning_mode != "off" {
