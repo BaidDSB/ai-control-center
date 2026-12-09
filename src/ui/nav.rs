@@ -57,7 +57,6 @@ enum NavIcon {
     Hints,
     Code,
     Help,
-    ErrorLog,
 }
 
 pub(crate) struct NavRailInput {
@@ -66,8 +65,6 @@ pub(crate) struct NavRailInput {
     pub edit_mode: bool,
     pub show_plain_hints: bool,
     pub right_drawer: Option<RightDrawerTab>,
-    pub show_error_log: bool,
-    pub err_count: usize,
 }
 
 #[derive(Default)]
@@ -78,7 +75,6 @@ pub(crate) struct NavRailAction {
     pub toggle_hints: bool,
     pub toggle_code_drawer: bool,
     pub toggle_help_drawer: bool,
-    pub toggle_error_log: bool,
 }
 
 fn paint_nav_icon(painter: &egui::Painter, rect: egui::Rect, icon: NavIcon, color: egui::Color32) {
@@ -232,19 +228,6 @@ fn paint_nav_icon(painter: &egui::Painter, rect: egui::Rect, icon: NavIcon, colo
             );
             painter.circle_filled(egui::pos2(c.x, c.y + s * 0.42), 1.2, color);
         }
-        NavIcon::ErrorLog => {
-            let top = egui::pos2(c.x, c.y - s * 0.85);
-            let bl = egui::pos2(c.x - s * 0.90, c.y + s * 0.78);
-            let br = egui::pos2(c.x + s * 0.90, c.y + s * 0.78);
-            painter.line_segment([top, bl], st);
-            painter.line_segment([bl, br], st);
-            painter.line_segment([br, top], st);
-            painter.line_segment(
-                [egui::pos2(c.x, c.y - s * 0.28), egui::pos2(c.x, c.y + s * 0.22)],
-                st,
-            );
-            painter.circle_filled(egui::pos2(c.x, c.y + s * 0.50), 1.15, color);
-        }
     }
 }
 
@@ -302,7 +285,7 @@ pub(crate) fn hamburger_toggle_button(
     resp.on_hover_text(if open {
         "Close menu (Esc)"
     } else {
-        "Open menu: Setup pages (Paths, Engines, LAN, Appearance), Edit Mode, Hints, Code/YAML, Help & Error Log"
+        "Open menu: Setup pages (Paths, Engines, LAN, Appearance), Edit Mode, Hints, Code/YAML & Help"
     })
 }
 
@@ -641,32 +624,6 @@ pub(crate) fn render_hamburger_drawer(
                         act.toggle_help_drawer = true;
                     }
 
-                    let err_badge_txt = if input.err_count > 0 {
-                        Some(input.err_count.to_string())
-                    } else {
-                        None
-                    };
-                    let err_col = if input.err_count > 0 {
-                        egui::Color32::from_rgb(244, 63, 94)
-                    } else {
-                        pal.accent
-                    };
-                    let err_badge = err_badge_txt.as_deref().map(|s| (s, err_col));
-                    if drawer_nav_item(
-                        ui,
-                        pal,
-                        item_w,
-                        NavIcon::ErrorLog,
-                        "Error Log",
-                        input.show_error_log,
-                        err_col,
-                        err_badge,
-                        "Toggle bottom Error & Diagnostics Log panel",
-                    )
-                    .clicked()
-                    {
-                        act.toggle_error_log = true;
-                    }
                 });
         });
 

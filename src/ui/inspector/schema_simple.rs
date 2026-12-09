@@ -375,57 +375,6 @@ pub(crate) fn render_schema_spec_inspector(
             );
         }
 
-        if !live.presets.is_empty() {
-            ui.add_space(4.0);
-            property_row_wide(
-                ui,
-                pal,
-                "Quick Presets",
-                None,
-                "One-click tuning presets loaded from engine_schemas.toml.",
-                |ui| {
-                    if let Some(reset_p) = live.presets.iter().find(|p| p.reset_others)
-                        && ui
-                            .add(egui::Button::new(egui::RichText::new("Reset").size(11.0)))
-                            .on_hover_text(&reset_p.tooltip)
-                            .clicked()
-                        && live.apply_preset(&reset_p.id, &mut spec.engine_opts)
-                    {
-                        *trigger_save_msg = Some(format!("Applied preset: {}", reset_p.label));
-                    }
-                    if live.presets.iter().any(|p| !p.reset_others) {
-                        let mut chosen: Option<(String, String)> = None;
-                        egui::ComboBox::from_id_salt((
-                            id_salt,
-                            schema.schema_id,
-                            "quick_presets_combo",
-                        ))
-                        .selected_text("Choose preset...")
-                        .width(240.0)
-                        .show_ui(ui, |ui| {
-                            for preset in &live.presets {
-                                if preset.reset_others {
-                                    continue;
-                                }
-                                if ui
-                                    .selectable_label(false, &preset.label)
-                                    .on_hover_text(&preset.tooltip)
-                                    .clicked()
-                                {
-                                    chosen = Some((preset.id.clone(), preset.label.clone()));
-                                }
-                            }
-                        });
-                        if let Some((pid, plabel)) = chosen
-                            && live.apply_preset(&pid, &mut spec.engine_opts)
-                        {
-                            *trigger_save_msg = Some(format!("Applied preset: {plabel}"));
-                        }
-                    }
-                },
-            );
-        }
-
         ui.add_space(4.0);
         ui.separator();
         ui.add_space(4.0);

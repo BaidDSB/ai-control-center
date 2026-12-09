@@ -61,7 +61,7 @@ impl ControlCenterApp {
                     ui.set_min_width(h_in);
                     ui.set_max_width(h_in);
 
-                    let stop_slot_w = 78.0;
+                    let stop_slot_w = 166.0;
                     let left_controls_w = (h_in - stop_slot_w - 10.0).max(180.0);
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(
@@ -75,7 +75,7 @@ impl ControlCenterApp {
                                         ui,
                                         pal,
                                         self.nav_expanded,
-                                        err_count > 0,
+                                        false,
                                     )
                                     .clicked()
                                     {
@@ -438,6 +438,27 @@ impl ControlCenterApp {
                                         &mut procs,
                                         "All services stopped. Consoles closed & VRAM cleared.",
                                     );
+                                }
+                                let err_lbl = if err_count > 0 {
+                                    format!("Errors ({err_count})")
+                                } else {
+                                    "Errors".to_string()
+                                };
+                                let err_col = if err_count > 0 {
+                                    egui::Color32::from_rgb(244, 63, 94)
+                                } else {
+                                    pal.accent
+                                };
+                                let err_active = self.show_error_log || err_count > 0;
+                                if ui
+                                    .add_sized(
+                                        [82.0, 22.0],
+                                        strip_button(pal, err_lbl, err_active, err_col),
+                                    )
+                                    .on_hover_text("Toggle bottom Error & Diagnostics Log panel.")
+                                    .clicked()
+                                {
+                                    self.show_error_log = !self.show_error_log;
                                 }
                             },
                         );

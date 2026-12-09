@@ -452,7 +452,7 @@ pub(crate) fn render_engines_setup(
             ui,
             pal,
             "Live Engine Schema Store (engine_schemas.toml)",
-            "All 7 engine schemas, presets, and dropdown values load live from engine_schemas.toml without recompiling.",
+            "All 7 engine schemas and dropdown values load live from engine_schemas.toml without recompiling.",
         );
         ui.horizontal_wrapped(|ui| {
             if ui

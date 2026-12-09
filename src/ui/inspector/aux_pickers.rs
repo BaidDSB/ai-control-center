@@ -30,7 +30,7 @@ pub(super) fn render_engine_schemas_footer(ui: &mut egui::Ui, pal: UiPalette) {
             if ui
                 .small_button("Edit engine_schemas.toml")
                 .on_hover_text(format!(
-                    "Open {} to edit/add any flag, dropdown option, or preset without recompiling.",
+                    "Open {} to edit/add any flag or dropdown option without recompiling.",
                     crate::config::default_engine_schemas_path().display()
                 ))
                 .clicked()

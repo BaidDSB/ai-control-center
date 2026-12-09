@@ -155,6 +155,7 @@ pub struct LiveEngineSchema {
     pub supports_rpc: bool,
     pub uses_llama_cpp_inspector: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub serve_subcommand: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fixed_leading_args: Vec<String>,

@@ -1218,8 +1218,6 @@ impl eframe::App for ControlCenterApp {
             edit_mode,
             show_plain_hints: self.show_plain_hints,
             right_drawer: self.right_drawer,
-            show_error_log: self.show_error_log,
-            err_count,
         };
         let nav_act = render_hamburger_drawer(ui, pal, &nav_in);
         if nav_act.close_menu {
@@ -1254,10 +1252,6 @@ impl eframe::App for ControlCenterApp {
                 Some(RightDrawerTab::Help)
             };
         }
-        if nav_act.toggle_error_log {
-            self.show_error_log = !self.show_error_log;
-        }
-
         // MAIN CENTRAL PANEL (100% width when Hamburger Menu is closed)
         egui::CentralPanel::default().show(ui, |ui| {                        // SPLIT 2-STRIP HEADER (CONTROLS STRIP + TELEMETRY/NODE/TOOLS STRIP)
                         procs = self.render_top_header(
