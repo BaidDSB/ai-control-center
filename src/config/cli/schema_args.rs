@@ -157,6 +157,14 @@ impl ModelProfile {
             args.extend(extra_toks);
         }
 
+        let rpc_offline_fallback = live.supports_rpc
+            && self.single.use_rpc
+            && resolved_rpc.map(str::trim).filter(|s| !s.is_empty()).is_none()
+            && port_token != "{port}";
+        if rpc_offline_fallback {
+            args = super::strip_multi_gpu_fallback_args(args);
+        }
+
         args
     }
 

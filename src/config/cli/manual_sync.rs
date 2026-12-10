@@ -505,6 +505,37 @@ impl ModelProfile {
                         i += 1;
                     }
                 }
+                "--reasoning-effort" => {
+                    if let Some((val, step)) = val_opt {
+                        let lv = val.trim().to_ascii_lowercase();
+                        match lv.as_str() {
+                            "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => {
+                                self.single.reasoning_family = "effort3".to_string();
+                                self.single.reasoning_mode = lv;
+                                saw_reasoning_mode = true;
+                            }
+                            "off" | "none" => {
+                                self.single.reasoning_family = if prev_reasoning_family == "effort3" {
+                                    "effort3".to_string()
+                                } else {
+                                    "binary".to_string()
+                                };
+                                self.single.reasoning_mode = "off".to_string();
+                                saw_reasoning_mode = true;
+                            }
+                            _ => {
+                                extra_tokens.push(tok.clone());
+                                if step == 2 {
+                                    extra_tokens.push(val);
+                                }
+                            }
+                        }
+                        i += step;
+                    } else {
+                        extra_tokens.push(tok.clone());
+                        i += 1;
+                    }
+                }
                 "--reasoning-budget" => {
                     if let Some((val, step)) = val_opt {
                         if val.trim() == "0" {
