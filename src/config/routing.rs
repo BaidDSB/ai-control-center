@@ -518,7 +518,7 @@ impl StackConfig {
         let mut args = if prof.use_manual_flags && !prof.manual_flags.trim().is_empty() {
             prof.expand_custom_template_with_dirs(&prof.manual_flags, self.model_dirs(), "${PORT}")
         } else {
-            prof.build_schema_args_with_dirs(schema, self.model_dirs(), "${PORT}", &probed)
+            prof.build_schema_args_with_rpc(schema, self.model_dirs(), "${PORT}", resolved_rpc, &probed)
         };
         ModelProfile::ensure_swap_port_in_args(&mut args, &prof.host);
 

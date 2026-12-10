@@ -155,6 +155,7 @@ pub struct LiveEngineSchema {
     pub supports_rpc: bool,
     pub uses_llama_cpp_inspector: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub serve_subcommand: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fixed_leading_args: Vec<String>,
@@ -534,7 +535,7 @@ impl EngineSchemasFile {
             engines.insert(s.schema_id.to_string(), LiveEngineSchema::from_static(s));
         }
         Self {
-            schema_version: 10,
+            schema_version: 12,
             llama_cpp: LlamaCppSchemaConfig::default(),
             engines,
         }
@@ -737,6 +738,8 @@ fn merge_built_in_updates_if_older(parsed: &mut EngineSchemasFile) -> bool {
     // - Adds isolated `ik_llama` engine schema
     // - Preserves any genuinely user-authored custom options not in the built-in or retired sets
     let retired: std::collections::HashSet<&str> = [
+        "fused_moe",
+        "rpc",
         "conv_cache",
         "kv_streaming",
         "low_ram",
@@ -978,7 +981,8 @@ mod tests {
         assert!(parsed.llama_cpp.kv_cache_types.contains(&"q8_0".to_string()));
         let ik = parsed.engines.get("ik_llama").expect("ik_llama engine");
         assert!(!ik.uses_llama_cpp_inspector);
-        assert!(ik.find_option_by_flag("-fmoe").is_some());
+        assert!(ik.supports_rpc);
+        assert!(ik.find_option_by_flag("-no-fmoe").is_some());
         assert!(ik.find_option_by_flag("-rtr").is_some());
         assert!(ik.find_option_by_flag("-mla").is_some());
 

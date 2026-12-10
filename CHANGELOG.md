@@ -2,6 +2,14 @@
 
 All notable changes to **AI Control Center** are documented here.
 
+## [v1.7.0] - 2026-12-08
+
+### Added
+- **OS-Default Surface Theme (`System` Mode):** Detects Windows (`AppsUseLightTheme`) and Linux desktop theme preferences with zero extra dependencies. Defaults to **System** (OS Light -> Warm Matte Light, OS Dark -> OLED Black) and syncs automatically until you select a fixed theme once in **Appearance -> Surface Theme**.
+- **Secondary PC Filled Telemetry Bars (`Plus`):** Upgraded the Primary header's remote Secondary node VRAM and Shared GPU readouts from plain text to the same filled `telemetry_meter` capsule bars and optional 60-second gradient sparklines used for the local GPU.
+- **Reorderable Routing Set Tabs & Vector Micro-Icons:** Added left/right reorder controls under Routing Set tabs in Edit Mode and replaced raw ASCII `<`, `>`, and `X` micro-buttons across Routing Sets, Linked Model chips, search, and Setup with painted vector icon controls.
+- **Pass C Visual Polish:** Converted remaining Setup and Routing Set checkboxes to animated sliding capsule toggles; upgraded Routing Set tabs and Linked Model chips with `5 px` engine-color dots and `1st` / `RPC` micro-pills; added `Active` and `N tuned` status pills to Inspector section headers; made **`Save Changes`** stay calm/muted until edits are pending; and added inline `MiB` / `GiB` / `s` / `tok` unit suffixes to numeric Inspector inputs.
+- **Modular Codebase, Contract Tests & AI Repository Index:** Split the largest config and UI modules (`engine_schema/`, `cli/`, `schema/`, `inspector/`, `widgets/`, `header/`) into focused submodules with zero behavioral changes, added a black-box integration contract suite (`tests/v1_7_contract_suite.rs`), and added `AGENTS.md` + `REPO_INDEX.toml` for fast machine-readable navigation.
 ## [v1.6.0] - 2026-12-06
 
 ### Added

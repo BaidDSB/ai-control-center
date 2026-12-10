@@ -1,4 +1,4 @@
-use crate::config::SecondaryMode;
+use crate::config::{RpcBackendKind, SecondaryMode};
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -26,6 +26,8 @@ pub struct NodeStatusPayload {
     pub rpc_locked: bool,
     pub peer_port: u16,
     pub rpc_port: u16,
+    pub rpc_backend: RpcBackendKind,
+    pub available_rpc_backends: Vec<String>,
 }
 
 impl Default for NodeStatusPayload {
@@ -42,6 +44,8 @@ impl Default for NodeStatusPayload {
             rpc_locked: false,
             peer_port: 8080,
             rpc_port: 50052,
+            rpc_backend: RpcBackendKind::LlamaCpp,
+            available_rpc_backends: Vec::new(),
         }
     }
 }
@@ -57,12 +61,18 @@ impl NodeStatusPayload {
             .iter()
             .map(|a| format!("\"{}\"", json_escape(a)))
             .collect();
+        let backends: Vec<String> = self
+            .available_rpc_backends
+            .iter()
+            .map(|b| format!("\"{}\"", json_escape(b)))
+            .collect();
         format!(
             concat!(
                 "{{\"mode\":\"{}\",\"vram_used_mib\":{},\"vram_total_mib\":{},",
                 "\"shared_used_mib\":{},\"shared_total_mib\":{},\"gpu_name\":\"{}\",",
                 "\"loaded_model_alias\":\"{}\",\"available_aliases\":[{}],",
-                "\"rpc_locked\":{},\"peer_port\":{},\"rpc_port\":{}}}"
+                "\"rpc_locked\":{},\"peer_port\":{},\"rpc_port\":{},",
+                "\"rpc_backend\":\"{}\",\"available_rpc_backends\":[{}]}}"
             ),
             self.mode.as_str(),
             self.vram_used_mib,
@@ -75,12 +85,17 @@ impl NodeStatusPayload {
             self.rpc_locked,
             self.peer_port,
             self.rpc_port,
+            self.rpc_backend.as_str(),
+            backends.join(","),
         )
     }
 
     pub fn from_json(raw: &str) -> Option<Self> {
         let mode_str = extract_json_string(raw, "mode")?;
         let mode = SecondaryMode::parse(&mode_str)?;
+        let rpc_backend = extract_json_string(raw, "rpc_backend")
+            .and_then(|s| RpcBackendKind::parse(&s))
+            .unwrap_or_default();
         Some(Self {
             mode,
             vram_used_mib: extract_json_u64(raw, "vram_used_mib").unwrap_or(0),
@@ -93,6 +108,8 @@ impl NodeStatusPayload {
             rpc_locked: extract_json_bool(raw, "rpc_locked").unwrap_or(false),
             peer_port: extract_json_u64(raw, "peer_port").unwrap_or(8080) as u16,
             rpc_port: extract_json_u64(raw, "rpc_port").unwrap_or(50052) as u16,
+            rpc_backend,
+            available_rpc_backends: extract_json_string_array(raw, "available_rpc_backends"),
         })
     }
 }
@@ -134,7 +151,7 @@ impl NodeLockState {
 pub enum NodeControlAction {
     SetStandby,
     SetPeer { model: Option<String> },
-    SetRpc,
+    SetRpc { backend: Option<RpcBackendKind> },
     PeerLoad { model: String },
 }
 
@@ -248,8 +265,22 @@ pub fn handle_control_request(
             (200, "OK", r#"{"ok":true,"mode":"peer"}"#.to_string())
         }
         ("POST", "/mode/rpc") => {
-            st.pending_actions.push_back(NodeControlAction::SetRpc);
-            (200, "OK", r#"{"ok":true,"mode":"rpc"}"#.to_string())
+            let backend = extract_json_string(body, "backend")
+                .and_then(|s| RpcBackendKind::parse(&s));
+            if locked_now
+                && (st.status.mode != SecondaryMode::Rpc
+                    || backend.is_some_and(|b| b != st.status.rpc_backend))
+            {
+                return (423, "Locked", r#"{"error":"rpc_locked"}"#.to_string());
+            }
+            st.pending_actions
+                .push_back(NodeControlAction::SetRpc { backend });
+            let eff = backend.unwrap_or(st.status.rpc_backend).as_str();
+            (
+                200,
+                "OK",
+                format!(r#"{{"ok":true,"mode":"rpc","backend":"{eff}"}}"#),
+            )
         }
         ("POST", "/peer/load") => {
             if st.status.mode != SecondaryMode::Peer {
@@ -700,18 +731,27 @@ pub fn build_rpc_server_args(cfg: &crate::config::StackConfig) -> Vec<String> {
     args
 }
 
-pub fn launch_rpc_server(cfg: &crate::config::StackConfig) -> Result<u32, String> {
+pub fn launch_rpc_server(
+    cfg: &crate::config::StackConfig,
+    backend: RpcBackendKind,
+) -> Result<u32, String> {
     use crate::platform::{self, CommandExtPlatform};
     use std::path::Path;
     use std::process::{Command, Stdio};
 
-    let raw_exe = cfg.secondary_node.rpc_server_exe.trim();
+    let raw_exe = cfg.secondary_node.rpc_exe_for_backend(backend);
     if raw_exe.is_empty() {
-        return Err("Secondary RPC Server executable is not configured in Edit Mode -> SETUP.".to_string());
+        return Err(format!(
+            "Secondary {} RPC executable is not configured in Edit Mode -> SETUP -> LAN & Nodes.",
+            backend.label()
+        ));
     }
     let exe_path = Path::new(raw_exe);
     if !exe_path.is_file() {
-        return Err(format!("RPC server executable not found: {raw_exe}"));
+        return Err(format!(
+            "{} RPC server executable not found: {raw_exe}",
+            backend.label()
+        ));
     }
 
     // Enforce mutual exclusion: stop any local backend or prior RPC server first.
@@ -758,7 +798,7 @@ pub fn launch_rpc_server(cfg: &crate::config::StackConfig) -> Result<u32, String
             pid,
             exe_name,
             start_id,
-            label: format!("RPC Worker (:{}", cfg.secondary_node.rpc_port),
+            label: format!("RPC Worker [{}] (:{}", backend.short_label(), cfg.secondary_node.rpc_port),
             routing_set_id: String::new(),
             routing_mode: "rpc_worker".to_string(),
             profile_id: String::new(),

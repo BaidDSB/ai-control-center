@@ -122,6 +122,10 @@ struct ControlCenterApp {
     last_tele_seq: u64,
     vram_history: Vec<f32>,
     shared_history: Vec<f32>,
+    #[cfg(feature = "plus")]
+    remote_vram_history: Vec<f32>,
+    #[cfg(feature = "plus")]
+    remote_shared_history: Vec<f32>,
     show_tools_menu: bool,
     right_drawer: Option<RightDrawerTab>,
     code_scope: CodePreviewScope,
@@ -153,6 +157,8 @@ struct ControlCenterApp {
     secondary_server: Option<crate::runtime::SecondaryControlServer>,
     #[cfg(feature = "plus")]
     secondary_server_sig: Option<(String, u16)>,
+    #[cfg(feature = "plus")]
+    active_secondary_rpc_backend: crate::config::RpcBackendKind,
 }
 
 impl ControlCenterApp {
@@ -181,6 +187,8 @@ impl ControlCenterApp {
                     cfg.secondary_node.host = host;
                     cfg.secondary_node.rpc_port = port;
                 }
+        let sys_light = platform::detect_system_prefers_light();
+        cfg.theme_mode = cfg.effective_theme_mode(sys_light);
         cfg.accent_rgb = cfg.accent_for_theme(cfg.theme_mode);
         let saved_cfg = cfg.clone();
         let scanned_models = scan_gguf_models(&cfg.models_dir);
@@ -397,6 +405,10 @@ impl ControlCenterApp {
          last_tele_seq: 0,
          vram_history: Vec::with_capacity(24),
          shared_history: Vec::with_capacity(24),
+         #[cfg(feature = "plus")]
+         remote_vram_history: Vec::with_capacity(24),
+         #[cfg(feature = "plus")]
+         remote_shared_history: Vec::with_capacity(24),
          show_tools_menu: false,
          right_drawer: None,
          code_scope: CodePreviewScope::RoutingSet,
@@ -428,6 +440,8 @@ impl ControlCenterApp {
          secondary_server: None,
          #[cfg(feature = "plus")]
          secondary_server_sig: None,
+         #[cfg(feature = "plus")]
+         active_secondary_rpc_backend: crate::config::RpcBackendKind::default(),
      }
  }
 
@@ -1132,18 +1146,48 @@ impl eframe::App for ControlCenterApp {
             .get(self.cfg.selected_set_idx)
             .and_then(|s| self.session_initial_pid.get(&s.id).map(|id| id.as_str()));
         let tele_tick = self.current_telemetry();
-        if tele_tick.poll_seq != self.last_tele_seq
-            && let Some(ref gpu) = tele_tick.gpu_vram
-        {
+        if tele_tick.poll_seq != self.last_tele_seq {
             self.last_tele_seq = tele_tick.poll_seq;
-            push_telemetry_sample(&mut self.vram_history, gpu.usage_ratio() as f32, 24);
-            if let Some(sh_used) = gpu.shared_used_mib {
-                let sh_ratio = if let Some(st) = gpu.shared_total_mib.filter(|&v| v > 0) {
-                    sh_used as f32 / st as f32
-                } else {
-                    sh_used as f32 / 4096.0
-                };
-                push_telemetry_sample(&mut self.shared_history, sh_ratio, 24);
+            if let Some(ref gpu) = tele_tick.gpu_vram {
+                push_telemetry_sample(&mut self.vram_history, gpu.usage_ratio() as f32, 24);
+                if let Some(sh_used) = gpu.shared_used_mib {
+                    let sh_ratio = if let Some(st) = gpu.shared_total_mib.filter(|&v| v > 0) {
+                        sh_used as f32 / st as f32
+                    } else {
+                        sh_used as f32 / 4096.0
+                    };
+                    push_telemetry_sample(&mut self.shared_history, sh_ratio, 24);
+                }
+            }
+            if !self.cfg.theme_user_override {
+                let want_mode = self
+                    .cfg
+                    .effective_theme_mode(platform::detect_system_prefers_light());
+                if want_mode != self.cfg.theme_mode {
+                    self.cfg.theme_mode = want_mode;
+                    self.cfg.accent_rgb = self.cfg.accent_for_theme(want_mode);
+                    self.saved_cfg.theme_mode = want_mode;
+                    self.saved_cfg.accent_rgb = self.cfg.accent_rgb;
+                }
+            }
+            #[cfg(feature = "plus")]
+            if let Some(rem) = self.current_remote_status() {
+                if rem.vram_total_mib > 0 {
+                    let r_ratio =
+                        (rem.vram_used_mib as f32 / rem.vram_total_mib as f32).clamp(0.0, 1.0);
+                    push_telemetry_sample(&mut self.remote_vram_history, r_ratio, 24);
+                }
+                if let Some(su) = rem.shared_used_mib {
+                    let s_ratio = if let Some(st) = rem.shared_total_mib.filter(|&v| v > 0) {
+                        su as f32 / st as f32
+                    } else {
+                        su as f32 / 4096.0
+                    };
+                    push_telemetry_sample(&mut self.remote_shared_history, s_ratio, 24);
+                }
+            } else {
+                self.remote_vram_history.clear();
+                self.remote_shared_history.clear();
             }
         }
         let live_rpc_online = tele_tick.rpc_online;
@@ -1174,8 +1218,6 @@ impl eframe::App for ControlCenterApp {
             edit_mode,
             show_plain_hints: self.show_plain_hints,
             right_drawer: self.right_drawer,
-            show_error_log: self.show_error_log,
-            err_count,
         };
         let nav_act = render_hamburger_drawer(ui, pal, &nav_in);
         if nav_act.close_menu {
@@ -1210,10 +1252,6 @@ impl eframe::App for ControlCenterApp {
                 Some(RightDrawerTab::Help)
             };
         }
-        if nav_act.toggle_error_log {
-            self.show_error_log = !self.show_error_log;
-        }
-
         // MAIN CENTRAL PANEL (100% width when Hamburger Menu is closed)
         egui::CentralPanel::default().show(ui, |ui| {                        // SPLIT 2-STRIP HEADER (CONTROLS STRIP + TELEMETRY/NODE/TOOLS STRIP)
                         procs = self.render_top_header(
@@ -1392,6 +1430,11 @@ impl eframe::App for ControlCenterApp {
                                                         let init_pid = self
                                                             .active_session_initial_pid(&set.id)
                                                             .map(str::to_string);
+                                                        #[cfg(feature = "plus")]
+                                                        self.maybe_switch_secondary_rpc_backend_for_set(
+                                                            &set,
+                                                            init_pid.as_deref(),
+                                                        );
                                                         match launch_routing_set_detailed(
                                                             &self.cfg,
                                                             &set,
@@ -1467,6 +1510,8 @@ impl eframe::App for ControlCenterApp {
                                                                 })
                                                         });
                                                     if let Some((gtitle, prof)) = target {
+                                                        #[cfg(feature = "plus")]
+                                                        self.maybe_switch_secondary_rpc_backend_for_profile(&prof);
                                                         match launch_single_profile_detailed(
                                                             &self.cfg,
                                                             &prof,
@@ -1965,17 +2010,35 @@ impl eframe::App for ControlCenterApp {
                                                                     16, 185, 129,
                                                                 )
                                                             };
-                                                            let save_btn = if pal.is_oled {
+                                                            let save_lbl = if has_unsaved {
+                                                                "\u{2022} Save Changes"
+                                                            } else {
+                                                                "Save Changes"
+                                                            };
+                                                            let save_btn = if !has_unsaved {
                                                                 egui::Button::new(
-                                                                    egui::RichText::new(
-                                                                        "Save Changes",
-                                                                    )
-                                                                    .family(semibold_family())
-                                                                    .color(save_accent),
+                                                                    egui::RichText::new(save_lbl)
+                                                                        .family(semibold_family())
+                                                                        .color(pal.muted),
+                                                                )
+                                                                .fill(if pal.is_oled {
+                                                                    egui::Color32::BLACK
+                                                                } else {
+                                                                    pal.btn_idle
+                                                                })
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.0,
+                                                                    pal.item_border,
+                                                                ))
+                                                            } else if pal.is_oled {
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(save_lbl)
+                                                                        .family(semibold_family())
+                                                                        .color(save_accent),
                                                                 )
                                                                 .fill(egui::Color32::BLACK)
                                                                 .stroke(egui::Stroke::new(
-                                                                    1.3,
+                                                                    1.35,
                                                                     save_accent,
                                                                 ))
                                                             } else {
@@ -1987,16 +2050,19 @@ impl eframe::App for ControlCenterApp {
                                                                     )
                                                                 };
                                                                 egui::Button::new(
-                                                                    egui::RichText::new(
-                                                                        "Save Changes",
-                                                                    )
-                                                                    .family(semibold_family())
-                                                                    .color(contrast_on(fill)),
+                                                                    egui::RichText::new(save_lbl)
+                                                                        .family(semibold_family())
+                                                                        .color(contrast_on(fill)),
                                                                 )
                                                                 .fill(fill)
                                                             };
                                                             if ui
-                                                                .add_sized([96.0, 22.0], save_btn)
+                                                                .add_sized([104.0, 22.0], save_btn)
+                                                                .on_hover_text(if has_unsaved {
+                                                                    "Unsaved edits pending - click to save config & sync live llama-swap.yaml."
+                                                                } else {
+                                                                    "All changes saved (click anytime to force-save & re-sync)."
+                                                                })
                                                                 .clicked()
                                                             {
                                                                 trigger_save_msg = Some(
@@ -2879,6 +2945,11 @@ impl eframe::App for ControlCenterApp {
                                                                             &self.scanned_mtp,
                                                                             &mut self.gguf_cache,
                                                                             &mut port_copy,
+                                                                            sec_rpc_ep.as_deref(),
+                                                                            self.cfg.secondary_node.rpc_fallback,
+                                                                            &local_twin_candidates,
+                                                                            paired_rpc_partner_name
+                                                                                .as_deref(),
                                                                             "cc_schema_slot",
                                                                             &mut trigger_save_msg,
                                                                         );
@@ -3142,34 +3213,67 @@ impl eframe::App for ControlCenterApp {
                                             ui.separator();
                                             ui.add_space(6.0);
 
+                                            #[derive(Clone, Copy, PartialEq, Eq)]
+                                            enum ThemeChoice {
+                                                System,
+                                                OledBlack,
+                                                Grey,
+                                                Light,
+                                            }
                                             let mut theme_changed = false;
                                             fluent_setting_row(
                                                 ui,
                                                 pal,
                                                 "Surface Theme",
-                                                "OLED Black (#000000), 4-layer Dark Grey, or Warm Matte Light.",
+                                                "System follows OS (Light -> Warm Matte Light, Dark -> OLED Black), or lock a fixed theme once.",
                                                 |ui| {
                                                     let prev_mode = self.cfg.theme_mode;
+                                                    let mut choice = if !self.cfg.theme_user_override {
+                                                        ThemeChoice::System
+                                                    } else {
+                                                        match self.cfg.theme_mode {
+                                                            ThemeMode::OledBlack => ThemeChoice::OledBlack,
+                                                            ThemeMode::Grey => ThemeChoice::Grey,
+                                                            ThemeMode::Light => ThemeChoice::Light,
+                                                        }
+                                                    };
                                                     if segmented_toggle(
                                                         ui,
                                                         pal,
-                                                        &mut self.cfg.theme_mode,
+                                                        &mut choice,
                                                         &[
-                                                            (
-                                                                ThemeMode::OledBlack,
-                                                                "OLED Black (#000)",
-                                                            ),
-                                                            (ThemeMode::Grey, "Dark Grey"),
-                                                            (
-                                                                ThemeMode::Light,
-                                                                "Warm Matte Light",
-                                                            ),
+                                                            (ThemeChoice::System, "System"),
+                                                            (ThemeChoice::OledBlack, "OLED Black"),
+                                                            (ThemeChoice::Grey, "Dark Grey"),
+                                                            (ThemeChoice::Light, "Warm Matte Light"),
                                                         ],
                                                     ) {
                                                         self.cfg.set_accent_for_theme(
                                                             prev_mode,
                                                             self.cfg.accent_rgb,
                                                         );
+                                                        match choice {
+                                                            ThemeChoice::System => {
+                                                                self.cfg.theme_user_override = false;
+                                                                self.cfg.theme_mode = self
+                                                                    .cfg
+                                                                    .effective_theme_mode(
+                                                                        platform::detect_system_prefers_light(),
+                                                                    );
+                                                            }
+                                                            ThemeChoice::OledBlack => {
+                                                                self.cfg.theme_user_override = true;
+                                                                self.cfg.theme_mode = ThemeMode::OledBlack;
+                                                            }
+                                                            ThemeChoice::Grey => {
+                                                                self.cfg.theme_user_override = true;
+                                                                self.cfg.theme_mode = ThemeMode::Grey;
+                                                            }
+                                                            ThemeChoice::Light => {
+                                                                self.cfg.theme_user_override = true;
+                                                                self.cfg.theme_mode = ThemeMode::Light;
+                                                            }
+                                                        }
                                                         self.cfg.accent_rgb = self
                                                             .cfg
                                                             .accent_for_theme(self.cfg.theme_mode);
@@ -3438,7 +3542,8 @@ pub fn run_app(patch: AppPatch) -> eframe::Result<()> {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    let (init_mode, init_accent) = (cfg.theme_mode, cfg.accent_rgb);
+    let init_mode = cfg.effective_theme_mode(platform::detect_system_prefers_light());
+    let init_accent = cfg.accent_for_theme(init_mode);
     let title = format!(
         "{} {}",
         effective_app_title(&cfg, &patch),
@@ -3634,6 +3739,7 @@ impl ControlCenterApp {
                 .cloned()
         {
             let init_pid = self.active_session_initial_pid(&set.id).map(str::to_string);
+            self.maybe_switch_secondary_rpc_backend_for_set(&set, init_pid.as_deref());
             match launch_routing_set_detailed(
                 &self.cfg,
                 &set,
@@ -3785,6 +3891,18 @@ impl ControlCenterApp {
                 st.status.mode = active_mode;
                 st.status.peer_port = self.cfg.secondary_node.peer_port;
                 st.status.rpc_port = self.cfg.secondary_node.rpc_port;
+                st.status.rpc_backend = if procs.rpc_server {
+                    self.active_secondary_rpc_backend
+                } else {
+                    self.cfg.secondary_node.active_rpc_backend
+                };
+                st.status.available_rpc_backends = self
+                    .cfg
+                    .secondary_node
+                    .available_rpc_backends()
+                    .into_iter()
+                    .map(|b| b.as_str().to_string())
+                    .collect();
                 st.status.available_aliases = available_aliases;
                 st.status.loaded_model_alias = loaded_alias;
                 if let Some(ref gpu) = tele.gpu_vram {
@@ -3809,23 +3927,10 @@ impl ControlCenterApp {
                         self.set_procs(*procs);
                         self.status_msg = "Secondary switched to Standby (0 MB inference VRAM).".to_string();
                     }
-                    crate::runtime::NodeControlAction::SetRpc => {
-                        match crate::runtime::launch_rpc_server(&self.cfg) {
-                            Ok(pid) => {
-                                procs.llama = false;
-                                procs.rpc_server = true;
-                                self.loaded_label = Some(format!(
-                                    "RPC Worker (:{} PID {pid})",
-                                    self.cfg.secondary_node.rpc_port
-                                ));
-                                self.set_procs(*procs);
-                                self.status_msg = format!(
-                                    "Secondary entered RPC mode on port {} (PID {pid}).",
-                                    self.cfg.secondary_node.rpc_port
-                                );
-                            }
-                            Err(e) => self.push_error(e),
-                        }
+                    crate::runtime::NodeControlAction::SetRpc { backend } => {
+                        let target_backend =
+                            backend.unwrap_or(self.cfg.secondary_node.active_rpc_backend);
+                        self.switch_local_secondary_rpc(procs, target_backend);
                     }
                     crate::runtime::NodeControlAction::SetPeer { model } => {
                         crate::runtime::stop_tracked_rpc_server();
@@ -3895,6 +4000,137 @@ impl ControlCenterApp {
         } else if self.secondary_server.is_some() {
             self.secondary_server = None;
             self.secondary_server_sig = None;
+        }
+    }
+
+    pub(super) fn switch_local_secondary_standby(&mut self, procs: &mut ProcStatus) {
+        crate::runtime::stop_secondary_worker();
+        procs.llama = false;
+        procs.rpc_server = false;
+        self.loaded_label = None;
+        self.set_procs(*procs);
+        self.status_msg = "Secondary switched to Standby (0 MB inference VRAM).".to_string();
+    }
+
+    pub(super) fn switch_local_secondary_rpc(
+        &mut self,
+        procs: &mut ProcStatus,
+        backend: crate::config::RpcBackendKind,
+    ) {
+        match crate::runtime::launch_rpc_server(&self.cfg, backend) {
+            Ok(pid) => {
+                self.active_secondary_rpc_backend = backend;
+                if self.cfg.secondary_node.active_rpc_backend != backend {
+                    self.cfg.secondary_node.active_rpc_backend = backend;
+                    let _ = self.cfg.save();
+                }
+                procs.llama = false;
+                procs.rpc_server = true;
+                self.loaded_label = Some(format!(
+                    "RPC Worker [{}] (:{} PID {pid})",
+                    backend.short_label(),
+                    self.cfg.secondary_node.rpc_port
+                ));
+                self.set_procs(*procs);
+                self.status_msg = format!(
+                    "Secondary entered {} RPC mode on port {} (PID {pid}).",
+                    backend.label(),
+                    self.cfg.secondary_node.rpc_port
+                );
+            }
+            Err(e) => self.push_error(e),
+        }
+    }
+
+    fn maybe_switch_secondary_rpc_backend_for_profile(&mut self, prof: &crate::config::ModelProfile) {
+        if !prof.single.use_rpc {
+            return;
+        }
+        let wanted = self.cfg.rpc_backend_for_profile(prof);
+        self.maybe_switch_secondary_rpc_backend(wanted);
+    }
+
+    fn maybe_switch_secondary_rpc_backend_for_set(
+        &mut self,
+        set: &crate::config::RoutingSet,
+        init_pid: Option<&str>,
+    ) {
+        let target_prof = init_pid
+            .and_then(|pid| self.cfg.find_profile(pid))
+            .filter(|p| p.single.use_rpc)
+            .or_else(|| {
+                set.profile_ids
+                    .iter()
+                    .filter_map(|pid| self.cfg.find_profile(pid))
+                    .find(|p| p.single.use_rpc)
+            });
+        if let Some(p) = target_prof {
+            let wanted = self.cfg.rpc_backend_for_profile(p);
+            self.maybe_switch_secondary_rpc_backend(wanted);
+        }
+    }
+
+    fn maybe_switch_secondary_rpc_backend(&mut self, wanted: crate::config::RpcBackendKind) {
+        if self.cfg.secondary_node.role != crate::config::NodeRole::Primary {
+            return;
+        }
+        let Some(rem) = self.current_remote_status() else {
+            return;
+        };
+        if rem.mode != crate::config::SecondaryMode::Rpc || rem.rpc_locked || rem.rpc_backend == wanted {
+            return;
+        }
+        let has_target = rem
+            .available_rpc_backends
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(wanted.as_str()));
+        if !has_target {
+            if let Ok(mut buf) = self.llama_console.lock() {
+                buf.push(format!(
+                    "[LAN RPC] Warning: Secondary is running {} RPC, but this profile uses {} (configure {} RPC Exe on Secondary).",
+                    rem.rpc_backend.label(),
+                    wanted.label(),
+                    wanted.label()
+                ));
+            }
+            return;
+        }
+
+        let host = self.cfg.secondary_node.host.trim().to_string();
+        let ctrl_port = self.cfg.secondary_node.control_port;
+        let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
+        if host.is_empty() || ctrl_port == 0 || token.is_empty() {
+            return;
+        }
+        let body = format!(r#"{{"backend":"{}"}}"#, wanted.as_str());
+        if let Ok((200, _)) =
+            crate::runtime::post_secondary_mode(&host, ctrl_port, &token, "/mode/rpc", Some(&body), 800)
+        {
+            let rpc_ep = self.cfg.secondary_node.rpc_endpoint();
+            for _ in 0..12 {
+                thread::sleep(Duration::from_millis(250));
+                if let Ok(st) = crate::runtime::fetch_secondary_status(&host, ctrl_port, &token, 500)
+                    && st.mode == crate::config::SecondaryMode::Rpc
+                    && st.rpc_backend == wanted
+                {
+                    let port_ready = rpc_ep
+                        .as_deref()
+                        .map(|ep| crate::runtime::probe_tcp_endpoint(ep, 250))
+                        .unwrap_or(true);
+                    if let Ok(mut g) = self.shared_remote_status.lock() {
+                        *g = Some(st);
+                    }
+                    if port_ready {
+                        if let Ok(mut buf) = self.llama_console.lock() {
+                            buf.push(format!(
+                                "[LAN RPC] Auto-switched Secondary RPC worker -> {} to match profile.",
+                                wanted.label()
+                            ));
+                        }
+                        break;
+                    }
+                }
+            }
         }
     }
 }
