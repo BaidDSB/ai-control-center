@@ -275,3 +275,97 @@ fn ik_llama_schema_supports_rpc_and_verified_flags_contract() {
     let local_args = prof.build_schema_args_with_rpc(ik, cfg.model_dirs(), "8080", None, &[]);
     assert!(!local_args.iter().any(|a| a == "--rpc"));
 }
+#[test]
+fn v1_8_engine_schemas_v13_capability_predicates_filter_dense_instruct_and_unknown_models() {
+    use ai_control_center::config::{
+        EngineSchemasFile, LiveEngineOption, LiveEngineSchema, ModelCapabilities, ReasoningKind,
+    };
+
+    let built_in = EngineSchemasFile::built_in_default();
+    assert_eq!(built_in.schema_version, 13);
+
+    // Round-trip through TOML preserves requires_model_cap
+    let toml_text = built_in.to_pretty_toml().expect("serialize v13 schemas");
+    assert!(toml_text.contains("requires_model_cap = \"moe\""));
+    assert!(toml_text.contains("requires_model_cap = \"reasoning\""));
+    let reparsed: EngineSchemasFile = toml::from_str(&toml_text).expect("reparse v13 schemas");
+    assert_eq!(reparsed.schema_version, 13);
+
+    let dense_instruct = ModelCapabilities {
+        probed: true,
+        reasoning: ReasoningKind::None,
+        is_moe: false,
+        has_baked_mtp: false,
+        has_swa: false,
+        is_recurrent: false,
+    };
+    let moe_reasoning = ModelCapabilities {
+        probed: true,
+        reasoning: ReasoningKind::EffortDiscrete(vec![
+            "low".to_string(),
+            "medium".to_string(),
+            "high".to_string(),
+        ]),
+        is_moe: true,
+        has_baked_mtp: true,
+        has_swa: true,
+        is_recurrent: true,
+    };
+    let unknown_non_gguf = ModelCapabilities::unknown();
+
+    let ik = reparsed.engines.get("ik_llama").expect("ik_llama schema");
+    fn find_opt<'a>(eng: &'a LiveEngineSchema, key: &str) -> &'a LiveEngineOption {
+        eng.sections
+            .iter()
+            .flat_map(|s| s.options.iter())
+            .find(|o| o.key == key)
+            .unwrap_or_else(|| panic!("missing option {key}"))
+    }
+
+    let cmoe = find_opt(ik, "cpu_moe");
+    let r_eff = find_opt(ik, "reasoning_effort");
+    assert!(!cmoe.is_visible_for_caps(&dense_instruct, false));
+    assert!(cmoe.is_visible_for_caps(&dense_instruct, true)); // Show All escape hatch
+    assert!(cmoe.is_visible_for_caps(&moe_reasoning, false));
+    assert!(cmoe.is_visible_for_caps(&unknown_non_gguf, false));
+
+    assert!(!r_eff.is_visible_for_caps(&dense_instruct, false));
+    assert!(r_eff.is_visible_for_caps(&dense_instruct, true));
+    assert!(r_eff.is_visible_for_caps(&moe_reasoning, false));
+    assert!(r_eff.is_visible_for_caps(&unknown_non_gguf, false));
+
+    let rs = reparsed
+        .engines
+        .get("rustingstrata")
+        .expect("rustingstrata schema");
+    let rs_mtp = find_opt(rs, "mtp");
+    let rs_think = find_opt(rs, "think");
+    assert!(!rs_mtp.is_visible_for_caps(&dense_instruct, false));
+    assert!(rs_mtp.is_visible_for_caps(&moe_reasoning, false));
+    assert!(!rs_think.is_visible_for_caps(&dense_instruct, false));
+    assert!(rs_think.is_visible_for_caps(&unknown_non_gguf, false));
+}
+
+#[test]
+fn v1_8_llama_args_and_manual_sync_roundtrip_high_discrete_effort() {
+    use ai_control_center::config::{ModelDirs, ModelProfile};
+
+    let mut prof = ModelProfile::default();
+    prof.single.model_rel_path = "Qwen4-35B.gguf".to_string();
+    prof.single.reasoning_family = "effort3".to_string();
+    prof.single.reasoning_mode = "high".to_string();
+
+    let dirs = ModelDirs::from_models_only(r"C:\Models");
+    let args = prof
+        .single
+        .build_cli_args_with_dirs(dirs, "127.0.0.1", "8080", None);
+    let joined = args.join(" ");
+    assert!(joined.contains(r#"{"reasoning_effort":"high"}"#), "got: {joined}");
+
+    prof.manual_flags = prof.generate_manual_template_with_dirs(dirs, None);
+    prof.single.reasoning_family = "none".to_string();
+    prof.single.reasoning_mode = "off".to_string();
+    prof.sync_simple_from_manual_flags_with_dirs(dirs);
+    assert_eq!(prof.single.reasoning_family, "effort3");
+    assert_eq!(prof.single.reasoning_mode, "high");
+}

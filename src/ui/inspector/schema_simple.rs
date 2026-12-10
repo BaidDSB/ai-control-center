@@ -1,7 +1,7 @@
-use super::aux_pickers::{hint_tag_colors, render_engine_schemas_footer, cached_models_for_format, render_context_size_selector};
+use super::aux_pickers::{cached_models_for_format, hint_tag_colors, render_context_size_selector, render_engine_schemas_footer, render_model_capability_bar};
 use crate::ui::theme::{file_dialog_in, pasteable_singleline, pill_switch, UiPalette};
 use crate::ui::widgets::{capsule_toggle_labeled, ghost_badge, property_row, property_row_wide, recessed_subcard};
-use crate::config::{scan_gguf_models, suggest_matching_aux_gguf, EngineOptionSpec, EngineSchema, GgufInfo, LiveEngineOption, LiveEngineSection, ModelSpec, ProfileRpcPolicy, RpcFallbackPolicy};
+use crate::config::{probe_gguf_header, scan_gguf_models, suggest_matching_aux_gguf, EngineOptionSpec, EngineSchema, GgufInfo, LiveEngineOption, LiveEngineSection, ModelCapabilities, ModelSpec, ProfileRpcPolicy, ReasoningKind, RpcFallbackPolicy};
 use eframe::egui;
 use std::collections::HashMap;
 
@@ -12,6 +12,8 @@ pub(super) fn render_live_sections(
     schema_id: &str,
     sections: &[LiveEngineSection],
     probed_flags: &[String],
+    model_caps: &ModelCapabilities,
+    show_all_caps: bool,
     edit_mode: bool,
     show_hints: bool,
     is_light: bool,
@@ -28,6 +30,9 @@ pub(super) fn render_live_sections(
             .iter()
             .filter(|o| {
                 if !o.is_visible_for_probed(probed_flags) {
+                    return false;
+                }
+                if !o.is_visible_for_caps(model_caps, show_all_caps) {
                     return false;
                 }
                 if schema_id == "rustingstrata"
@@ -241,6 +246,34 @@ pub(super) fn render_live_sections(
                                     .cloned()
                                     .unwrap_or_else(|| opt.default.clone());
                                 let prev = cur.clone();
+                                let effective_choices: Vec<&String> = if !show_all_caps
+                                    && opt.key == "reasoning_effort"
+                                    && let ReasoningKind::EffortDiscrete(ref detected) =
+                                        model_caps.reasoning
+                                {
+                                    let has_match = opt.options.iter().any(|c| {
+                                        detected.iter().any(|d| d.eq_ignore_ascii_case(c))
+                                    });
+                                    if has_match {
+                                        opt.options
+                                            .iter()
+                                            .filter(|c| {
+                                                let lc = c.trim().to_ascii_lowercase();
+                                                matches!(
+                                                    lc.as_str(),
+                                                    "" | "default" | "none" | "off"
+                                                ) || detected
+                                                    .iter()
+                                                    .any(|d| d.eq_ignore_ascii_case(c))
+                                                    || c.eq_ignore_ascii_case(&cur)
+                                            })
+                                            .collect()
+                                    } else {
+                                        opt.options.iter().collect()
+                                    }
+                                } else {
+                                    opt.options.iter().collect()
+                                };
                                 egui::ComboBox::from_id_salt((
                                     id_salt,
                                     schema_id,
@@ -250,7 +283,7 @@ pub(super) fn render_live_sections(
                                 .selected_text(&cur)
                                 .width(175.0)
                                 .show_ui(ui, |ui| {
-                                    for choice in &opt.options {
+                                    for choice in effective_choices {
                                         ui.selectable_value(&mut cur, choice.clone(), choice);
                                     }
                                 });
@@ -333,6 +366,25 @@ pub(crate) fn render_schema_spec_inspector(
     trigger_save_msg: &mut Option<String>,
 ) {
     let live = crate::config::get_live_engine_schema(schema.schema_id);
+    let cache_key = format!("{models_dir}::{}", spec.model_rel_path);
+    let ginfo = if spec.model_rel_path.trim().is_empty() {
+        GgufInfo::default()
+    } else {
+        gguf_cache
+            .entry(cache_key)
+            .or_insert_with(|| probe_gguf_header(models_dir, &spec.model_rel_path))
+            .clone()
+    };
+    let model_caps = ginfo.capabilities.clone();
+    let hidden_cap_count: usize = live
+        .sections
+        .iter()
+        .flat_map(|s| s.options.iter())
+        .filter(|o| {
+            o.is_visible_for_probed(probed_flags) && !o.is_visible_for_caps(&model_caps, false)
+        })
+        .count();
+    let mut show_all_caps = false;
     let warn_col = if is_light {
         egui::Color32::from_rgb(168, 98, 8)
     } else {
@@ -359,6 +411,18 @@ pub(crate) fn render_schema_spec_inspector(
                 ghost_badge(ui, pal, ok_col, &format!("Probed: {} flags", probed_flags.len()));
             }
         });
+
+        if model_caps.probed {
+            ui.add_space(3.0);
+        }
+        show_all_caps = render_model_capability_bar(
+            ui,
+            pal,
+            id_salt,
+            &model_caps,
+            hidden_cap_count,
+            is_light,
+        );
 
         let unused = live.unused_options_for_version(&spec.engine_opts, probed_flags);
         if !unused.is_empty() {
@@ -786,6 +850,8 @@ pub(crate) fn render_schema_spec_inspector(
         &live.schema_id,
         &live.sections,
         probed_flags,
+        &model_caps,
+        show_all_caps,
         edit_mode,
         show_hints,
         is_light,

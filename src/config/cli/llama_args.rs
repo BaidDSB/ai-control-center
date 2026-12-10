@@ -196,9 +196,10 @@ impl ModelSpec {
 
         match self.reasoning_family.as_str() {
             "effort3" => match self.reasoning_mode.as_str() {
-                "xhigh" => args.extend(["--chat-template-kwargs".to_string(), r#"{"reasoning_effort":"xhigh"}"#.to_string()]),
-                "medium" => args.extend(["--chat-template-kwargs".to_string(), r#"{"reasoning_effort":"medium"}"#.to_string()]),
-                "low" => args.extend(["--chat-template-kwargs".to_string(), r#"{"reasoning_effort":"low"}"#.to_string()]),
+                "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => args.extend([
+                    "--chat-template-kwargs".to_string(),
+                    format!(r#"{{"reasoning_effort":"{}"}}"#, self.reasoning_mode),
+                ]),
                 "off" => args.extend([
                     "--chat-template-kwargs".to_string(), r#"{"enable_thinking":false}"#.to_string(),
                     "--reasoning-budget".to_string(), "0".to_string(),
@@ -393,9 +394,10 @@ impl ModelSpec {
 
         match self.reasoning_family.as_str() {
             "effort3" => match self.reasoning_mode.as_str() {
-                "xhigh" => lines.push(r#"chat-template-kwargs = {"reasoning_effort":"xhigh"}"#.to_string()),
-                "medium" => lines.push(r#"chat-template-kwargs = {"reasoning_effort":"medium"}"#.to_string()),
-                "low" => lines.push(r#"chat-template-kwargs = {"reasoning_effort":"low"}"#.to_string()),
+                "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => lines.push(format!(
+                    r#"chat-template-kwargs = {{"reasoning_effort":"{}"}}"#,
+                    self.reasoning_mode
+                )),
                 "off" => {
                     lines.push(r#"chat-template-kwargs = {"enable_thinking":false}"#.to_string());
                     lines.push("reasoning-budget = 0".to_string());

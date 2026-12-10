@@ -418,9 +418,19 @@ impl ModelProfile {
                     if let Some((val, step)) = val_opt {
                         let compact: String = val.chars().filter(|c| !c.is_whitespace()).collect();
                         match compact.as_str() {
+                            r#"{"reasoning_effort":"max"}"# | "{reasoning_effort:max}" => {
+                                self.single.reasoning_family = "effort3".to_string();
+                                self.single.reasoning_mode = "max".to_string();
+                                saw_reasoning_mode = true;
+                            }
                             r#"{"reasoning_effort":"xhigh"}"# | "{reasoning_effort:xhigh}" => {
                                 self.single.reasoning_family = "effort3".to_string();
                                 self.single.reasoning_mode = "xhigh".to_string();
+                                saw_reasoning_mode = true;
+                            }
+                            r#"{"reasoning_effort":"high"}"# | "{reasoning_effort:high}" => {
+                                self.single.reasoning_family = "effort3".to_string();
+                                self.single.reasoning_mode = "high".to_string();
                                 saw_reasoning_mode = true;
                             }
                             r#"{"reasoning_effort":"medium"}"# | "{reasoning_effort:medium}" => {
@@ -431,6 +441,11 @@ impl ModelProfile {
                             r#"{"reasoning_effort":"low"}"# | "{reasoning_effort:low}" => {
                                 self.single.reasoning_family = "effort3".to_string();
                                 self.single.reasoning_mode = "low".to_string();
+                                saw_reasoning_mode = true;
+                            }
+                            r#"{"reasoning_effort":"minimal"}"# | "{reasoning_effort:minimal}" => {
+                                self.single.reasoning_family = "effort3".to_string();
+                                self.single.reasoning_mode = "minimal".to_string();
                                 saw_reasoning_mode = true;
                             }
                             r#"{"enable_thinking":true}"# | "{enable_thinking:true}" => {
