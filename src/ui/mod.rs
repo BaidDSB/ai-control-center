@@ -2275,14 +2275,15 @@ impl eframe::App for ControlCenterApp {
                                                                                         "optional",
                                                                                     );
                                                                                     ui.label(
-                                                                                        "Idle TTL (s):",
+                                                                                        "Idle TTL:",
                                                                                     );
                                                                                     ui.add(
                                                                                         egui::DragValue::new(
                                                                                             &mut prof.ttl_seconds,
                                                                                         )
                                                                                         .range(0..=7200)
-                                                                                        .speed(30),
+                                                                                        .speed(30)
+                                                                                        .suffix(" s"),
                                                                                     )
                                                                                     .on_hover_text(
                                                                                         "Auto-unload seconds in llama-swap (0 = never unload).",

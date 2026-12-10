@@ -3,7 +3,7 @@ use super::sidebar::{SidebarDrafts, SidebarOutcome};
 use super::theme::{
     default_engine_rgb, file_dialog_in, pasteable_singleline, UiPalette, ENGINE_COLOR_PALETTE,
 };
-use super::widgets::recessed_subcard;
+use super::widgets::{capsule_toggle_labeled, recessed_subcard};
 use crate::config::{self, scan_gguf_models, GgufInfo, RpcFallbackPolicy, StackConfig};
 use crate::platform;
 use crate::runtime;
@@ -1128,10 +1128,14 @@ pub(crate) fn render_lan_nodes_setup(
             "Configure your centralized LAN GPU worker, fallback policy, and Plus Primary/Secondary orchestration.",
         );
                     let mut sn_dirty = false;
-                    if ui
-                        .checkbox(&mut cfg.secondary_node.enabled, "Enable Secondary Node")
-                        .on_hover_text("Centralized LAN GPU node used by all RPC-enabled profiles (and llama-swap peers).")
-                        .changed()
+                    if capsule_toggle_labeled(
+                        ui,
+                        pal,
+                        &mut cfg.secondary_node.enabled,
+                        "Enable Secondary Node",
+                    )
+                    .on_hover_text("Centralized LAN GPU node used by all RPC-enabled profiles (and llama-swap peers).")
+                    .changed()
                     {
                         sn_dirty = true;
                         drafts.rpc_test_status = None;
@@ -1380,10 +1384,14 @@ pub(crate) fn render_lan_nodes_setup(
                             });
 
                             ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .checkbox(&mut cfg.secondary_node.rpc_enable_cache, "RPC Cache (-c)")
-                                    .on_hover_text("Passes -c to ggml-rpc-server to cache tensors across runs")
-                                    .changed()
+                                if capsule_toggle_labeled(
+                                    ui,
+                                    pal,
+                                    &mut cfg.secondary_node.rpc_enable_cache,
+                                    "RPC Cache (-c)",
+                                )
+                                .on_hover_text("Passes -c to ggml-rpc-server to cache tensors across runs")
+                                .changed()
                                 {
                                     sn_dirty = true;
                                 }
@@ -1393,10 +1401,14 @@ pub(crate) fn render_lan_nodes_setup(
                                 }
                             });
 
-                            if ui
-                                .checkbox(&mut cfg.secondary_node.pre_rpc_cleanup_enabled, "Pre-RPC VRAM Cleanup")
-                                .on_hover_text("Before entering RPC mode, gracefully close only the configured GPU-holding process names below.")
-                                .changed()
+                            if capsule_toggle_labeled(
+                                ui,
+                                pal,
+                                &mut cfg.secondary_node.pre_rpc_cleanup_enabled,
+                                "Pre-RPC VRAM Cleanup",
+                            )
+                            .on_hover_text("Before entering RPC mode, gracefully close only the configured GPU-holding process names below.")
+                            .changed()
                             {
                                 sn_dirty = true;
                             }
