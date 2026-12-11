@@ -1431,15 +1431,17 @@ impl eframe::App for ControlCenterApp {
                                                             .active_session_initial_pid(&set.id)
                                                             .map(str::to_string);
                                                         #[cfg(feature = "plus")]
-                                                        self.maybe_switch_secondary_rpc_backend_for_set(
+                                                        let (rpc_hint, woke_rpc) = self.ensure_secondary_rpc_ready_for_set(
                                                             &set,
                                                             init_pid.as_deref(),
                                                         );
+                                                        #[cfg(not(feature = "plus"))]
+                                                        let rpc_hint: Option<bool> = None;
                                                         match launch_routing_set_detailed(
                                                             &self.cfg,
                                                             &set,
                                                             init_pid.as_deref(),
-                                                            None,
+                                                            rpc_hint,
                                                             Arc::clone(&self.llama_console),
                                                             Arc::clone(&self.error_logs),
                                                             console_notifier(
@@ -1456,6 +1458,10 @@ impl eframe::App for ControlCenterApp {
                                                                     &set,
                                                                     out.rpc_endpoint.as_deref(),
                                                                 );
+                                                                #[cfg(feature = "plus")]
+                                                                if woke_rpc && out.rpc_endpoint.is_none() {
+                                                                    self.send_secondary_auto_standby(ui.ctx());
+                                                                }
                                                                 procs.llama = true;
                                                                 self.set_procs(procs);
                                                                 self.status_msg = if out
@@ -1474,7 +1480,13 @@ impl eframe::App for ControlCenterApp {
                                                                     )
                                                                 };
                                                             }
-                                                            Err(e) => self.push_error(e),
+                                                            Err(e) => {
+                                                                #[cfg(feature = "plus")]
+                                                                if woke_rpc {
+                                                                    self.send_secondary_auto_standby(ui.ctx());
+                                                                }
+                                                                self.push_error(e);
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1511,11 +1523,13 @@ impl eframe::App for ControlCenterApp {
                                                         });
                                                     if let Some((gtitle, prof)) = target {
                                                         #[cfg(feature = "plus")]
-                                                        self.maybe_switch_secondary_rpc_backend_for_profile(&prof);
+                                                        let (rpc_hint, woke_rpc) = self.ensure_secondary_rpc_ready_for_profile(&prof);
+                                                        #[cfg(not(feature = "plus"))]
+                                                        let rpc_hint: Option<bool> = None;
                                                         match launch_single_profile_detailed(
                                                             &self.cfg,
                                                             &prof,
-                                                            None,
+                                                            rpc_hint,
                                                             Arc::clone(&self.llama_console),
                                                             Arc::clone(&self.error_logs),
                                                             console_notifier(
@@ -1533,6 +1547,10 @@ impl eframe::App for ControlCenterApp {
                                                                     &prof,
                                                                     out.rpc_endpoint.as_deref(),
                                                                 );
+                                                                #[cfg(feature = "plus")]
+                                                                if woke_rpc && out.rpc_endpoint.is_none() {
+                                                                    self.send_secondary_auto_standby(ui.ctx());
+                                                                }
                                                                 procs.llama = true;
                                                                 self.set_procs(procs);
                                                                 self.status_msg = if out
@@ -1551,7 +1569,13 @@ impl eframe::App for ControlCenterApp {
                                                                     )
                                                                 };
                                                             }
-                                                            Err(e) => self.push_error(e),
+                                                            Err(e) => {
+                                                                #[cfg(feature = "plus")]
+                                                                if woke_rpc {
+                                                                    self.send_secondary_auto_standby(ui.ctx());
+                                                                }
+                                                                self.push_error(e);
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -2275,14 +2299,15 @@ impl eframe::App for ControlCenterApp {
                                                                                         "optional",
                                                                                     );
                                                                                     ui.label(
-                                                                                        "Idle TTL (s):",
+                                                                                        "Idle TTL:",
                                                                                     );
                                                                                     ui.add(
                                                                                         egui::DragValue::new(
                                                                                             &mut prof.ttl_seconds,
                                                                                         )
                                                                                         .range(0..=7200)
-                                                                                        .speed(30),
+                                                                                        .speed(30)
+                                                                                        .suffix(" s"),
                                                                                     )
                                                                                     .on_hover_text(
                                                                                         "Auto-unload seconds in llama-swap (0 = never unload).",
@@ -3739,7 +3764,9 @@ impl ControlCenterApp {
                 .cloned()
         {
             let init_pid = self.active_session_initial_pid(&set.id).map(str::to_string);
-            self.maybe_switch_secondary_rpc_backend_for_set(&set, init_pid.as_deref());
+            if rpc_online_override == Some(true) {
+                let _ = self.ensure_secondary_rpc_ready_for_set(&set, init_pid.as_deref());
+            }
             match launch_routing_set_detailed(
                 &self.cfg,
                 &set,
@@ -3796,10 +3823,14 @@ impl ControlCenterApp {
                 if let Some(ref d) = desired
                     && d.want_rpc_lock != prev_lock
                 {
-                    let (h, p, tok, lk) = (d.host.clone(), d.control_port, d.token.clone(), d.want_rpc_lock);
-                    thread::spawn(move || {
-                        let _ = crate::runtime::post_secondary_rpc_lock(&h, p, &tok, lk, 10, 500);
-                    });
+                    if d.want_rpc_lock {
+                        let (h, p, tok) = (d.host.clone(), d.control_port, d.token.clone());
+                        thread::spawn(move || {
+                            let _ = crate::runtime::post_secondary_rpc_lock(&h, p, &tok, true, 10, 500);
+                        });
+                    } else {
+                        self.send_secondary_auto_standby(ctx);
+                    }
                 }
                 self.last_synced_lan_target = desired;
             }
@@ -3831,10 +3862,14 @@ impl ControlCenterApp {
             if self.secondary_server_sig.as_ref() != Some(&want_sig) {
                 self.secondary_server = None;
                 if port > 0 {
-                    match crate::runtime::SecondaryControlServer::start(
+                    let wake_ctx = ctx.clone();
+                    match crate::runtime::SecondaryControlServer::start_with_wake(
                         &bind_ip,
                         port,
                         Arc::clone(&self.secondary_state),
+                        Some(Arc::new(move || {
+                            wake_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                        })),
                     ) {
                         Ok(srv) => {
                             self.secondary_server = Some(srv);
@@ -4042,19 +4077,80 @@ impl ControlCenterApp {
         }
     }
 
-    fn maybe_switch_secondary_rpc_backend_for_profile(&mut self, prof: &crate::config::ModelProfile) {
-        if !prof.single.use_rpc {
+    pub(super) fn send_secondary_auto_standby(&self, ctx: &egui::Context) {
+        if self.cfg.secondary_node.role != crate::config::NodeRole::Primary {
             return;
         }
-        let wanted = self.cfg.rpc_backend_for_profile(prof);
-        self.maybe_switch_secondary_rpc_backend(wanted);
+        let host = self.cfg.secondary_node.host.trim().to_string();
+        let port = self.cfg.secondary_node.control_port;
+        let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
+        if host.is_empty() || port == 0 || token.is_empty() {
+            return;
+        }
+        let remote = Arc::clone(&self.shared_remote_status);
+        let tele = Arc::clone(&self.shared_telemetry);
+        let note = Arc::clone(&self.shared_probe_note);
+        let target_guard = Arc::clone(&self.shared_lan_target);
+        let bg_ctx = ctx.clone();
+
+        thread::spawn(move || {
+            let _ = crate::runtime::post_secondary_rpc_lock(&host, port, &token, false, 10, 500);
+            // Abort standby if Primary already started a new RPC session in the meantime
+            let re_locked = target_guard
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|t| t.want_rpc_lock))
+                .unwrap_or(false);
+            if re_locked {
+                return;
+            }
+            if let Ok(st) = crate::runtime::fetch_secondary_status(&host, port, &token, 500)
+                && st.mode == crate::config::SecondaryMode::Rpc
+                && let Ok((200, _)) = crate::runtime::post_secondary_mode(
+                    &host,
+                    port,
+                    &token,
+                    "/mode/standby",
+                    None,
+                    1000,
+                )
+            {
+                thread::sleep(Duration::from_millis(250));
+                if let Ok(st2) = crate::runtime::fetch_secondary_status(&host, port, &token, 500) {
+                    let is_rpc = st2.mode == crate::config::SecondaryMode::Rpc;
+                    if let Ok(mut g) = remote.lock() {
+                        *g = Some(st2);
+                    }
+                    if let Ok(mut tg) = tele.lock()
+                        && tg.rpc_endpoint.is_some()
+                    {
+                        tg.rpc_online = Some(is_rpc);
+                    }
+                }
+                if let Ok(mut n) = note.lock() {
+                    *n = Some("Secondary auto-switched to Standby (0 MB VRAM).".to_string());
+                }
+                bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        });
     }
 
-    fn maybe_switch_secondary_rpc_backend_for_set(
+    pub(super) fn ensure_secondary_rpc_ready_for_profile(
+        &mut self,
+        prof: &crate::config::ModelProfile,
+    ) -> (Option<bool>, bool) {
+        if !prof.single.use_rpc {
+            return (None, false);
+        }
+        let wanted = self.cfg.rpc_backend_for_profile(prof);
+        self.ensure_secondary_rpc_ready(wanted)
+    }
+
+    pub(super) fn ensure_secondary_rpc_ready_for_set(
         &mut self,
         set: &crate::config::RoutingSet,
         init_pid: Option<&str>,
-    ) {
+    ) -> (Option<bool>, bool) {
         let target_prof = init_pid
             .and_then(|pid| self.cfg.find_profile(pid))
             .filter(|p| p.single.use_rpc)
@@ -4066,48 +4162,97 @@ impl ControlCenterApp {
             });
         if let Some(p) = target_prof {
             let wanted = self.cfg.rpc_backend_for_profile(p);
-            self.maybe_switch_secondary_rpc_backend(wanted);
+            self.ensure_secondary_rpc_ready(wanted)
+        } else {
+            (None, false)
         }
     }
 
-    fn maybe_switch_secondary_rpc_backend(&mut self, wanted: crate::config::RpcBackendKind) {
+    /// Ensures the Secondary node is running the requested RPC backend before launching an RPC profile.
+    /// Automatically wakes Secondary from `Standby` -> `RPC` (selecting `llama.cpp` or `ik_llama`) and
+    /// switches backends when changing between `llama.cpp` and `ik_llama` RPC profiles.
+    /// Returns `(forced_rpc_online_hint, woke_from_standby)`.
+    fn ensure_secondary_rpc_ready(
+        &mut self,
+        wanted: crate::config::RpcBackendKind,
+    ) -> (Option<bool>, bool) {
         if self.cfg.secondary_node.role != crate::config::NodeRole::Primary {
-            return;
+            return (None, false);
         }
-        let Some(rem) = self.current_remote_status() else {
-            return;
+        let host = self.cfg.secondary_node.host.trim().to_string();
+        let ctrl_port = self.cfg.secondary_node.control_port;
+        let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
+        if host.is_empty() || ctrl_port == 0 || token.is_empty() {
+            return (None, false);
+        }
+
+        let rem = match self.current_remote_status() {
+            Some(st) => st,
+            None => match crate::runtime::fetch_secondary_status(&host, ctrl_port, &token, 400) {
+                Ok(st) => {
+                    if let Ok(mut g) = self.shared_remote_status.lock() {
+                        *g = Some(st.clone());
+                    }
+                    st
+                }
+                Err(_) => return (None, false),
+            },
         };
-        if rem.mode != crate::config::SecondaryMode::Rpc || rem.rpc_locked || rem.rpc_backend == wanted {
-            return;
+
+        if rem.mode == crate::config::SecondaryMode::Peer {
+            if let Ok(mut buf) = self.llama_console.lock() {
+                buf.push(
+                    "[LAN RPC] Secondary is currently in Peer mode — leaving it untouched; switch Secondary to Standby or RPC to pool VRAM.".to_string(),
+                );
+            }
+            return (None, false);
         }
+
+        let rpc_ep = self.cfg.secondary_node.rpc_endpoint();
+
+        // Already in the right RPC mode & backend
+        if rem.mode == crate::config::SecondaryMode::Rpc && rem.rpc_backend == wanted {
+            let port_ready = rpc_ep
+                .as_deref()
+                .map(|ep| crate::runtime::probe_tcp_endpoint(ep, 250))
+                .unwrap_or(true);
+            return (if port_ready { Some(true) } else { None }, false);
+        }
+
+        // Verify Secondary has the requested RPC worker configured
         let has_target = rem
             .available_rpc_backends
             .iter()
             .any(|b| b.eq_ignore_ascii_case(wanted.as_str()));
         if !has_target {
+            let warn = format!(
+                "[LAN RPC] Secondary does not have {} RPC Exe configured (set it in Secondary -> Edit Mode -> SETUP -> LAN & Nodes).",
+                wanted.label()
+            );
             if let Ok(mut buf) = self.llama_console.lock() {
-                buf.push(format!(
-                    "[LAN RPC] Warning: Secondary is running {} RPC, but this profile uses {} (configure {} RPC Exe on Secondary).",
-                    rem.rpc_backend.label(),
-                    wanted.label(),
-                    wanted.label()
-                ));
+                buf.push(warn.clone());
             }
-            return;
+            self.status_msg = warn;
+            return (None, false);
         }
 
-        let host = self.cfg.secondary_node.host.trim().to_string();
-        let ctrl_port = self.cfg.secondary_node.control_port;
-        let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
-        if host.is_empty() || ctrl_port == 0 || token.is_empty() {
-            return;
+        // If Primary itself holds the RPC lock (direct switch from llama.cpp RPC <-> ik_llama RPC),
+        // stop our outgoing backend and release the lock before switching Secondary's worker.
+        if rem.rpc_locked {
+            if self.has_active_rpc_session() {
+                stop_tracked_backend();
+                let _ = crate::runtime::post_secondary_rpc_lock(&host, ctrl_port, &token, false, 10, 500);
+            } else {
+                return (None, false);
+            }
         }
+
+        let woke_from_standby = rem.mode == crate::config::SecondaryMode::Standby;
         let body = format!(r#"{{"backend":"{}"}}"#, wanted.as_str());
         if let Ok((200, _)) =
-            crate::runtime::post_secondary_mode(&host, ctrl_port, &token, "/mode/rpc", Some(&body), 800)
+            crate::runtime::post_secondary_mode(&host, ctrl_port, &token, "/mode/rpc", Some(&body), 1000)
         {
-            let rpc_ep = self.cfg.secondary_node.rpc_endpoint();
-            for _ in 0..12 {
+            for _ in 0..16 {
                 thread::sleep(Duration::from_millis(250));
                 if let Ok(st) = crate::runtime::fetch_secondary_status(&host, ctrl_port, &token, 500)
                     && st.mode == crate::config::SecondaryMode::Rpc
@@ -4121,16 +4266,33 @@ impl ControlCenterApp {
                         *g = Some(st);
                     }
                     if port_ready {
-                        if let Ok(mut buf) = self.llama_console.lock() {
-                            buf.push(format!(
-                                "[LAN RPC] Auto-switched Secondary RPC worker -> {} to match profile.",
-                                wanted.label()
-                            ));
+                        if let Ok(mut tg) = self.shared_telemetry.lock()
+                            && tg.rpc_endpoint.is_some()
+                        {
+                            tg.rpc_online = Some(true);
                         }
-                        break;
+                        // Brief settle so the probe socket finishes closing before llama-server connects
+                        thread::sleep(Duration::from_millis(150));
+                        if let Ok(mut buf) = self.llama_console.lock() {
+                            if woke_from_standby {
+                                buf.push(format!(
+                                    "[LAN RPC] Auto-started Secondary {} RPC worker from Standby.",
+                                    wanted.label()
+                                ));
+                            } else {
+                                buf.push(format!(
+                                    "[LAN RPC] Auto-switched Secondary RPC worker -> {} to match profile.",
+                                    wanted.label()
+                                ));
+                            }
+                        }
+                        return (Some(true), woke_from_standby);
                     }
                 }
             }
+            return (None, woke_from_standby);
         }
+
+        (None, false)
     }
 }

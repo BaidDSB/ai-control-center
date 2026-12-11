@@ -105,3 +105,48 @@ pub(super) fn strip_model_prefix(raw: &str, models_dir: &str) -> String {
     strip_aux_prefix(raw, models_dir, models_dir)
 }
 
+
+/// Strips multi-GPU / RPC device-split flags (`-ts`/`--tensor-split`, `-mg`/`--main-gpu`,
+/// and RPC or multi-device `-dev`/`--device`) when an RPC profile falls back to local single-GPU launch.
+pub fn strip_multi_gpu_fallback_args(tokens: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i].as_str();
+        if matches!(tok, "-ts" | "--tensor-split" | "-mg" | "--main-gpu") {
+            i += if i + 1 < tokens.len() { 2 } else { 1 };
+            continue;
+        }
+        if tok.starts_with("-ts=")
+            || tok.starts_with("--tensor-split=")
+            || tok.starts_with("-mg=")
+            || tok.starts_with("--main-gpu=")
+        {
+            i += 1;
+            continue;
+        }
+        if matches!(tok, "-dev" | "--device") {
+            if i + 1 < tokens.len() {
+                let val = tokens[i + 1].as_str();
+                if val.to_ascii_lowercase().contains("rpc") || val.contains(',') {
+                    i += 2;
+                    continue;
+                }
+            } else {
+                i += 1;
+                continue;
+            }
+        }
+        if let Some(val) = tok
+            .strip_prefix("-dev=")
+            .or_else(|| tok.strip_prefix("--device="))
+            && (val.to_ascii_lowercase().contains("rpc") || val.contains(','))
+        {
+            i += 1;
+            continue;
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    out
+}

@@ -2,6 +2,19 @@
 
 All notable changes to **AI Control Center** are documented here.
 
+## [v1.8.0] - 2026-12-11
+
+### Added
+- **Deep GGUF Capability Prober (`ModelCapabilities`):** Extends the cached header prober (zero UI-thread I/O) to inspect `tokenizer.chat_template` and model architecture metadata—detecting reasoning modes (`None`, `Binary`, discrete `reasoning_effort` levels, or numeric effort), Mixture-of-Experts (`is_moe`), baked-in MTP (`has_baked_mtp`), sliding-window attention (`has_swa`), and recurrent/SSM/DeltaNet layers (`is_recurrent`), with safe `unknown()` fallback for non-GGUF formats.
+- **Capability-Gated Adaptive Inspector (`engine_schemas.toml` v13):** Adds `requires_model_cap` predicates with non-destructive `v12 -> v13` auto-upgrade across all 8 engines. Hides irrelevant MoE, reasoning, SWA, recurrent, and baked-MTP controls automatically, narrows discrete `reasoning_effort` dropdowns to detected template levels, warns against `-nkvo` / `--ctx-checkpoints` on recurrent LAN RPC profiles, and includes a per-inspector **`Show All (N hidden)`** escape hatch.
+- **Native `--reasoning-effort` Two-Way Sync:** Supports modern `llama.cpp` `--reasoning-effort` flags (space and `=` forms) alongside `--chat-template-kwargs` and `--reasoning` across Simple Mode, Advanced Manual Flags, and `models.ini`.
+- **Smart Multi-GPU Guard on Offline RPC Fallback:** Automatically strips `-dev` / `--device` (RPC/multi-device), `-ts` / `--tensor-split`, and `-mg` / `--main-gpu` alongside `--rpc` when an `Auto` RPC profile falls back locally, while keeping online launches, manual templates, and local dual-GPU profiles intact.
+- **Dual-Port Secondary Diagnostic & Auto-Wake / Auto-Standby LAN RPC (`Plus`):** Upgrades `Setup -> LAN & Nodes` with a one-click **`Test Dual-Port (Ctrl + RPC)`** check to distinguish firewall blocks from offline/standby nodes; automatically wakes Secondary from `Standby` into the matching `llama.cpp` or `ik_llama` RPC worker before launch (with instant wake-on-POST) and returns Secondary to `Standby` (`0 MB` VRAM) when an RPC session unloads.
+
+### Changed
+- Finished remaining Pass C capsule toggles and inline numeric unit suffixes across the Inspector and Setup pages.
+- Expanded `tests/v1_7_contract_suite.rs` with GGUF capability fixtures, `v13` schema predicate filtering, `--reasoning-effort` sync, offline multi-GPU flag stripping, and Secondary wake-callback contract tests.
+
 ## [v1.7.0] - 2026-12-08
 
 ### Added

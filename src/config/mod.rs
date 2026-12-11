@@ -358,6 +358,7 @@ mod tests {
             embedding_length: Some(4096),
             key_length: Some(128),
             value_length: Some(128),
+            ..GgufInfo::default()
         };
         let mut spec = ModelSpec::default();
         spec.ngl_mode = "custom".to_string();
@@ -393,6 +394,7 @@ mod tests {
             embedding_length: Some(4096),
             key_length: Some(128),
             value_length: Some(128),
+            ..GgufInfo::default()
         };
         let mut spec = ModelSpec::default();
         spec.ctx_size = 32768;

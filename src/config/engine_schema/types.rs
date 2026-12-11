@@ -14,6 +14,38 @@ pub enum EnginePortStyle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ModelCapRequirement {
+    /// Option applies only to Mixture-of-Experts models (`expert_count > 1`).
+    Moe,
+    /// Option applies only when the model is not confirmed pure-instruct.
+    Reasoning,
+    /// Option applies only to sliding-window attention models.
+    Swa,
+    /// Option applies only to recurrent / hybrid SSM / DeltaNet models.
+    Recurrent,
+    /// Option applies only to models with baked-in MTP layers.
+    Mtp,
+}
+
+impl ModelCapRequirement {
+    /// Returns true when the option should be shown for the probed model capabilities.
+    /// Non-probed / non-GGUF models (`!caps.probed`) always return true so nothing is hidden blindly.
+    pub fn matches(self, caps: &crate::config::ModelCapabilities) -> bool {
+        if !caps.probed {
+            return true;
+        }
+        match self {
+            Self::Moe => caps.is_moe,
+            Self::Reasoning => !caps.reasoning_is_absent(),
+            Self::Swa => caps.has_swa,
+            Self::Recurrent => caps.is_recurrent,
+            Self::Mtp => caps.has_baked_mtp,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EngineModelFormat {
     Gguf,
     Basalt,

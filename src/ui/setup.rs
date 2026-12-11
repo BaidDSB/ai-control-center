@@ -3,7 +3,7 @@ use super::sidebar::{SidebarDrafts, SidebarOutcome};
 use super::theme::{
     default_engine_rgb, file_dialog_in, pasteable_singleline, UiPalette, ENGINE_COLOR_PALETTE,
 };
-use super::widgets::recessed_subcard;
+use super::widgets::{capsule_toggle_labeled, recessed_subcard};
 use crate::config::{self, scan_gguf_models, GgufInfo, RpcFallbackPolicy, StackConfig};
 use crate::platform;
 use crate::runtime;
@@ -1128,10 +1128,14 @@ pub(crate) fn render_lan_nodes_setup(
             "Configure your centralized LAN GPU worker, fallback policy, and Plus Primary/Secondary orchestration.",
         );
                     let mut sn_dirty = false;
-                    if ui
-                        .checkbox(&mut cfg.secondary_node.enabled, "Enable Secondary Node")
-                        .on_hover_text("Centralized LAN GPU node used by all RPC-enabled profiles (and llama-swap peers).")
-                        .changed()
+                    if capsule_toggle_labeled(
+                        ui,
+                        pal,
+                        &mut cfg.secondary_node.enabled,
+                        "Enable Secondary Node",
+                    )
+                    .on_hover_text("Centralized LAN GPU node used by all RPC-enabled profiles (and llama-swap peers).")
+                    .changed()
                     {
                         sn_dirty = true;
                         drafts.rpc_test_status = None;
@@ -1194,9 +1198,12 @@ pub(crate) fn render_lan_nodes_setup(
                             let ep = format!("{}:{}", host_t, cfg.secondary_node.rpc_port);
                             let ok = runtime::probe_tcp_endpoint(&ep, 350);
                             drafts.rpc_test_status = Some(if ok {
-                                (true, format!("Online ({ep})"))
+                                (true, format!("RPC Online ({ep})"))
                             } else {
-                                (false, format!("Offline ({ep})"))
+                                (
+                                    false,
+                                    format!("RPC Offline ({ep}) — check ggml-rpc-server & firewall"),
+                                )
                             });
                         }
                         if let Some((ok, msg)) = &drafts.rpc_test_status {
@@ -1295,19 +1302,68 @@ pub(crate) fn render_lan_nodes_setup(
                                 let tok_t = cfg.secondary_node.node_auth_token.trim();
                                 let can_ctrl = !host_t.is_empty() && cfg.secondary_node.control_port > 0 && !tok_t.is_empty();
                                 if ui
-                                    .add_enabled(can_ctrl, egui::Button::new("Test Control"))
-                                    .on_hover_text("Verify authenticated GET /status against Secondary's Control Port")
+                                    .add_enabled(can_ctrl, egui::Button::new("Test Dual-Port (Ctrl + RPC)"))
+                                    .on_hover_text("Probes both Control Port (authenticated GET /status) and RPC Port in one click to separate firewall blocks from offline hosts.")
                                     .clicked()
                                 {
+                                    let rpc_ep = format!("{}:{}", host_t, cfg.secondary_node.rpc_port);
+                                    let rpc_up = cfg.secondary_node.rpc_port > 0
+                                        && runtime::probe_tcp_endpoint(&rpc_ep, 350);
                                     match runtime::fetch_secondary_status(host_t, cfg.secondary_node.control_port, tok_t, 500) {
                                         Ok(st) => {
+                                            let mode_lbl = st.mode.label();
+                                            let is_rpc_mode = mode_lbl.to_ascii_lowercase().contains("rpc");
+                                            let (ok, rpc_diag) = if rpc_up {
+                                                (true, format!("RPC :{} Open", cfg.secondary_node.rpc_port))
+                                            } else if is_rpc_mode {
+                                                (
+                                                    false,
+                                                    format!(
+                                                        "RPC :{} BLOCKED — check Windows Firewall on Secondary",
+                                                        cfg.secondary_node.rpc_port
+                                                    ),
+                                                )
+                                            } else {
+                                                (
+                                                    true,
+                                                    format!(
+                                                        "RPC :{} Standby (starts on RPC launch)",
+                                                        cfg.secondary_node.rpc_port
+                                                    ),
+                                                )
+                                            };
                                             drafts.rpc_test_status = Some((
-                                                true,
-                                                format!("Control OK: {} ({}/{} MiB)", st.mode.label(), st.vram_used_mib, st.vram_total_mib),
+                                                ok,
+                                                format!(
+                                                    "Control :{} OK ({}, {}/{} MiB) | {}",
+                                                    cfg.secondary_node.control_port,
+                                                    mode_lbl,
+                                                    st.vram_used_mib,
+                                                    st.vram_total_mib,
+                                                    rpc_diag
+                                                ),
                                             ));
                                         }
                                         Err(e) => {
-                                            drafts.rpc_test_status = Some((false, format!("Control Err: {e}")));
+                                            if rpc_up {
+                                                drafts.rpc_test_status = Some((
+                                                    false,
+                                                    format!(
+                                                        "RPC :{} Open | Control :{} Err: {e}",
+                                                        cfg.secondary_node.rpc_port,
+                                                        cfg.secondary_node.control_port
+                                                    ),
+                                                ));
+                                            } else {
+                                                drafts.rpc_test_status = Some((
+                                                    false,
+                                                    format!(
+                                                        "Host unreachable — Control :{} ({e}) & RPC :{} both closed",
+                                                        cfg.secondary_node.control_port,
+                                                        cfg.secondary_node.rpc_port
+                                                    ),
+                                                ));
+                                            }
                                         }
                                     }
                                 }
@@ -1380,10 +1436,14 @@ pub(crate) fn render_lan_nodes_setup(
                             });
 
                             ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .checkbox(&mut cfg.secondary_node.rpc_enable_cache, "RPC Cache (-c)")
-                                    .on_hover_text("Passes -c to ggml-rpc-server to cache tensors across runs")
-                                    .changed()
+                                if capsule_toggle_labeled(
+                                    ui,
+                                    pal,
+                                    &mut cfg.secondary_node.rpc_enable_cache,
+                                    "RPC Cache (-c)",
+                                )
+                                .on_hover_text("Passes -c to ggml-rpc-server to cache tensors across runs")
+                                .changed()
                                 {
                                     sn_dirty = true;
                                 }
@@ -1393,10 +1453,14 @@ pub(crate) fn render_lan_nodes_setup(
                                 }
                             });
 
-                            if ui
-                                .checkbox(&mut cfg.secondary_node.pre_rpc_cleanup_enabled, "Pre-RPC VRAM Cleanup")
-                                .on_hover_text("Before entering RPC mode, gracefully close only the configured GPU-holding process names below.")
-                                .changed()
+                            if capsule_toggle_labeled(
+                                ui,
+                                pal,
+                                &mut cfg.secondary_node.pre_rpc_cleanup_enabled,
+                                "Pre-RPC VRAM Cleanup",
+                            )
+                            .on_hover_text("Before entering RPC mode, gracefully close only the configured GPU-holding process names below.")
+                            .changed()
                             {
                                 sn_dirty = true;
                             }

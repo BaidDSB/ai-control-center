@@ -196,9 +196,10 @@ impl ModelSpec {
 
         match self.reasoning_family.as_str() {
             "effort3" => match self.reasoning_mode.as_str() {
-                "xhigh" => args.extend(["--chat-template-kwargs".to_string(), r#"{"reasoning_effort":"xhigh"}"#.to_string()]),
-                "medium" => args.extend(["--chat-template-kwargs".to_string(), r#"{"reasoning_effort":"medium"}"#.to_string()]),
-                "low" => args.extend(["--chat-template-kwargs".to_string(), r#"{"reasoning_effort":"low"}"#.to_string()]),
+                "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => args.extend([
+                    "--chat-template-kwargs".to_string(),
+                    format!(r#"{{"reasoning_effort":"{}"}}"#, self.reasoning_mode),
+                ]),
                 "off" => args.extend([
                     "--chat-template-kwargs".to_string(), r#"{"enable_thinking":false}"#.to_string(),
                     "--reasoning-budget".to_string(), "0".to_string(),
@@ -247,7 +248,9 @@ impl ModelSpec {
 
         self.append_missing_sampler_args(&mut args);
 
-        if let Some(ep) = resolved_rpc.map(str::trim).filter(|s| !s.is_empty()) {
+        let rpc_ep = resolved_rpc.map(str::trim).filter(|s| !s.is_empty());
+        let rpc_offline_fallback = self.use_rpc && rpc_ep.is_none() && port_token != "{port}";
+        if let Some(ep) = rpc_ep {
             args.extend(["--rpc".to_string(), ep.to_string(), "--cache-ram".to_string(), "0".to_string()]);
         } else if self.cache_ram_mib >= 0 {
             args.extend(["--cache-ram".to_string(), self.cache_ram_mib.to_string()]);
@@ -263,7 +266,13 @@ impl ModelSpec {
         );
 
         args.extend(["--host".to_string(), host.trim().to_string(), "--port".to_string(), port_token.to_string()]);
-        for extra in split_cli_tokens(&self.extra_args) {
+        let extra_toks = split_cli_tokens(&self.extra_args);
+        let extra_toks = if rpc_offline_fallback {
+            super::strip_multi_gpu_fallback_args(extra_toks)
+        } else {
+            extra_toks
+        };
+        for extra in extra_toks {
             args.push(extra);
         }
         args
@@ -393,9 +402,10 @@ impl ModelSpec {
 
         match self.reasoning_family.as_str() {
             "effort3" => match self.reasoning_mode.as_str() {
-                "xhigh" => lines.push(r#"chat-template-kwargs = {"reasoning_effort":"xhigh"}"#.to_string()),
-                "medium" => lines.push(r#"chat-template-kwargs = {"reasoning_effort":"medium"}"#.to_string()),
-                "low" => lines.push(r#"chat-template-kwargs = {"reasoning_effort":"low"}"#.to_string()),
+                "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => lines.push(format!(
+                    r#"chat-template-kwargs = {{"reasoning_effort":"{}"}}"#,
+                    self.reasoning_mode
+                )),
                 "off" => {
                     lines.push(r#"chat-template-kwargs = {"enable_thinking":false}"#.to_string());
                     lines.push("reasoning-budget = 0".to_string());
@@ -447,7 +457,9 @@ impl ModelSpec {
             }
         }
 
-        if let Some(ep) = resolved_rpc.map(str::trim).filter(|s| !s.is_empty()) {
+        let rpc_ep = resolved_rpc.map(str::trim).filter(|s| !s.is_empty());
+        let rpc_offline_fallback = self.use_rpc && rpc_ep.is_none();
+        if let Some(ep) = rpc_ep {
             lines.push(format!("rpc = {ep}"));
             lines.push("cache-ram = 0".to_string());
         } else if self.cache_ram_mib >= 0 {
@@ -455,6 +467,11 @@ impl ModelSpec {
         }
 
         let tokens = split_cli_tokens(&self.extra_args);
+        let tokens = if rpc_offline_fallback {
+            super::strip_multi_gpu_fallback_args(tokens)
+        } else {
+            tokens
+        };
         let mut i = 0;
         while i < tokens.len() {
             let k = tokens[i].trim_start_matches('-');
@@ -597,6 +614,8 @@ impl ModelProfile {
             .collect();
 
         let resolved_ep = resolved_rpc.map(str::trim).filter(|s| !s.is_empty());
+        let rpc_offline_fallback =
+            self.single.use_rpc && resolved_ep.is_none() && port_token != "{port}";
         let mut args: Vec<String> = Vec::with_capacity(raw_args.len());
         let mut i = 0;
         while i < raw_args.len() {
@@ -620,6 +639,9 @@ impl ModelProfile {
                 args.push(raw_args[i].clone());
                 i += 1;
             }
+        }
+        if rpc_offline_fallback {
+            args = super::strip_multi_gpu_fallback_args(args);
         }
 
         if self.single.use_custom_sampling && !args.iter().any(|a| a == "--temp") {

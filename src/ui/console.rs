@@ -1,5 +1,7 @@
 use super::fonts::semibold_family;
-use super::theme::pasteable_singleline;
+use super::theme::{palette_for, pasteable_singleline};
+use super::widgets::capsule_toggle_labeled;
+use crate::config::ThemeMode;
 use crate::runtime::{self, ProcStatus, SharedConsole, UiNotifier, UiNotifyTarget};
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -107,7 +109,12 @@ pub(crate) fn render_console_viewport(
                     );
                     ui.separator();
                     pasteable_singleline(ui, &mut guard.filter, 150.0, "Filter logs...");
-                    ui.checkbox(&mut guard.auto_scroll, "Auto-scroll");
+                    let console_pal = palette_for(
+                        ThemeMode::OledBlack,
+                        [accent.r(), accent.g(), accent.b()],
+                        false,
+                    );
+                    capsule_toggle_labeled(ui, console_pal, &mut guard.auto_scroll, "Auto-scroll");
 
                     if recently_copied {
                         ui.add(

@@ -1,8 +1,8 @@
-use super::aux_pickers::{hint_tag_colors, render_engine_schemas_footer, render_context_size_selector};
+use super::aux_pickers::{hint_tag_colors, render_context_size_selector, render_engine_schemas_footer, render_model_capability_bar};
 use super::schema_simple::render_live_sections;
 use crate::ui::theme::{file_dialog_in, pasteable_singleline, pill_switch, plain_help_row, UiPalette};
 use crate::ui::widgets::{capsule_toggle, capsule_toggle_labeled, ghost_badge, inspector_section, property_row, property_row_wide, recessed_subcard, vram_budget_bar};
-use crate::config::{estimate_profile_vram, probe_gguf_header, scan_gguf_models, suggest_matching_aux_gguf, GgufInfo, ModelSpec, ProfileRpcPolicy, RpcFallbackPolicy};
+use crate::config::{estimate_profile_vram, probe_gguf_header, scan_gguf_models, suggest_matching_aux_gguf, GgufInfo, ModelSpec, ProfileRpcPolicy, ReasoningKind, RpcFallbackPolicy};
 use crate::runtime;
 use eframe::egui;
 use std::collections::HashMap;
@@ -200,6 +200,28 @@ pub(crate) fn render_spec_inspector(
         .entry(cache_key)
         .or_insert_with(|| probe_gguf_header(models_dir, &spec.model_rel_path))
         .clone();
+    let model_caps = ginfo.capabilities.clone();
+    let mut hidden_cap_count = 0usize;
+    if model_caps.probed {
+        if !model_caps.is_moe {
+            hidden_cap_count += 1;
+        }
+        if !model_caps.has_swa {
+            hidden_cap_count += 1;
+        }
+        if !model_caps.is_recurrent {
+            hidden_cap_count += 1;
+        }
+        if model_caps.reasoning_is_absent() {
+            hidden_cap_count += 1;
+        }
+    }
+    hidden_cap_count += llama_cfg
+        .sections
+        .iter()
+        .flat_map(|s| s.options.iter())
+        .filter(|o| !o.is_visible_for_caps(&model_caps, false))
+        .count();
 
     if ginfo.valid {
         let layers_txt = ginfo
@@ -226,7 +248,7 @@ pub(crate) fn render_spec_inspector(
             )
             .selectable(false),
         );
-        ui.add_space(4.0);
+        ui.add_space(3.0);
 
         if let Some(est) = estimate_profile_vram(&ginfo, spec) {
             let cap_gb = local_vram_mib.filter(|&m| m > 0).map(|m| m as f64 / 1024.0);
@@ -268,6 +290,18 @@ pub(crate) fn render_spec_inspector(
             );
             ui.add_space(6.0);
         }
+    }
+
+    let show_all_caps = render_model_capability_bar(
+        ui,
+        pal,
+        id_salt,
+        &model_caps,
+        hidden_cap_count,
+        is_light,
+    );
+    if model_caps.probed || show_all_caps {
+        ui.add_space(4.0);
     }
 
     // 1. HARDWARE, VRAM SPLIT & MOE CACHE
@@ -329,6 +363,7 @@ pub(crate) fn render_spec_inspector(
                 "GPU Layers (-ngl): UP = faster tok/s + more VRAM; DOWN = less VRAM + slower RAM compute. Auto-Fit OFF locks exact context.",
             );
 
+            if show_all_caps || !model_caps.probed || model_caps.is_moe {
             ui.separator();
 
             let moe_tip = "MoE CPU Offload: Keeps attention/shared layers on GPU while moving routed MoE experts to system RAM.";
@@ -415,6 +450,7 @@ pub(crate) fn render_spec_inspector(
                 &[("VRAM", c_vram), ("Speed", c_speed)],
                 "MoE Offload: --n-cpu-moe UP = more VRAM free. Expert Cache MiB UP = higher hit rate until VRAM limit.",
             );
+            }
 
             ui.separator();
 
@@ -647,27 +683,40 @@ pub(crate) fn render_spec_inspector(
                 },
             );
 
-            property_row(
-                ui,
-                pal,
-                "Full Sliding Window",
-                Some("--swa-full"),
-                "Keep full SWA history instead of rolling window eviction.",
-                |ui| {
-                    capsule_toggle(ui, pal, &mut spec.swa_full);
-                },
-            );
+            if show_all_caps || !model_caps.probed || model_caps.has_swa {
+                property_row(
+                    ui,
+                    pal,
+                    "Full Sliding Window",
+                    Some("--swa-full"),
+                    "Keep full SWA history instead of rolling window eviction.",
+                    |ui| {
+                        capsule_toggle(ui, pal, &mut spec.swa_full);
+                    },
+                );
+            }
 
-            property_row(
-                ui,
-                pal,
-                "Context Checkpoints",
-                Some("--ctx-checkpoints"),
-                "Number of recurrent/DeltaNet state checkpoints kept for prompt reuse.",
-                |ui| {
-                    ui.add(egui::DragValue::new(&mut spec.ctx_checkpoints).range(0..=64));
-                },
-            );
+            if show_all_caps || !model_caps.probed || model_caps.is_recurrent {
+                property_row(
+                    ui,
+                    pal,
+                    "Context Checkpoints",
+                    Some("--ctx-checkpoints"),
+                    "Number of recurrent/DeltaNet state checkpoints kept for prompt reuse.",
+                    |ui| {
+                        ui.add(egui::DragValue::new(&mut spec.ctx_checkpoints).range(0..=64));
+                    },
+                );
+                if model_caps.is_recurrent && spec.use_rpc {
+                    ui.label(
+                        egui::RichText::new(
+                            "Recurrent/SSM over LAN RPC: keep -nkvo OFF and --ctx-checkpoints 0 to avoid per-turn network sync stalls.",
+                        )
+                        .size(10.0)
+                        .color(c_qual),
+                    );
+                }
+            }
 
             property_row(
                 ui,
@@ -701,6 +750,7 @@ pub(crate) fn render_spec_inspector(
         "3. Thinking, Speculative / MTP & Engine Throughput",
         true,
         |ui| {
+            if show_all_caps || !model_caps.reasoning_is_absent() {
             property_row(
                 ui,
                 pal,
@@ -742,11 +792,31 @@ pub(crate) fn render_spec_inspector(
                                 .width(175.0)
                                 .selected_text(&spec.reasoning_mode)
                                 .show_ui(ui, |ui| {
-                                    for choice in &llama_cfg.reasoning_efforts {
+                                    let effort_choices: Vec<String> = if !show_all_caps
+                                        && let ReasoningKind::EffortDiscrete(ref detected) =
+                                            model_caps.reasoning
+                                    {
+                                        let mut list: Vec<String> = detected.clone();
+                                        if !list.iter().any(|c| c == "off") {
+                                            list.push("off".to_string());
+                                        }
+                                        if !spec.reasoning_mode.is_empty()
+                                            && !list.iter().any(|c| c == &spec.reasoning_mode)
+                                        {
+                                            list.push(spec.reasoning_mode.clone());
+                                        }
+                                        list
+                                    } else {
+                                        llama_cfg.reasoning_efforts.clone()
+                                    };
+                                    for choice in &effort_choices {
                                         let lbl = match choice.as_str() {
+                                            "max" => "max (Maximum)",
                                             "xhigh" => "xhigh (Deepest)",
+                                            "high" => "high (Deep)",
                                             "medium" => "medium (Balanced)",
                                             "low" => "low (Fast)",
+                                            "minimal" => "minimal (Lightest)",
                                             "off" => "off (No Thinking)",
                                             other => other,
                                         };
@@ -813,6 +883,7 @@ pub(crate) fn render_spec_inspector(
             }
 
             ui.separator();
+            }
 
             property_row_wide(
                 ui,
@@ -838,7 +909,15 @@ pub(crate) fn render_spec_inspector(
                         .selected_text(&cur_spec)
                         .width(135.0)
                         .show_ui(ui, |ui| {
+                            let allow_mtp_choice = show_all_caps
+                                || !model_caps.probed
+                                || model_caps.has_baked_mtp
+                                || spec.is_mtp_draft_enabled()
+                                || cur_spec == "draft-mtp";
                             for choice in &llama_cfg.spec_types {
+                                if choice == "draft-mtp" && !allow_mtp_choice {
+                                    continue;
+                                }
                                 let lbl = match choice.as_str() {
                                     "draft-mtp" => "draft-mtp (MTP)",
                                     other => other,
@@ -1237,6 +1316,8 @@ pub(crate) fn render_spec_inspector(
             "llama_cpp",
             &llama_cfg.sections,
             &[],
+            &model_caps,
+            show_all_caps,
             edit_mode,
             show_hints,
             is_light,

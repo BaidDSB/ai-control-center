@@ -205,12 +205,14 @@ impl ControlCenterApp {
                                 let init_pid =
                                     self.active_session_initial_pid(&set.id).map(str::to_string);
                                 #[cfg(feature = "plus")]
-                                self.maybe_switch_secondary_rpc_backend_for_set(&set, init_pid.as_deref());
+                                let (rpc_hint, woke_rpc) = self.ensure_secondary_rpc_ready_for_set(&set, init_pid.as_deref());
+                                #[cfg(not(feature = "plus"))]
+                                let rpc_hint: Option<bool> = None;
                                 match launch_routing_set_detailed(
                                     &self.cfg,
                                     &set,
                                     init_pid.as_deref(),
-                                    None,
+                                    rpc_hint,
                                     Arc::clone(&self.llama_console),
                                     Arc::clone(&self.error_logs),
                                     console_notifier(ui.ctx().clone(), llama_vp_id()),
@@ -221,6 +223,10 @@ impl ControlCenterApp {
                                             set.name, set.mode
                                         ));
                                         self.record_set_rpc_session(&set, out.rpc_endpoint.as_deref());
+                                        #[cfg(feature = "plus")]
+                                        if woke_rpc && out.rpc_endpoint.is_none() {
+                                            self.send_secondary_auto_standby(ui.ctx());
+                                        }
                                         procs.llama = true;
                                         self.set_procs(procs);
                                         self.status_msg = if out.used_paired_fallback {
@@ -235,7 +241,13 @@ impl ControlCenterApp {
                                             )
                                         };
                                     }
-                                    Err(e) => self.push_error(e),
+                                    Err(e) => {
+                                        #[cfg(feature = "plus")]
+                                        if woke_rpc {
+                                            self.send_secondary_auto_standby(ui.ctx());
+                                        }
+                                        self.push_error(e);
+                                    }
                                 }
                             }
                         }

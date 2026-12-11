@@ -74,7 +74,12 @@ pub(crate) fn render_advanced_inspector(
             capsule_toggle_labeled(ui, pal, &mut prof.single.use_alias, "OWU Alias");
             pasteable_singleline(ui, &mut prof.single.alias, 180.0, "");
             ui.label("Context ({ctx}):");
-            ui.add(egui::DragValue::new(&mut prof.single.ctx_size).range(2048..=1_048_576).speed(1024));
+            ui.add(
+                egui::DragValue::new(&mut prof.single.ctx_size)
+                    .range(2048..=1_048_576)
+                    .speed(1024)
+                    .suffix(" tok"),
+            );
             ui.label("Direct Port:");
             ui.add(egui::DragValue::new(&mut prof.port).range(1024..=65535));
         });
@@ -83,7 +88,12 @@ pub(crate) fn render_advanced_inspector(
             ui.label(egui::RichText::new(format!("GGUF: {}", prof.single.model_rel_path)).strong());
             ui.separator();
             ui.label("Ctx ({ctx}):");
-            ui.add(egui::DragValue::new(&mut prof.single.ctx_size).range(2048..=1_048_576).speed(1024));
+            ui.add(
+                egui::DragValue::new(&mut prof.single.ctx_size)
+                    .range(2048..=1_048_576)
+                    .speed(1024)
+                    .suffix(" tok"),
+            );
         });
     }
 

@@ -198,3 +198,78 @@ pub(super) fn render_context_size_selector(
         d.insert_temp(last_id, *ctx_size);
     });
 }
+
+/// Reads and renders the per-inspector "Show All Options" override together with detected
+/// GGUF capability badges. Returns the active `show_all` flag for the current frame.
+pub(super) fn render_model_capability_bar(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    id_salt: &str,
+    caps: &crate::config::ModelCapabilities,
+    hidden_count: usize,
+    is_light: bool,
+) -> bool {
+    let toggle_id = ui.make_persistent_id((id_salt, "inspector_show_all_caps"));
+    let mut show_all = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(toggle_id))
+        .unwrap_or(false);
+
+    if !caps.probed && !show_all {
+        return false;
+    }
+
+    let (c_vram, c_speed, c_qual, c_ram) = hint_tag_colors(is_light);
+    ui.horizontal_wrapped(|ui| {
+        if caps.probed {
+            if caps.is_moe {
+                crate::ui::widgets::ghost_badge(ui, pal, c_vram, "MoE");
+            } else {
+                crate::ui::widgets::ghost_badge(ui, pal, pal.muted, "Dense");
+            }
+            match &caps.reasoning {
+                crate::config::ReasoningKind::None => {
+                    crate::ui::widgets::ghost_badge(ui, pal, pal.muted, "Pure Instruct");
+                }
+                crate::config::ReasoningKind::Binary => {
+                    crate::ui::widgets::ghost_badge(ui, pal, c_qual, "Reasoning: Binary");
+                }
+                crate::config::ReasoningKind::EffortDiscrete(levels) => {
+                    let lbl = format!("Reasoning: {}", levels.join("/"));
+                    crate::ui::widgets::ghost_badge(ui, pal, c_qual, &lbl);
+                }
+                crate::config::ReasoningKind::EffortNumeric => {
+                    crate::ui::widgets::ghost_badge(ui, pal, c_qual, "Reasoning: 0.0-1.0");
+                }
+                crate::config::ReasoningKind::Unknown => {}
+            }
+            if caps.has_baked_mtp {
+                crate::ui::widgets::ghost_badge(ui, pal, c_speed, "Baked MTP");
+            }
+            if caps.has_swa {
+                crate::ui::widgets::ghost_badge(ui, pal, c_ram, "SWA");
+            }
+            if caps.is_recurrent {
+                crate::ui::widgets::ghost_badge(ui, pal, c_ram, "Recurrent/SSM");
+            }
+        }
+
+        if hidden_count > 0 || show_all {
+            let toggle_lbl = if show_all {
+                "Show All".to_string()
+            } else {
+                format!("Show All ({hidden_count} hidden)")
+            };
+            if crate::ui::widgets::capsule_toggle_labeled(ui, pal, &mut show_all, &toggle_lbl)
+                .on_hover_text(
+                    "Show every engine option regardless of probed GGUF capabilities (useful for custom fine-tunes with non-standard metadata).",
+                )
+                .changed()
+            {
+                ui.ctx().data_mut(|d| d.insert_temp(toggle_id, show_all));
+            }
+        }
+    });
+
+    show_all
+}

@@ -1,6 +1,6 @@
 use super::engine_schema::{
     ALL_ENGINE_SCHEMAS, EngineModelFormat, EngineOptionKind, EngineOptionSpec, EnginePortStyle,
-    EngineSchema, SCHEMA_GENERIC_CUSTOM,
+    EngineSchema, ModelCapRequirement, SCHEMA_GENERIC_CUSTOM,
 };
 #[cfg(target_os = "windows")]
 use crate::platform::CommandExtPlatform;
@@ -104,6 +104,7 @@ impl Default for LlamaCppSchemaConfig {
                         step: None,
                         omit_default: true,
                         required_probed_flag: None,
+                        requires_model_cap: None,
                     },
                     LiveEngineOption {
                         key: "cache_reuse".to_string(),
@@ -122,6 +123,7 @@ impl Default for LlamaCppSchemaConfig {
                         step: None,
                         omit_default: true,
                         required_probed_flag: None,
+                        requires_model_cap: None,
                     },
                     LiveEngineOption {
                         key: "kv_stream_arena_mib".to_string(),
@@ -140,6 +142,7 @@ impl Default for LlamaCppSchemaConfig {
                         step: None,
                         omit_default: true,
                         required_probed_flag: Some("--kv-stream-arena-mib".to_string()),
+                        requires_model_cap: None,
                     },
                 ],
             }],
@@ -229,6 +232,9 @@ pub struct LiveEngineOption {
     pub omit_default: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_probed_flag: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    pub requires_model_cap: Option<ModelCapRequirement>,
 }
 
 impl Default for LiveEngineOption {
@@ -249,7 +255,73 @@ impl Default for LiveEngineOption {
             step: None,
             omit_default: true,
             required_probed_flag: None,
+            requires_model_cap: None,
         }
+    }
+}
+
+fn infer_builtin_model_cap(key: &str) -> Option<ModelCapRequirement> {
+    match key {
+        // MoE-only expert routing, offload, and expert-cache controls
+        "cpu_moe"
+        | "n_cpu_moe"
+        | "moe_cache_mib"
+        | "disable_fused_moe"
+        | "smart_expert_reduction"
+        | "ram_experts_mib"
+        | "lock_experts"
+        | "cold_lut"
+        | "cold_q2_lut"
+        | "expert_profile"
+        | "expert_profile_save"
+        | "expert_profile_save_every"
+        | "expert_swaps"
+        | "no_gpu_experts"
+        | "defer_rank"
+        | "tail_skip"
+        | "skip_weight"
+        | "cache_bias"
+        | "route_top"
+        | "expert_gpu"
+        | "expert_gpu_reserve_mib"
+        | "fixed_experts"
+        | "resident_experts"
+        | "resident_cpu_experts"
+        | "mmap_experts"
+        | "expert_cache"
+        | "expert_cache_per_layer"
+        | "dump_routing"
+        | "adapt_every"
+        | "adapt_swaps"
+        | "adapt_decay"
+        | "adapt_min_gain"
+        | "adapt_async"
+        | "peer_adapt_swaps"
+        | "expert_cache_remote_placement"
+        | "draft_experts"
+        | "route_prior"
+        | "route_tail_skip" => Some(ModelCapRequirement::Moe),
+
+        // Reasoning / thinking controls (hidden on confirmed pure-instruct models)
+        "reasoning"
+        | "reasoning_effort"
+        | "reasoning_format"
+        | "reasoning_budget_tokens"
+        | "think"
+        | "preserve_thinking"
+        | "thinking_budget"
+        | "thinking_loop_tokens"
+        | "answer_room" => Some(ModelCapRequirement::Reasoning),
+
+        // Baked-in MTP controls (external draft_model remains visible)
+        "mtp"
+        | "mtp_max_t"
+        | "mtp_q4"
+        | "mtp_draft_vocab"
+        | "mtp_hnorm"
+        | "batch_mtp" => Some(ModelCapRequirement::Mtp),
+
+        _ => None,
     }
 }
 
@@ -263,6 +335,7 @@ impl LiveEngineOption {
             cli_flag: opt.cli_flag.to_string(),
             aliases: opt.aliases.iter().map(|s| (*s).to_string()).collect(),
             required_probed_flag: opt.required_probed_flag.map(String::from),
+            requires_model_cap: infer_builtin_model_cap(opt.key),
             ..Self::default()
         };
         match opt.kind {
@@ -347,6 +420,20 @@ impl LiveEngineOption {
         probed_flags
             .iter()
             .any(|f| f == req || self.aliases.iter().any(|a| a == f))
+    }
+
+    pub fn is_visible_for_caps(
+        &self,
+        caps: &super::gguf::ModelCapabilities,
+        show_all: bool,
+    ) -> bool {
+        if show_all {
+            return true;
+        }
+        match self.requires_model_cap {
+            Some(req) => req.matches(caps),
+            None => true,
+        }
     }
 
     pub fn is_default_value(&self, raw: &str) -> bool {
@@ -535,7 +622,7 @@ impl EngineSchemasFile {
             engines.insert(s.schema_id.to_string(), LiveEngineSchema::from_static(s));
         }
         Self {
-            schema_version: 12,
+            schema_version: 13,
             llama_cpp: LlamaCppSchemaConfig::default(),
             engines,
         }

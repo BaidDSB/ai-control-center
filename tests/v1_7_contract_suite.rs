@@ -275,3 +275,289 @@ fn ik_llama_schema_supports_rpc_and_verified_flags_contract() {
     let local_args = prof.build_schema_args_with_rpc(ik, cfg.model_dirs(), "8080", None, &[]);
     assert!(!local_args.iter().any(|a| a == "--rpc"));
 }
+#[test]
+fn v1_8_engine_schemas_v13_capability_predicates_filter_dense_instruct_and_unknown_models() {
+    use ai_control_center::config::{
+        EngineSchemasFile, LiveEngineOption, LiveEngineSchema, ModelCapabilities, ReasoningKind,
+    };
+
+    let built_in = EngineSchemasFile::built_in_default();
+    assert_eq!(built_in.schema_version, 13);
+
+    // Round-trip through TOML preserves requires_model_cap
+    let toml_text = built_in.to_pretty_toml().expect("serialize v13 schemas");
+    assert!(toml_text.contains("requires_model_cap = \"moe\""));
+    assert!(toml_text.contains("requires_model_cap = \"reasoning\""));
+    let reparsed: EngineSchemasFile = toml::from_str(&toml_text).expect("reparse v13 schemas");
+    assert_eq!(reparsed.schema_version, 13);
+
+    let dense_instruct = ModelCapabilities {
+        probed: true,
+        reasoning: ReasoningKind::None,
+        is_moe: false,
+        has_baked_mtp: false,
+        has_swa: false,
+        is_recurrent: false,
+    };
+    let moe_reasoning = ModelCapabilities {
+        probed: true,
+        reasoning: ReasoningKind::EffortDiscrete(vec![
+            "low".to_string(),
+            "medium".to_string(),
+            "high".to_string(),
+        ]),
+        is_moe: true,
+        has_baked_mtp: true,
+        has_swa: true,
+        is_recurrent: true,
+    };
+    let unknown_non_gguf = ModelCapabilities::unknown();
+
+    let ik = reparsed.engines.get("ik_llama").expect("ik_llama schema");
+    fn find_opt<'a>(eng: &'a LiveEngineSchema, key: &str) -> &'a LiveEngineOption {
+        eng.sections
+            .iter()
+            .flat_map(|s| s.options.iter())
+            .find(|o| o.key == key)
+            .unwrap_or_else(|| panic!("missing option {key}"))
+    }
+
+    let cmoe = find_opt(ik, "cpu_moe");
+    let r_eff = find_opt(ik, "reasoning_effort");
+    assert!(!cmoe.is_visible_for_caps(&dense_instruct, false));
+    assert!(cmoe.is_visible_for_caps(&dense_instruct, true)); // Show All escape hatch
+    assert!(cmoe.is_visible_for_caps(&moe_reasoning, false));
+    assert!(cmoe.is_visible_for_caps(&unknown_non_gguf, false));
+
+    assert!(!r_eff.is_visible_for_caps(&dense_instruct, false));
+    assert!(r_eff.is_visible_for_caps(&dense_instruct, true));
+    assert!(r_eff.is_visible_for_caps(&moe_reasoning, false));
+    assert!(r_eff.is_visible_for_caps(&unknown_non_gguf, false));
+
+    let rs = reparsed
+        .engines
+        .get("rustingstrata")
+        .expect("rustingstrata schema");
+    let rs_mtp = find_opt(rs, "mtp");
+    let rs_think = find_opt(rs, "think");
+    assert!(!rs_mtp.is_visible_for_caps(&dense_instruct, false));
+    assert!(rs_mtp.is_visible_for_caps(&moe_reasoning, false));
+    assert!(!rs_think.is_visible_for_caps(&dense_instruct, false));
+    assert!(rs_think.is_visible_for_caps(&unknown_non_gguf, false));
+}
+
+#[test]
+fn v1_8_llama_args_and_manual_sync_roundtrip_high_discrete_effort() {
+    use ai_control_center::config::{ModelDirs, ModelProfile};
+
+    let mut prof = ModelProfile::default();
+    prof.single.model_rel_path = "Qwen4-35B.gguf".to_string();
+    prof.single.reasoning_family = "effort3".to_string();
+    prof.single.reasoning_mode = "high".to_string();
+
+    let dirs = ModelDirs::from_models_only(r"C:\Models");
+    let args = prof
+        .single
+        .build_cli_args_with_dirs(dirs, "127.0.0.1", "8080", None);
+    let joined = args.join(" ");
+    assert!(joined.contains(r#"{"reasoning_effort":"high"}"#), "got: {joined}");
+
+    prof.manual_flags = prof.generate_manual_template_with_dirs(dirs, None);
+    prof.single.reasoning_family = "none".to_string();
+    prof.single.reasoning_mode = "off".to_string();
+    prof.sync_simple_from_manual_flags_with_dirs(dirs);
+    assert_eq!(prof.single.reasoning_family, "effort3");
+    assert_eq!(prof.single.reasoning_mode, "high");
+}
+#[test]
+fn v1_8_manual_sync_parses_native_reasoning_effort_flag() {
+    use ai_control_center::config::{ModelDirs, ModelProfile};
+
+    let dirs = ModelDirs::from_models_only(r"C:\Models");
+    let mut prof = ModelProfile::default();
+    prof.single.model_rel_path = "Qwen4-35B.gguf".to_string();
+    prof.manual_flags =
+        "-m {model} -c 32768 --reasoning-effort high --host {host} --port {port}".to_string();
+
+    prof.sync_simple_from_manual_flags_with_dirs(dirs);
+    assert_eq!(prof.single.reasoning_family, "effort3");
+    assert_eq!(prof.single.reasoning_mode, "high");
+    assert!(!prof.single.extra_args.contains("--reasoning-effort"));
+
+    prof.manual_flags =
+        "-m {model} -c 32768 --reasoning-effort=off --host {host} --port {port}".to_string();
+    prof.sync_simple_from_manual_flags_with_dirs(dirs);
+    assert_eq!(prof.single.reasoning_family, "effort3");
+    assert_eq!(prof.single.reasoning_mode, "off");
+}
+
+#[test]
+fn v1_8_offline_rpc_fallback_strips_multi_gpu_flags_across_simple_manual_ini_and_schema() {
+    use ai_control_center::config::{get_engine_schema, ModelDirs, ModelProfile};
+
+    let dirs = ModelDirs::from_models_only(r"C:\Models");
+    let mut prof = ModelProfile::default();
+    prof.single.model_rel_path = "BigMoE.gguf".to_string();
+    prof.single.use_rpc = true;
+    prof.single.extra_args = "-dev RPC0,CUDA0 -ts 26,74 -mg 1 --custom-keep 42".to_string();
+
+    // 1. Online RPC keeps all multi-GPU flags intact
+    let online = prof
+        .single
+        .build_cli_args_with_dirs(dirs, "127.0.0.1", "8080", Some("10.0.0.20:50052"))
+        .join(" ");
+    assert!(online.contains("--rpc 10.0.0.20:50052"), "got: {online}");
+    assert!(online.contains("-dev RPC0,CUDA0"), "got: {online}");
+    assert!(online.contains("-ts 26,74"), "got: {online}");
+    assert!(online.contains("-mg 1"), "got: {online}");
+
+    // 2. Offline fallback (use_rpc = true, resolved_rpc = None) strips -dev RPC0,CUDA0, -ts, -mg
+    let offline = prof
+        .single
+        .build_cli_args_with_dirs(dirs, "127.0.0.1", "8080", None)
+        .join(" ");
+    assert!(!offline.contains("--rpc"), "got: {offline}");
+    assert!(!offline.contains("-dev"), "got: {offline}");
+    assert!(!offline.contains("-ts"), "got: {offline}");
+    assert!(!offline.contains("-mg"), "got: {offline}");
+    assert!(offline.contains("--custom-keep 42"), "got: {offline}");
+
+    // 3. Manual template generation ({port}) preserves multi-GPU flags for editing
+    let tpl = prof.generate_manual_template_with_dirs(dirs, None);
+    assert!(tpl.contains("-dev RPC0,CUDA0"), "got: {tpl}");
+    assert!(tpl.contains("-ts 26,74"), "got: {tpl}");
+
+    // 4. Advanced manual mode offline launch strips --rpc + multi-GPU flags
+    prof.manual_flags =
+        "-m {model} --rpc 10.0.0.20:50052 --device=RPC0,CUDA0 --tensor-split=26,74 --main-gpu=1 --custom-keep 99 --port {port}"
+            .to_string();
+    let man_off = prof
+        .build_manual_args_with_dirs(dirs, "127.0.0.1", "8080", None)
+        .join(" ");
+    assert!(!man_off.contains("--rpc"), "got: {man_off}");
+    assert!(!man_off.contains("--device"), "got: {man_off}");
+    assert!(!man_off.contains("--tensor-split"), "got: {man_off}");
+    assert!(!man_off.contains("--main-gpu"), "got: {man_off}");
+    assert!(man_off.contains("--custom-keep 99"), "got: {man_off}");
+
+    // 5. models.ini offline fallback strips multi-GPU lines
+    let ini_off = prof.single.build_ini_section_with_dirs(dirs, "bigmoe", None);
+    assert!(!ini_off.contains("dev ="), "got: {ini_off}");
+    assert!(!ini_off.contains("ts ="), "got: {ini_off}");
+    assert!(!ini_off.contains("mg ="), "got: {ini_off}");
+    assert!(ini_off.contains("custom-keep = 42"), "got: {ini_off}");
+
+    // 6. ik_llama schema engine strips tensor_split (-ts) and -dev RPC0,CUDA0 on offline fallback
+    let ik_schema = get_engine_schema("ik_llama");
+    let mut ik_prof = ModelProfile::default();
+    ik_prof.single.model_rel_path = "BigMoE.gguf".to_string();
+    ik_prof.single.use_rpc = true;
+    ik_prof
+        .single
+        .engine_opts
+        .insert("tensor_split".to_string(), "26,74".to_string());
+    ik_prof.single.extra_args = "-dev RPC0,CUDA0 --custom-ik 7".to_string();
+
+    let ik_off = ik_prof
+        .build_schema_args_with_rpc(ik_schema, dirs, "8080", None, &[])
+        .join(" ");
+    assert!(!ik_off.contains("-ts"), "got: {ik_off}");
+    assert!(!ik_off.contains("-dev"), "got: {ik_off}");
+    assert!(ik_off.contains("--custom-ik 7"), "got: {ik_off}");
+
+    // 7. Non-RPC local dual-GPU profile keeps -ts and -mg untouched
+    let mut local_dual = ModelProfile::default();
+    local_dual.single.model_rel_path = "LocalDual.gguf".to_string();
+    local_dual.single.use_rpc = false;
+    local_dual.single.extra_args = "-ts 50,50 -mg 0".to_string();
+    let local_cmd = local_dual
+        .single
+        .build_cli_args_with_dirs(dirs, "127.0.0.1", "8080", None)
+        .join(" ");
+    assert!(local_cmd.contains("-ts 50,50"), "got: {local_cmd}");
+    assert!(local_cmd.contains("-mg 0"), "got: {local_cmd}");
+}
+#[cfg(feature = "plus")]
+#[test]
+fn v1_8_secondary_control_server_wakes_on_auto_rpc_and_standby_posts() {
+    use ai_control_center::config::{RpcBackendKind, SecondaryMode};
+    use ai_control_center::runtime::{
+        NodeControlAction, SecondaryControlServer, SecondaryControlState,
+        post_secondary_mode, post_secondary_rpc_lock,
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let state = Arc::new(Mutex::new(SecondaryControlState {
+        auth_token: "test-secret-token".to_string(),
+        ..Default::default()
+    }));
+    if let Ok(mut st) = state.lock() {
+        st.status.mode = SecondaryMode::Standby;
+        st.status.available_rpc_backends = vec!["llama_cpp".to_string(), "ik_llama".to_string()];
+    }
+
+    let wake_count = Arc::new(AtomicUsize::new(0));
+    let wake_bg = Arc::clone(&wake_count);
+    let mut srv = SecondaryControlServer::start_with_wake(
+        "127.0.0.1",
+        0,
+        Arc::clone(&state),
+        Some(Arc::new(move || {
+            wake_bg.fetch_add(1, Ordering::SeqCst);
+        })),
+    )
+    .expect("start secondary server");
+    let port = srv.bound_port();
+
+    // 1. Standby -> ik_llama RPC wakes Secondary immediately
+    let (c1, _) = post_secondary_mode(
+        "127.0.0.1",
+        port,
+        "test-secret-token",
+        "/mode/rpc",
+        Some(r#"{"backend":"ik_llama"}"#),
+        1000,
+    )
+    .expect("post /mode/rpc");
+    assert_eq!(c1, 200);
+    assert_eq!(wake_count.load(Ordering::SeqCst), 1);
+
+    // 2. Lock -> unlock -> Standby wakes Secondary again
+    let locked_now = post_secondary_rpc_lock("127.0.0.1", port, "test-secret-token", true, 10, 1000)
+        .expect("lock");
+    assert!(locked_now);
+    let locked_after = post_secondary_rpc_lock("127.0.0.1", port, "test-secret-token", false, 10, 1000)
+        .expect("unlock");
+    assert!(!locked_after);
+    let (c4, _) = post_secondary_mode(
+        "127.0.0.1",
+        port,
+        "test-secret-token",
+        "/mode/standby",
+        None,
+        1000,
+    )
+    .expect("post /mode/standby");
+    assert_eq!(c4, 200);
+    assert!(wake_count.load(Ordering::SeqCst) >= 4);
+
+    let actions: Vec<NodeControlAction> = state
+        .lock()
+        .unwrap()
+        .pending_actions
+        .drain(..)
+        .collect();
+    assert_eq!(
+        actions,
+        vec![
+            NodeControlAction::SetRpc {
+                backend: Some(RpcBackendKind::IkLlama)
+            },
+            NodeControlAction::SetStandby,
+        ]
+    );
+    srv.stop();
+}
