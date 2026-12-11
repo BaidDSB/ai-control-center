@@ -6,8 +6,8 @@ A fast, native, cross-platform (Windows & Linux) Rust desktop control plane for 
 
 * **All Your Engines in One Place:** Run `llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, and custom CLIs from one dashboard.
 * **Seamless Model Hot-Swapping:** Switch models and engines mid-chat automatically with built-in `llama-swap` and `models.ini` routing.
-* **LAN RPC GPU Pooling:** Pool VRAM from a second PC over your local network with automatic offline fallback.
-* **Multi-Machine Control (Plus):** Switch a Secondary PC cleanly between **Standby**, **Peer**, and locked **RPC** modes from one place.
+* **LAN RPC GPU Pooling:** Pool VRAM from a second PC over your local network with automatic offline fallback that safely strips multi-GPU split flags.
+* **Multi-Machine Control (Plus):** Auto-wake a Secondary PC from **Standby** into the matching `llama.cpp` or `ik_llama.cpp` **RPC** worker on launch, return it to **Standby** automatically on unload, or switch cleanly to **Peer** mode.
 * **Live Dedicated + Shared GPU Telemetry:** Spot silent Windows Shared GPU (and Linux GTT) spillover in real time.
 * **Multi-GPU & VRAM Visibility:** Track active GPUs, 60-second sparklines, running models, and one-click **Soft Unload**.
 * **Pre-Launch VRAM Estimator:** Check estimated weights, KV cache, and overhead against your GPU before loading a model.
@@ -35,9 +35,9 @@ A fast, native, cross-platform (Windows & Linux) Rust desktop control plane for 
 
 ### Multi-Engine Library & Dynamic Inspector
 * **Engine Families & Versions:** Group builds (e.g., `llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, `Project Maya`, or any custom executable) with custom badge colors, environment variables, and background **`Probe Flags`** (`--help` / `--version`) detection.
-* **Live-Reloadable `engine_schemas.toml` (v10):** All dropdowns, presets, flag mappings, and tooltips live in an editable TOML file beside your config—reload changes live without recompiling.
-* **RustingStrata 1.5.2 & Split KV Control:** Native support for TurboQuant KV (`turbo4`, `turbo3`, `turbo2`), a mutually exclusive **`Unified (--kv)` | `Separate (--k / --v)`** toggle, `--fast-cpu`, `--chunk`, `--vram-margin`, reasoning effort, and DRY/sampling flags.
-* **Compact Inspector & Two-Way CLI Sync:** Pick a **Context Size** (`8k`–`256k` or `Custom...`), apply a one-click **`Choose preset...`** dropdown across any schema engine, auto-match dedicated **`mmproj`** and **`Draft / MTP`** folders, and switch freely between **Simple Mode** and **Advanced (Manual Flags)** with live color-coded CLI diffs.
+* **Live-Reloadable `engine_schemas.toml` (v13):** All dropdowns, capability predicates, flag mappings, and tooltips live in an editable TOML file beside your config—auto-upgrading cleanly and reloading live without recompiling.
+* **Adaptive GGUF Capability Inspector:** Probes GGUF headers and chat templates to surface live capability badges (`MoE`, `Dense`, `Pure Instruct`, `Reasoning`, `Baked MTP`, `SWA`, `Recurrent/SSM`), filter irrelevant controls across all 8 engines, narrow discrete `reasoning_effort` levels automatically, and offer a one-click **`Show All`** escape hatch.
+* **Compact Inspector & Two-Way CLI Sync:** Pick a **Context Size** (`8k`–`256k` or `Custom...`), auto-match dedicated **`mmproj`** and **`Draft / MTP`** folders, sync native `--reasoning-effort` and split KV flags, and switch freely between **Simple Mode** and **Advanced (Manual Flags)** with live color-coded CLI diffs.
 
 ### Routing Sets & Model Management
 * **`llama-swap` & `models.ini` Router Presets:** Mix models and engines inside one chat session; edits saved while `llama-swap` is running automatically hot-sync `llama-swap.yaml`.

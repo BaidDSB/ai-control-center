@@ -3,7 +3,7 @@
 
 [meta]
 project = "ai-control-center"
-version = "1.7.0"
+version = "1.8.0"
 rust_edition = "2024"
 dependency_cap = 5
 dependencies = ["eframe", "serde", "toml", "rfd", "image"]
