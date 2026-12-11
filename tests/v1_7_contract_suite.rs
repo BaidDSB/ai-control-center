@@ -477,3 +477,87 @@ fn v1_8_offline_rpc_fallback_strips_multi_gpu_flags_across_simple_manual_ini_and
     assert!(local_cmd.contains("-ts 50,50"), "got: {local_cmd}");
     assert!(local_cmd.contains("-mg 0"), "got: {local_cmd}");
 }
+#[cfg(feature = "plus")]
+#[test]
+fn v1_8_secondary_control_server_wakes_on_auto_rpc_and_standby_posts() {
+    use ai_control_center::config::{RpcBackendKind, SecondaryMode};
+    use ai_control_center::runtime::{
+        NodeControlAction, SecondaryControlServer, SecondaryControlState,
+        post_secondary_mode, post_secondary_rpc_lock,
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let state = Arc::new(Mutex::new(SecondaryControlState {
+        auth_token: "test-secret-token".to_string(),
+        ..Default::default()
+    }));
+    if let Ok(mut st) = state.lock() {
+        st.status.mode = SecondaryMode::Standby;
+        st.status.available_rpc_backends = vec!["llama_cpp".to_string(), "ik_llama".to_string()];
+    }
+
+    let wake_count = Arc::new(AtomicUsize::new(0));
+    let wake_bg = Arc::clone(&wake_count);
+    let mut srv = SecondaryControlServer::start_with_wake(
+        "127.0.0.1",
+        0,
+        Arc::clone(&state),
+        Some(Arc::new(move || {
+            wake_bg.fetch_add(1, Ordering::SeqCst);
+        })),
+    )
+    .expect("start secondary server");
+    let port = srv.bound_port();
+
+    // 1. Standby -> ik_llama RPC wakes Secondary immediately
+    let (c1, _) = post_secondary_mode(
+        "127.0.0.1",
+        port,
+        "test-secret-token",
+        "/mode/rpc",
+        Some(r#"{"backend":"ik_llama"}"#),
+        1000,
+    )
+    .expect("post /mode/rpc");
+    assert_eq!(c1, 200);
+    assert_eq!(wake_count.load(Ordering::SeqCst), 1);
+
+    // 2. Lock -> unlock -> Standby wakes Secondary again
+    let locked_now = post_secondary_rpc_lock("127.0.0.1", port, "test-secret-token", true, 10, 1000)
+        .expect("lock");
+    assert!(locked_now);
+    let locked_after = post_secondary_rpc_lock("127.0.0.1", port, "test-secret-token", false, 10, 1000)
+        .expect("unlock");
+    assert!(!locked_after);
+    let (c4, _) = post_secondary_mode(
+        "127.0.0.1",
+        port,
+        "test-secret-token",
+        "/mode/standby",
+        None,
+        1000,
+    )
+    .expect("post /mode/standby");
+    assert_eq!(c4, 200);
+    assert!(wake_count.load(Ordering::SeqCst) >= 4);
+
+    let actions: Vec<NodeControlAction> = state
+        .lock()
+        .unwrap()
+        .pending_actions
+        .drain(..)
+        .collect();
+    assert_eq!(
+        actions,
+        vec![
+            NodeControlAction::SetRpc {
+                backend: Some(RpcBackendKind::IkLlama)
+            },
+            NodeControlAction::SetStandby,
+        ]
+    );
+    srv.stop();
+}

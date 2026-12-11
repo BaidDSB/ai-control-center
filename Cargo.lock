@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "ai-control-center"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "eframe",
  "image",

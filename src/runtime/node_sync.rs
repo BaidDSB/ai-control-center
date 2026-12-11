@@ -321,6 +321,15 @@ impl SecondaryControlServer {
         port: u16,
         state: Arc<Mutex<SecondaryControlState>>,
     ) -> Result<Self, String> {
+        Self::start_with_wake(bind_ip, port, state, None)
+    }
+
+    pub fn start_with_wake(
+        bind_ip: &str,
+        port: u16,
+        state: Arc<Mutex<SecondaryControlState>>,
+        on_action: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self, String> {
         let host = if bind_ip.trim().is_empty() {
             "0.0.0.0"
         } else {
@@ -349,7 +358,7 @@ impl SecondaryControlServer {
                 match listener.accept() {
                     Ok((stream, peer_addr)) => {
                         let peer_ip = peer_addr.ip().to_string();
-                        serve_single_connection(stream, &peer_ip, &state);
+                        serve_single_connection(stream, &peer_ip, &state, on_action.as_deref());
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(40));
@@ -390,6 +399,7 @@ fn serve_single_connection(
     mut stream: TcpStream,
     peer_ip: &str,
     state: &Mutex<SecondaryControlState>,
+    on_action: Option<&(dyn Fn() + Send + Sync)>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
@@ -456,6 +466,12 @@ fn serve_single_connection(
     );
     let _ = stream.write_all(resp.as_bytes());
     let _ = stream.flush();
+    if method == "POST"
+        && code == 200
+        && let Some(wake) = on_action
+    {
+        wake();
+    }
 }
 
 pub fn http_node_request(
