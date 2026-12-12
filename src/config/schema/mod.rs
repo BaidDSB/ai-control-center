@@ -118,6 +118,8 @@ pub struct StackConfig {
     pub mmproj_dir: String,
     #[serde(default)]
     pub mtp_dir: String,
+    #[serde(default)]
+    pub opencode_config_path: String,
     pub owu_scripts_dir: String,
     pub update_owu_bat: String,
     pub update_python_bat: String,

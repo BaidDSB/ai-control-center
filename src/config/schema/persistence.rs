@@ -130,6 +130,7 @@ impl Default for StackConfig {
             models_dir: String::new(),
             mmproj_dir: String::new(),
             mtp_dir: String::new(),
+            opencode_config_path: String::new(),
             owu_scripts_dir: String::new(),
             update_owu_bat: String::new(),
             update_python_bat: String::new(),

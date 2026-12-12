@@ -5,6 +5,7 @@ pub mod cli;
 pub mod engine_schema;
 pub mod gguf;
 pub mod help;
+pub mod opencode;
 pub mod routing;
 pub mod schema;
 
@@ -12,6 +13,7 @@ pub use cli::*;
 pub use engine_schema::*;
 pub use gguf::*;
 pub use help::*;
+pub use opencode::*;
 pub use schema::*;
 
 #[cfg(test)]

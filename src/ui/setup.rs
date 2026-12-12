@@ -164,6 +164,31 @@ pub(crate) fn render_paths_setup(
                         outcome.save_note = Some("Updated MTP / Draft folder.".to_string());
                     }
                 });
+
+                ui.label("OpenCode Config (opencode.json, optional):");
+                ui.horizontal(|ui| {
+                    if pasteable_singleline(
+                        ui,
+                        &mut cfg.opencode_config_path,
+                        185.0,
+                        "blank = $OPENCODE_CONFIG",
+                    )
+                    .on_hover_text(
+                        "Leave blank to automatically use $OPENCODE_CONFIG (or ~/.config/opencode/opencode.json).",
+                    )
+                    .lost_focus()
+                    {
+                        outcome.save_note = Some("Updated OpenCode config path.".to_string());
+                    }
+                    if ui.button("...").clicked()
+                        && let Some(p) = FileDialog::new()
+                            .add_filter("OpenCode JSON", &["json", "jsonc"])
+                            .pick_file()
+                    {
+                        cfg.opencode_config_path = p.to_string_lossy().to_string();
+                        outcome.save_note = Some("Updated OpenCode config path.".to_string());
+                    }
+                });
                 ui.separator();
                 ui.label(
                     egui::RichText::new("FRONTEND (CHAT UI)")
