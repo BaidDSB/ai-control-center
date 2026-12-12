@@ -32,6 +32,8 @@ pub struct CompanionService {
     #[serde(default)]
     pub check_port: u16,
     #[serde(default)]
+    pub check_process: String,
+    #[serde(default)]
     pub url: String,
     #[serde(default = "default_svc_enabled")]
     pub enabled: bool,

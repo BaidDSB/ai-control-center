@@ -2,14 +2,18 @@ mod chrome;
 #[cfg(feature = "plus")]
 mod lan_zone;
 
-use chrome::{compact_strip_card, tools_dropdown_button, strip_button};
+#[cfg(feature = "plus")]
+use chrome::services_dropdown_button;
+use chrome::{compact_strip_card, strip_button, tools_dropdown_button};
 use super::console::{console_notifier, llama_vp_id, owu_vp_id};
 use super::fonts::semibold_family;
 use super::nav::hamburger_toggle_button;
 use super::theme::UiPalette;
 use super::widgets::{ghost_badge, resolve_telemetry_density, speed_telemetry_stack, status_dot_pill, telemetry_meter, telemetry_numbers_stack, TelemetryDensity};
 use super::{effective_app_title, ControlCenterApp};
-use crate::runtime::{launch_mcpo, launch_open_webui, launch_routing_set_detailed, run_bat_file, start_companion_service, stop_companion_service, stop_tracked_backend, stop_tracked_frontend, stop_tracked_mcpo, ProcStatus};
+#[cfg(feature = "plus")]
+use crate::runtime::{launch_mcpo, start_companion_service, stop_companion_service, stop_tracked_mcpo};
+use crate::runtime::{launch_open_webui, launch_routing_set_detailed, run_bat_file, stop_tracked_backend, stop_tracked_frontend, ProcStatus};
 #[cfg(feature = "plus")]
 use crate::config::ThemeMode;
 use crate::platform;
@@ -29,6 +33,10 @@ impl ControlCenterApp {
         let hdr_w = (ui.available_width() - 2.0).max(320.0);
         let mut tools_btn_rect: Option<egui::Rect> = None;
         let mut tools_just_opened = false;
+        #[cfg(feature = "plus")]
+        let mut services_btn_rect: Option<egui::Rect> = None;
+        #[cfg(feature = "plus")]
+        let mut services_just_opened = false;
         let tele = self.current_telemetry();
         let emerald = egui::Color32::from_rgb(16, 185, 129);
         let crimson = egui::Color32::from_rgb(220, 38, 38);
@@ -289,74 +297,50 @@ impl ControlCenterApp {
                             }
                         }
 
-                        if cfg!(feature = "plus") {
-                            let comp_snap = self.cfg.companion_services.clone();
-                            for (ci, svc) in comp_snap.iter().enumerate() {
-                                if !svc.enabled || svc.name.trim().is_empty() {
-                                    continue;
-                                }
-                                let is_on = ci < procs.companion_running.len()
-                                    && procs.companion_running[ci];
-                                let port_tag = if svc.check_port > 0 {
-                                    format!(" (:{})", svc.check_port)
-                                } else {
-                                    String::new()
-                                };
-                                let lbl = format!("{}{port_tag}", svc.name);
-                                if status_dot_pill(
+                        #[cfg(feature = "plus")]
+                        {
+                            let enabled_svcs: usize = self
+                                .cfg
+                                .companion_services
+                                .iter()
+                                .filter(|s| s.enabled && !s.name.trim().is_empty())
+                                .count();
+                            let total_svcs =
+                                enabled_svcs + usize::from(self.cfg.enable_mcpo_toggle);
+                            if total_svcs > 0 {
+                                let running_comp: usize = self
+                                    .cfg
+                                    .companion_services
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(ci, s)| {
+                                        s.enabled
+                                            && !s.name.trim().is_empty()
+                                            && *ci < procs.companion_running.len()
+                                            && procs.companion_running[*ci]
+                                    })
+                                    .count();
+                                let running_svcs = running_comp
+                                    + usize::from(self.cfg.enable_mcpo_toggle && procs.mcpo);
+                                let svc_resp = services_dropdown_button(
                                     ui,
                                     pal,
-                                    &lbl,
-                                    is_on,
-                                    emerald,
-                                    "Toggle companion service",
+                                    running_svcs,
+                                    total_svcs,
+                                    self.show_services_menu,
                                 )
-                                .clicked()
-                                {
-                                    let res = if is_on {
-                                        stop_companion_service(svc)
-                                    } else {
-                                        start_companion_service(svc)
-                                    };
-                                    match res {
-                                        Ok(()) => {
-                                            if ci < procs.companion_running.len() {
-                                                procs.companion_running[ci] = !is_on;
-                                            }
-                                            self.set_procs(procs);
-                                            self.status_msg = format!(
-                                                "{} {}...",
-                                                if is_on { "Stopping" } else { "Starting" },
-                                                svc.name
-                                            );
-                                        }
-                                        Err(e) => self.push_error(e),
+                                .on_hover_text(
+                                    "Open companion services menu (start/stop services cleanly without crowding the header).",
+                                );
+                                services_btn_rect = Some(svc_resp.rect);
+                                if svc_resp.clicked() {
+                                    self.show_services_menu = !self.show_services_menu;
+                                    if self.show_services_menu {
+                                        services_just_opened = true;
                                     }
                                 }
-                            }
-                            if self.cfg.enable_mcpo_toggle {
-                                let mcpo_lbl = format!("mcpo (:{})", self.cfg.mcpo_port);
-                                if status_dot_pill(
-                                    ui,
-                                    pal,
-                                    &mcpo_lbl,
-                                    procs.mcpo,
-                                    emerald,
-                                    "Toggle mcpo tool proxy",
-                                )
-                                .clicked()
-                                {
-                                    if procs.mcpo {
-                                        stop_tracked_mcpo();
-                                        procs.mcpo = false;
-                                        self.set_procs(procs);
-                                    } else if let Err(e) = launch_mcpo(&self.cfg) {
-                                        self.push_error(e);
-                                    } else {
-                                        procs.mcpo = true;
-                                        self.set_procs(procs);
-                                    }
-                                }
+                            } else {
+                                self.show_services_menu = false;
                             }
                         }
 
@@ -854,6 +838,146 @@ impl ControlCenterApp {
                 });
             },
         );
+
+        // SERVICES POPOVER OVERLAY (COMPANION SERVICES & MCPO)
+        #[cfg(feature = "plus")]
+        if self.show_services_menu
+            && let Some(anchor) = services_btn_rect
+        {
+            let pos = egui::pos2(anchor.left().max(8.0), anchor.bottom() + 4.0);
+            let area_resp = egui::Area::new(
+                egui::Id::from(egui::ViewportId::ROOT).with("cc_header_services_popover"),
+            )
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(pal.card_bg)
+                    .stroke(egui::Stroke::new(1.0, pal.card_border))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(215.0);
+                        ui.spacing_mut().item_spacing.y = 5.0;
+
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("COMPANION SERVICES")
+                                    .size(9.5)
+                                    .family(semibold_family())
+                                    .color(pal.muted),
+                            )
+                            .selectable(false),
+                        );
+
+                        let comp_snap = self.cfg.companion_services.clone();
+                        for (ci, svc) in comp_snap.iter().enumerate() {
+                            if !svc.enabled || svc.name.trim().is_empty() {
+                                continue;
+                            }
+                            let is_on = ci < procs.companion_running.len()
+                                && procs.companion_running[ci];
+                            let tag = if svc.check_port > 0 {
+                                format!(" (:{})", svc.check_port)
+                            } else if !svc.check_process.trim().is_empty() {
+                                format!(" [{}]", svc.check_process.trim())
+                            } else {
+                                String::new()
+                            };
+                            let lbl = format!("{}{tag}", svc.name);
+                            let tip = if is_on {
+                                format!("Click to stop {}", svc.name)
+                            } else {
+                                format!("Click to start {}", svc.name)
+                            };
+                            ui.horizontal(|ui| {
+                                if status_dot_pill(ui, pal, &lbl, is_on, emerald, &tip).clicked() {
+                                    let res = if is_on {
+                                        stop_companion_service(svc)
+                                    } else {
+                                        start_companion_service(svc)
+                                    };
+                                    match res {
+                                        Ok(()) => {
+                                            if ci < procs.companion_running.len() {
+                                                procs.companion_running[ci] = !is_on;
+                                            }
+                                            self.set_procs(procs);
+                                            self.status_msg = format!(
+                                                "{} {}...",
+                                                if is_on { "Stopping" } else { "Starting" },
+                                                svc.name
+                                            );
+                                        }
+                                        Err(e) => self.push_error(e),
+                                    }
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(if is_on { "ON" } else { "OFF" })
+                                                    .size(9.5)
+                                                    .family(semibold_family())
+                                                    .color(if is_on { emerald } else { pal.muted }),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    },
+                                );
+                            });
+                        }
+
+                        if self.cfg.enable_mcpo_toggle {
+                            let mcpo_lbl = format!("mcpo (:{})", self.cfg.mcpo_port);
+                            ui.horizontal(|ui| {
+                                if status_dot_pill(
+                                    ui,
+                                    pal,
+                                    &mcpo_lbl,
+                                    procs.mcpo,
+                                    emerald,
+                                    "Toggle mcpo tool proxy",
+                                )
+                                .clicked()
+                                {
+                                    if procs.mcpo {
+                                        stop_tracked_mcpo();
+                                        procs.mcpo = false;
+                                        self.set_procs(procs);
+                                    } else if let Err(e) = launch_mcpo(&self.cfg) {
+                                        self.push_error(e);
+                                    } else {
+                                        procs.mcpo = true;
+                                        self.set_procs(procs);
+                                    }
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(if procs.mcpo { "ON" } else { "OFF" })
+                                                    .size(9.5)
+                                                    .family(semibold_family())
+                                                    .color(if procs.mcpo { emerald } else { pal.muted }),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    },
+                                );
+                            });
+                        }
+                    });
+            });
+
+            let esc = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+            if esc || (!services_just_opened && area_resp.response.clicked_elsewhere()) {
+                self.show_services_menu = false;
+            }
+        }
 
         // TOOLS POPOVER OVERLAY
         if self.show_tools_menu

@@ -198,7 +198,118 @@ pub fn stop_tracked_rpc_server() -> bool {
     stop_tracked_slot(TrackedSlot::RpcServer)
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompanionProbe {
+    pub port: u16,
+    pub process_name: String,
+}
+
+#[cfg(windows)]
+pub fn snapshot_running_process_names() -> std::collections::HashSet<String> {
+    use std::ffi::c_void;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE: *mut c_void = (-1isize) as *mut c_void;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    let mut names = std::collections::HashSet::new();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap.is_null() || snap == INVALID_HANDLE {
+        return names;
+    }
+    let mut entry = ProcessEntry32W {
+        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0u16; 260],
+    };
+    if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+        loop {
+            let len = entry
+                .sz_exe_file
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.sz_exe_file.len());
+            if len > 0 {
+                let name = String::from_utf16_lossy(&entry.sz_exe_file[..len]);
+                names.insert(name.to_ascii_lowercase());
+            }
+            if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe {
+        CloseHandle(snap);
+    }
+    names
+}
+
+#[cfg(target_os = "linux")]
+pub fn snapshot_running_process_names() -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return names;
+    };
+    for ent in entries.flatten() {
+        let fname = ent.file_name();
+        let Some(s) = fname.to_str() else { continue };
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(comm) = std::fs::read_to_string(ent.path().join("comm")) {
+            let t = comm.trim();
+            if !t.is_empty() {
+                names.insert(t.to_ascii_lowercase());
+            }
+        }
+    }
+    names
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn snapshot_running_process_names() -> std::collections::HashSet<String> {
+    std::collections::HashSet::new()
+}
+
 pub fn poll_tracked_processes(companion_ports: &[u16]) -> ProcStatus {
+    let probes: Vec<CompanionProbe> = companion_ports
+        .iter()
+        .map(|&port| CompanionProbe {
+            port,
+            process_name: String::new(),
+        })
+        .collect();
+    poll_tracked_processes_with_probes(&probes)
+}
+
+pub fn poll_tracked_processes_with_probes(probes: &[CompanionProbe]) -> ProcStatus {
     let snapshot = state_lock()
         .lock()
         .map(|g| g.clone())
@@ -251,8 +362,20 @@ pub fn poll_tracked_processes(companion_ports: &[u16]) -> ProcStatus {
     }
 
     let mut comp = [false; 8];
-    for (i, &port) in companion_ports.iter().take(8).enumerate() {
-        comp[i] = platform::is_port_open("127.0.0.1", port);
+    let need_proc_snap = probes
+        .iter()
+        .take(8)
+        .any(|p| !p.process_name.trim().is_empty());
+    let running_procs = if need_proc_snap {
+        snapshot_running_process_names()
+    } else {
+        std::collections::HashSet::new()
+    };
+    for (i, probe) in probes.iter().take(8).enumerate() {
+        let by_port = probe.port > 0 && platform::is_port_open("127.0.0.1", probe.port);
+        let p_name = probe.process_name.trim();
+        let by_proc = !p_name.is_empty() && running_procs.contains(&p_name.to_ascii_lowercase());
+        comp[i] = by_port || by_proc;
     }
 
     ProcStatus {
@@ -324,4 +447,31 @@ pub fn probe_tcp_endpoint(endpoint: &str, timeout_ms: u64) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod companion_probe_tests {
+    use super::*;
+
+    #[test]
+    fn process_name_snapshot_detects_current_test_binary() {
+        let exe_name = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_default();
+        if exe_name.is_empty() {
+            return;
+        }
+        let names = snapshot_running_process_names();
+        let needle = if cfg!(target_os = "linux") {
+            exe_name.chars().take(15).collect::<String>().to_ascii_lowercase()
+        } else {
+            exe_name.to_ascii_lowercase()
+        };
+        assert!(
+            names.contains(&needle),
+            "expected running process snapshot to contain '{needle}'"
+        );
+        assert!(!names.contains("definitely_missing_process_99999.exe"));
+    }
 }

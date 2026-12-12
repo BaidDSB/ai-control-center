@@ -28,7 +28,7 @@ use widgets::{
 
 use runtime::{
     active_backend_info, init_running_state, launch_routing_set_detailed,
-    launch_single_profile_detailed, poll_tracked_processes, stop_tracked_backend,
+    launch_single_profile_detailed, poll_tracked_processes_with_probes, stop_tracked_backend,
     sync_live_llama_swap_yaml_with_overrides, ConsoleBuffer, ProcStatus, SharedConsole, SharedErrors,
 };
 use sidebar::{render_model_groups_accordion, render_routing_sets_card, SidebarDrafts};
@@ -101,7 +101,7 @@ struct ControlCenterApp {
 
     loaded_label: Option<String>,
     shared_status: Arc<Mutex<ProcStatus>>,
-    shared_comp_ports: Arc<Mutex<Vec<u16>>>,
+    shared_comp_ports: Arc<Mutex<Vec<crate::runtime::CompanionProbe>>>,
     shared_telemetry: Arc<Mutex<crate::runtime::TelemetrySnapshot>>,
     shared_api_target: Arc<Mutex<(String, u16)>>,
     shared_rpc_target: Arc<Mutex<Option<String>>>,
@@ -131,6 +131,8 @@ struct ControlCenterApp {
     #[cfg(feature = "plus")]
     remote_shared_history: Vec<f32>,
     show_tools_menu: bool,
+    #[cfg(feature = "plus")]
+    show_services_menu: bool,
     right_drawer: Option<RightDrawerTab>,
     code_scope: CodePreviewScope,
     live_code_select_mode: bool,
@@ -200,12 +202,15 @@ impl ControlCenterApp {
         let scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
         let help_map = Self::load_help_with_fallback(&cfg.help_md_path, patch.embedded_help_md);
         let _ = init_running_state();
-     let init_comp_ports: Vec<u16> = cfg
+     let init_comp_ports: Vec<crate::runtime::CompanionProbe> = cfg
          .companion_services
          .iter()
-         .map(|s| s.check_port)
+         .map(|s| crate::runtime::CompanionProbe {
+             port: s.check_port,
+             process_name: s.check_process.clone(),
+         })
          .collect();
-     let initial = poll_tracked_processes(&init_comp_ports);
+     let initial = poll_tracked_processes_with_probes(&init_comp_ports);
      let loaded_label = if initial.llama {
          active_backend_info()
              .map(|t| t.label)
@@ -315,8 +320,8 @@ impl ControlCenterApp {
              }
              sub_ticks = 0;
              seq = seq.wrapping_add(1);
-             let ports = bg_ports.lock().map(|g| g.clone()).unwrap_or_default();
-             let latest = poll_tracked_processes(&ports);
+             let probes = bg_ports.lock().map(|g| g.clone()).unwrap_or_default();
+             let latest = poll_tracked_processes_with_probes(&probes);
              last_backend_on = latest.llama;
              if let Ok(mut guard) = bg_status.lock() {
                  *guard = latest;
@@ -525,6 +530,8 @@ impl ControlCenterApp {
          #[cfg(feature = "plus")]
          remote_shared_history: Vec::with_capacity(24),
          show_tools_menu: false,
+         #[cfg(feature = "plus")]
+         show_services_menu: false,
          right_drawer: None,
          code_scope: CodePreviewScope::RoutingSet,
          live_code_select_mode: false,
@@ -566,7 +573,10 @@ impl ControlCenterApp {
              .cfg
              .companion_services
              .iter()
-             .map(|s| s.check_port)
+             .map(|s| crate::runtime::CompanionProbe {
+                 port: s.check_port,
+                 process_name: s.check_process.clone(),
+             })
              .collect();
      }
      if let Ok(mut g) = self.shared_api_target.lock() {

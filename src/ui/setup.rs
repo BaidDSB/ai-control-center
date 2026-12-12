@@ -366,6 +366,22 @@ pub(crate) fn render_paths_setup(
                                                 svc_dirty = true;
                                             }
                                     });
+                                    ui.horizontal(|ui| {
+                                        ui.label("Proc: ");
+                                        if pasteable_singleline(
+                                            ui,
+                                            &mut svc.check_process,
+                                            150.0,
+                                            "optional (e.g. hermes.exe)",
+                                        )
+                                        .on_hover_text(
+                                            "Optional executable name for ON/OFF status when no local TCP port is exposed (set Port to 0).",
+                                        )
+                                        .lost_focus()
+                                        {
+                                            svc_dirty = true;
+                                        }
+                                    });
                                 });
                             ui.add_space(3.0);
                         }
@@ -380,6 +396,7 @@ pub(crate) fn render_paths_setup(
                                     start_cmd: String::new(),
                                     stop_cmd: String::new(),
                                     check_port: 8888,
+                                    check_process: String::new(),
                                     url: String::new(),
                                     enabled: true,
                                 });
