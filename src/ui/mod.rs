@@ -20,7 +20,7 @@ use drawer::{render_right_drawer, CodePreviewScope, RightDrawerTab};
 use eframe::egui;
 use fonts::semibold_family;
 use inspector::{render_advanced_inspector, render_schema_spec_inspector, render_spec_inspector};
-use nav::{render_hamburger_drawer, AppView, NavRailInput};
+use nav::{format_mm_ss, render_hamburger_drawer, AppView, AutoUnloadDraft, NavRailInput};
 use setup::{render_engines_setup, render_lan_nodes_setup, render_paths_setup};
 use widgets::{
     elevated_card, fluent_setting_row, ghost_badge, push_telemetry_sample, segmented_toggle,
@@ -117,6 +117,9 @@ struct ControlCenterApp {
 
     active_view: AppView,
     nav_expanded: bool,
+    auto_unload_draft: AutoUnloadDraft,
+    backend_last_activity: Option<std::time::Instant>,
+    idle_console_cursor: u64,
     show_error_log: bool,
     show_plain_hints: bool,
     last_tele_seq: u64,
@@ -372,6 +375,13 @@ impl ControlCenterApp {
          patch.effective_version()
      );
      let tray = TrayController::start(ctx.clone(), tray_tip);
+     let auto_unload_draft =
+         AutoUnloadDraft::from_config(cfg.auto_unload_enabled, cfg.auto_unload_seconds);
+     let backend_last_activity = if initial.llama {
+         Some(std::time::Instant::now())
+     } else {
+         None
+     };
      Self {
          patch,
          cfg,
@@ -400,6 +410,9 @@ impl ControlCenterApp {
          error_logs: Arc::new(Mutex::new(Vec::new())),
          active_view: AppView::Dashboard,
          nav_expanded: false,
+         auto_unload_draft,
+         backend_last_activity,
+         idle_console_cursor: 0,
          show_error_log: false,
          show_plain_hints: true,
          last_tele_seq: 0,
@@ -557,6 +570,7 @@ impl ControlCenterApp {
             ctx.request_repaint_of(owu_vp_id());
         }
         self.loaded_label = None;
+        self.backend_last_activity = None;
         #[cfg(feature = "plus")]
         {
             self.lan_session_saw_remote_rpc = false;
@@ -913,6 +927,55 @@ impl ControlCenterApp {
         }
     }
 
+    fn handle_direct_auto_unload(&mut self, procs: &mut ProcStatus) -> Option<u32> {
+        if !procs.llama {
+            self.backend_last_activity = None;
+            return None;
+        }
+        let cur_lines = self
+            .llama_console
+            .lock()
+            .map(|c| c.total_lines)
+            .unwrap_or(self.idle_console_cursor);
+        let now = std::time::Instant::now();
+        if self.backend_last_activity.is_none() || cur_lines != self.idle_console_cursor {
+            self.idle_console_cursor = cur_lines;
+            self.backend_last_activity = Some(now);
+        }
+
+        // llama-swap natively enforces per-model `ttl:` while keeping the router alive.
+        let is_llama_swap = active_backend_info()
+            .map(|info| info.routing_mode == "llama_swap")
+            .unwrap_or(false);
+        if is_llama_swap || self.cfg.use_external_cmd_windows {
+            return None;
+        }
+
+        let limit_secs = self.cfg.effective_auto_unload_seconds();
+        if limit_secs == 0 {
+            return None;
+        }
+
+        let elapsed = self
+            .backend_last_activity
+            .map(|t| now.saturating_duration_since(t).as_secs())
+            .unwrap_or(0);
+        if elapsed >= u64::from(limit_secs) {
+            stop_tracked_backend();
+            self.loaded_label = None;
+            self.clear_active_rpc_session();
+            self.backend_last_activity = None;
+            procs.llama = false;
+            self.set_procs(*procs);
+            self.status_msg = format!(
+                "Auto-unloaded engine after {} idle.",
+                format_mm_ss(limit_secs)
+            );
+            return None;
+        }
+        Some(limit_secs.saturating_sub(elapsed as u32))
+    }
+
     pub(super) fn trigger_soft_unload(&mut self, source_tag: &str) {
         match runtime::soft_unload_llama_swap(&self.cfg.server_host, self.cfg.server_port) {
             Ok(()) => {
@@ -1084,6 +1147,7 @@ impl eframe::App for ControlCenterApp {
             self.loaded_label = None;
         }
         self.handle_mid_session_rpc_monitor(ui.ctx(), &mut procs);
+        let direct_idle_rem = self.handle_direct_auto_unload(&mut procs);
 
         #[cfg(feature = "plus")]
         self.sync_lan_orchestration(ui.ctx(), &mut procs);
@@ -1218,8 +1282,11 @@ impl eframe::App for ControlCenterApp {
             edit_mode,
             show_plain_hints: self.show_plain_hints,
             right_drawer: self.right_drawer,
+            auto_unload_enabled: self.cfg.auto_unload_enabled,
+            auto_unload_seconds: self.cfg.auto_unload_seconds,
+            auto_unload_remaining_secs: direct_idle_rem,
         };
-        let nav_act = render_hamburger_drawer(ui, pal, &nav_in);
+        let nav_act = render_hamburger_drawer(ui, pal, &nav_in, &mut self.auto_unload_draft);
         if nav_act.close_menu {
             self.nav_expanded = false;
         }
@@ -1251,6 +1318,20 @@ impl eframe::App for ControlCenterApp {
             } else {
                 Some(RightDrawerTab::Help)
             };
+        }
+        if let Some((enabled, secs)) = nav_act.save_auto_unload {
+            self.cfg.auto_unload_enabled = enabled;
+            self.cfg.auto_unload_seconds = secs;
+            self.auto_unload_draft = AutoUnloadDraft::from_config(enabled, secs);
+            if procs.llama {
+                self.backend_last_activity = Some(std::time::Instant::now());
+            }
+            let note = if enabled && secs > 0 {
+                format!("Auto-Unload enabled: {}.", format_mm_ss(secs))
+            } else {
+                "Auto-Unload disabled.".to_string()
+            };
+            self.save_now(&note);
         }
         // MAIN CENTRAL PANEL (100% width when Hamburger Menu is closed)
         egui::CentralPanel::default().show(ui, |ui| {                        // SPLIT 2-STRIP HEADER (CONTROLS STRIP + TELEMETRY/NODE/TOOLS STRIP)
@@ -1626,6 +1707,7 @@ impl eframe::App for ControlCenterApp {
                                                 {
                                                     stop_tracked_backend();
                                                     self.loaded_label = None;
+                                                    self.backend_last_activity = None;
                                                     self.clear_active_rpc_session();
                                                     procs.llama = false;
                                                     self.set_procs(procs);
@@ -2310,7 +2392,7 @@ impl eframe::App for ControlCenterApp {
                                                                                         .suffix(" s"),
                                                                                     )
                                                                                     .on_hover_text(
-                                                                                        "Auto-unload seconds in llama-swap (0 = never unload).",
+                                                                                        "Legacy per-profile TTL (global Auto-Unload in the Hamburger menu now controls llama-swap & direct dismount).",
                                                                                     );
                                                                                     ui.label(
                                                                                         "Health:",
@@ -3074,6 +3156,10 @@ impl eframe::App for ControlCenterApp {
                                 }
                                 if revert_requested {
                                     self.cfg = self.saved_cfg.clone();
+                                    self.auto_unload_draft = AutoUnloadDraft::from_config(
+                                        self.cfg.auto_unload_enabled,
+                                        self.cfg.auto_unload_seconds,
+                                    );
                                     self.sync_backend_exes();
                                     self.status_msg = "Reverted all unsaved changes.".to_string();
                                 } else if let Some(note) =

@@ -149,6 +149,8 @@ impl Default for StackConfig {
             mcpo_url: String::new(),
             use_external_cmd_windows: false,
             minimize_to_tray: false,
+            auto_unload_enabled: default_auto_unload_enabled(),
+            auto_unload_seconds: default_ttl(),
             selected_set_idx: 0,
             selected_group_idx: 0,
             selected_profile_idx: 0,

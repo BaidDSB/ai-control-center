@@ -59,12 +59,45 @@ enum NavIcon {
     Help,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AutoUnloadDraft {
+    pub enabled: bool,
+    pub minutes: u32,
+    pub seconds: u32,
+}
+
+impl AutoUnloadDraft {
+    pub(crate) fn from_config(enabled: bool, total_seconds: u32) -> Self {
+        Self {
+            enabled,
+            minutes: total_seconds / 60,
+            seconds: total_seconds % 60,
+        }
+    }
+
+    pub(crate) fn total_seconds(self) -> u32 {
+        self.minutes
+            .min(720)
+            .saturating_mul(60)
+            .saturating_add(self.seconds.min(59))
+    }
+}
+
+pub(crate) fn format_mm_ss(total_secs: u32) -> String {
+    let m = total_secs / 60;
+    let s = total_secs % 60;
+    format!("{m:02}:{s:02}")
+}
+
 pub(crate) struct NavRailInput {
     pub active_view: AppView,
     pub expanded: bool,
     pub edit_mode: bool,
     pub show_plain_hints: bool,
     pub right_drawer: Option<RightDrawerTab>,
+    pub auto_unload_enabled: bool,
+    pub auto_unload_seconds: u32,
+    pub auto_unload_remaining_secs: Option<u32>,
 }
 
 #[derive(Default)]
@@ -75,6 +108,7 @@ pub(crate) struct NavRailAction {
     pub toggle_hints: bool,
     pub toggle_code_drawer: bool,
     pub toggle_help_drawer: bool,
+    pub save_auto_unload: Option<(bool, u32)>,
 }
 
 fn paint_nav_icon(painter: &egui::Painter, rect: egui::Rect, icon: NavIcon, color: egui::Color32) {
@@ -431,6 +465,7 @@ pub(crate) fn render_hamburger_drawer(
     ui: &mut egui::Ui,
     pal: UiPalette,
     input: &NavRailInput,
+    auto_unload_draft: &mut AutoUnloadDraft,
 ) -> NavRailAction {
     let mut act = NavRailAction::default();
     if !input.expanded {
@@ -624,6 +659,166 @@ pub(crate) fn render_hamburger_drawer(
                         act.toggle_help_drawer = true;
                     }
 
+                    ui.add_space(6.0);
+                    ui.separator();
+                    section_heading(ui, pal, "AUTO-UNLOAD");
+
+                    egui::Frame::new()
+                        .fill(pal.well_bg)
+                        .stroke(egui::Stroke::new(1.0, pal.item_border))
+                        .corner_radius(egui::CornerRadius::same(7))
+                        .inner_margin(egui::Margin::symmetric(8, 7))
+                        .show(ui, |ui| {
+                            let card_in_w = (item_w - 18.0).max(140.0);
+                            ui.set_min_width(card_in_w);
+                            ui.set_max_width(card_in_w);
+
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new("Idle Dismount")
+                                            .size(11.5)
+                                            .family(semibold_family())
+                                            .color(pal.text),
+                                    )
+                                    .selectable(false),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if super::widgets::capsule_toggle(
+                                            ui,
+                                            pal,
+                                            &mut auto_unload_draft.enabled,
+                                        )
+                                        .on_hover_text(
+                                            "Enable or disable global idle auto-unload immediately",
+                                        )
+                                        .changed()
+                                        {
+                                            let secs = auto_unload_draft.total_seconds();
+                                            let eff_en = auto_unload_draft.enabled && secs > 0;
+                                            auto_unload_draft.enabled = eff_en;
+                                            act.save_auto_unload = Some((eff_en, secs));
+                                        }
+                                    },
+                                );
+                            });
+
+                            ui.add_space(5.0);
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [72.0, 22.0],
+                                    egui::DragValue::new(&mut auto_unload_draft.minutes)
+                                        .range(0..=720)
+                                        .speed(1)
+                                        .suffix(" m"),
+                                )
+                                .on_hover_text("Minutes before auto-unload (click to type exact number)");
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(":")
+                                            .size(12.0)
+                                            .family(semibold_family())
+                                            .color(pal.muted),
+                                    )
+                                    .selectable(false),
+                                );
+                                ui.add_sized(
+                                    [72.0, 22.0],
+                                    egui::DragValue::new(&mut auto_unload_draft.seconds)
+                                        .range(0..=59)
+                                        .speed(1)
+                                        .suffix(" s"),
+                                )
+                                .on_hover_text("Seconds before auto-unload (0-59, click to type exact number)");
+                            });
+
+                            let draft_secs = auto_unload_draft.total_seconds();
+                            let is_dirty = draft_secs != input.auto_unload_seconds
+                                || auto_unload_draft.enabled != input.auto_unload_enabled;
+
+                            ui.add_space(5.0);
+                            let save_lbl = if draft_secs == 0 {
+                                "Save (Disable)"
+                            } else if !input.auto_unload_enabled {
+                                "Save & Enable"
+                            } else if is_dirty {
+                                "Save Timer"
+                            } else {
+                                "Saved"
+                            };
+                            let emphasize = is_dirty || (!input.auto_unload_enabled && draft_secs > 0);
+                            let btn = if emphasize {
+                                if pal.is_oled {
+                                    egui::Button::new(
+                                        egui::RichText::new(save_lbl)
+                                            .size(11.0)
+                                            .family(semibold_family())
+                                            .color(pal.accent),
+                                    )
+                                    .fill(egui::Color32::BLACK)
+                                    .stroke(egui::Stroke::new(1.2, pal.accent))
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                } else {
+                                    egui::Button::new(
+                                        egui::RichText::new(save_lbl)
+                                            .size(11.0)
+                                            .family(semibold_family())
+                                            .color(super::theme::contrast_on(pal.accent)),
+                                    )
+                                    .fill(pal.accent)
+                                    .corner_radius(egui::CornerRadius::same(6))
+                                }
+                            } else {
+                                egui::Button::new(
+                                    egui::RichText::new(save_lbl)
+                                        .size(11.0)
+                                        .family(semibold_family())
+                                        .color(pal.muted),
+                                )
+                                .fill(if pal.is_oled {
+                                    egui::Color32::BLACK
+                                } else {
+                                    pal.btn_idle
+                                })
+                                .stroke(egui::Stroke::new(1.0, pal.item_border))
+                                .corner_radius(egui::CornerRadius::same(6))
+                            };
+                            if ui
+                                .add_sized([card_in_w, 24.0], btn)
+                                .on_hover_text(
+                                    "Save exact MM:SS, enable Auto-Unload, and sync live llama-swap.yaml immediately.",
+                                )
+                                .clicked()
+                            {
+                                let enable_now = draft_secs > 0;
+                                auto_unload_draft.enabled = enable_now;
+                                act.save_auto_unload = Some((enable_now, draft_secs));
+                            }
+
+                            ui.add_space(4.0);
+                            let footer_txt = if !input.auto_unload_enabled || input.auto_unload_seconds == 0 {
+                                "Status: Disabled".to_string()
+                            } else if let Some(rem) = input.auto_unload_remaining_secs {
+                                format!("Direct idle left: {}", format_mm_ss(rem))
+                            } else {
+                                format!(
+                                    "Active: {} (TTL + Direct)",
+                                    format_mm_ss(input.auto_unload_seconds)
+                                )
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(footer_txt)
+                                        .size(10.0)
+                                        .monospace()
+                                        .color(pal.muted),
+                                )
+                                .selectable(false),
+                            );
+                        });
+
                 });
         });
 
@@ -642,5 +837,18 @@ mod tests {
             assert!(v.is_setup_page());
             assert!(!v.label().is_empty());
         }
+    }
+
+    #[test]
+    fn auto_unload_draft_roundtrips_mm_ss() {
+        let d = AutoUnloadDraft::from_config(true, 600);
+        assert_eq!((d.minutes, d.seconds), (10, 0));
+        assert_eq!(d.total_seconds(), 600);
+        assert_eq!(format_mm_ss(d.total_seconds()), "10:00");
+
+        let d2 = AutoUnloadDraft::from_config(true, 455);
+        assert_eq!((d2.minutes, d2.seconds), (7, 35));
+        assert_eq!(d2.total_seconds(), 455);
+        assert_eq!(format_mm_ss(d2.total_seconds()), "07:35");
     }
 }

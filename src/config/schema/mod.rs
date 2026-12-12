@@ -61,6 +61,7 @@ pub(super) fn default_verbosity() -> i32 { -1 }
 pub(super) fn default_llama_exe() -> String { crate::platform::default_exe_name("llama-server") }
 pub(super) fn default_accent() -> [u8; 3] { [59, 130, 246] }
 pub(super) fn default_ttl() -> u32 { 600 }
+pub(super) fn default_auto_unload_enabled() -> bool { true }
 pub(super) fn default_host() -> String { "127.0.0.1".to_string() }
 pub(super) fn default_port() -> u16 { 8080 }
 pub(super) fn default_set_mode() -> String { "llama_swap".to_string() }
@@ -146,6 +147,10 @@ pub struct StackConfig {
     pub use_external_cmd_windows: bool,
     #[serde(default)]
     pub minimize_to_tray: bool,
+    #[serde(default = "default_auto_unload_enabled")]
+    pub auto_unload_enabled: bool,
+    #[serde(default = "default_ttl")]
+    pub auto_unload_seconds: u32,
     #[serde(default)]
     pub selected_set_idx: usize,
     #[serde(default)]
@@ -160,6 +165,14 @@ pub struct StackConfig {
 
 
 impl StackConfig {
+    pub fn effective_auto_unload_seconds(&self) -> u32 {
+        if self.auto_unload_enabled {
+            self.auto_unload_seconds
+        } else {
+            0
+        }
+    }
+
     pub fn effective_mmproj_dir(&self) -> &str {
         let d = self.mmproj_dir.trim();
         if d.is_empty() {
