@@ -2,6 +2,18 @@
 
 All notable changes to **AI Control Center** are documented here.
 
+## [v1.9.0] - 2026-12-12
+
+### Added
+- **Global Auto-Unload Timer (`MM:SS`):** Bumps default idle unload from 5 minutes to **10:00 (`600s`)** with a compact **Auto-Unload** card in the Hamburger menu (`Idle Dismount` switch + exact `Min : Sec` inputs + `Save Timer`). Live-syncs `ttl:` into `llama-swap.yaml` via `-watch-config` and enforces an idle watchdog on direct single-profile launches.
+- **Real-Time `PP / TG` Telemetry Across All Engines:** Combines a zero-overhead universal console stream parser (`llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, `Maya`) with an active-only `500 ms` `/slots` mid-stream poller (0% idle CPU, auto-disables on `404`/`405`). Displays Primary `PP / TG` beside Primary VRAM/Shared (locked to last turn's speeds between turns), pairs Peer-mode Secondary `PP / TG` beside Secondary VRAM/Shared (`Plus`, extended backward-compatible `/status` payload), and adds a pinned live speed strip inside the Engine Console window.
+- **Responsive Single-Row Telemetry Header (`Bars -> Numbers`):** Automatically steps Strip 2 from full bars/sparklines down to compact stacked monospace numbers with a `24 px` hysteresis buffer as horizontal space narrows, restoring bars automatically when space opens up.
+- **One-Click Sync to OpenCode (`$OPENCODE_CONFIG`):** Adds zero-dependency order-preserving JSON **`Sync OpenCode`** and **`Unsync`** actions on the Routing Sets bar (plus an optional path override in `Setup -> Paths & Folders`). Syncs directly from `StackConfig` in exact UI order while preserving `$schema`, unrelated providers, and existing `apiKey` / per-model overrides.
+
+### Changed
+- Omitted unused `[[engines.*.presets]]` arrays when serializing `engine_schemas.toml` (deserialization stays backward-compatible).
+- Expanded `tests/v1_7_contract_suite.rs` with `v1.9.0` contract tests covering global auto-unload TTLs, live speed tracking, OpenCode sync/unsync, and Peer speed telemetry.
+
 ## [v1.8.0] - 2026-12-11
 
 ### Added
