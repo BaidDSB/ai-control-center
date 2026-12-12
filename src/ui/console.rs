@@ -208,6 +208,95 @@ pub(crate) fn render_console_viewport(
             let shown_start = filtered_lines.len().saturating_sub(600);
             let display_text = filtered_lines[shown_start..].join("\n");
 
+            if is_llama {
+                let sp = runtime::backend_speed_snapshot();
+                let (phase_txt, phase_col) = match sp.phase {
+                    runtime::InferencePhase::Prefilling => ("PREFILLING", accent),
+                    runtime::InferencePhase::Generating => {
+                        ("GENERATING", egui::Color32::from_rgb(52, 211, 153))
+                    }
+                    runtime::InferencePhase::Idle => {
+                        if running {
+                            ("IDLE (LOCKED)", egui::Color32::from_rgb(148, 163, 184))
+                        } else {
+                            ("STOPPED", egui::Color32::from_rgb(100, 116, 139))
+                        }
+                    }
+                };
+                let pp_s = super::widgets::format_tok_s(sp.pp_tok_s);
+                let tg_s = super::widgets::format_tok_s(sp.tg_tok_s);
+                let pt_tag = sp
+                    .prompt_tokens
+                    .map(|n| format!(" ({n} tok)"))
+                    .unwrap_or_default();
+                let gt_tag = sp
+                    .gen_tokens
+                    .map(|n| format!(" ({n} tok)"))
+                    .unwrap_or_default();
+
+                ui.add_space(4.0);
+                egui::Frame::new()
+                    .fill(egui::Color32::BLACK)
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(48, 54, 70)))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let (dr, _) =
+                                ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dr.center(), 3.5, phase_col);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(phase_txt)
+                                        .size(10.5)
+                                        .family(semibold_family())
+                                        .color(phase_col),
+                                )
+                                .selectable(false),
+                            );
+                            ui.separator();
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("PP: {pp_s}{pt_tag}"))
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(if sp.phase == runtime::InferencePhase::Prefilling {
+                                            accent
+                                        } else {
+                                            egui::Color32::from_rgb(226, 232, 240)
+                                        }),
+                                )
+                                .selectable(false),
+                            );
+                            ui.separator();
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("TG: {tg_s}{gt_tag}"))
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(if sp.phase == runtime::InferencePhase::Generating {
+                                            egui::Color32::from_rgb(52, 211, 153)
+                                        } else {
+                                            egui::Color32::from_rgb(226, 232, 240)
+                                        }),
+                                )
+                                .selectable(false),
+                            );
+                            if !sp.active_model.is_empty() {
+                                ui.separator();
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("Model: {}", sp.active_model))
+                                            .size(10.5)
+                                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                                    )
+                                    .selectable(false),
+                                );
+                            }
+                        });
+                    });
+            }
+
             ui.add_space(4.0);
             ui.add(
                 egui::Label::new(

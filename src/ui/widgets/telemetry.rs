@@ -303,6 +303,281 @@ pub(crate) fn push_telemetry_sample(buf: &mut Vec<f32>, val: f32, cap: usize) {
     buf.push(val.clamp(0.0, 1.0));
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TelemetryDensity {
+    #[default]
+    Full,
+    NoSparkline,
+    NumbersOnly,
+}
+
+/// Resolves Strip 2 telemetry display mode with 24px hysteresis to avoid flickering near breakpoints.
+pub(crate) fn resolve_telemetry_density(
+    avail_w: f32,
+    prev: TelemetryDensity,
+    bars_needed_w: f32,
+    full_needed_w: f32,
+    want_sparkline: bool,
+) -> TelemetryDensity {
+    const HYST: f32 = 24.0;
+    match prev {
+        TelemetryDensity::NumbersOnly => {
+            if avail_w < bars_needed_w + HYST {
+                TelemetryDensity::NumbersOnly
+            } else if want_sparkline && avail_w < full_needed_w + HYST {
+                TelemetryDensity::NoSparkline
+            } else {
+                TelemetryDensity::Full
+            }
+        }
+        TelemetryDensity::NoSparkline => {
+            if avail_w < bars_needed_w {
+                TelemetryDensity::NumbersOnly
+            } else if !want_sparkline || avail_w >= full_needed_w + HYST {
+                TelemetryDensity::Full
+            } else {
+                TelemetryDensity::NoSparkline
+            }
+        }
+        TelemetryDensity::Full => {
+            if avail_w < bars_needed_w {
+                TelemetryDensity::NumbersOnly
+            } else if want_sparkline && avail_w < full_needed_w {
+                TelemetryDensity::NoSparkline
+            } else {
+                TelemetryDensity::Full
+            }
+        }
+    }
+}
+
+fn ratio_semantic_color(ratio: f32, is_light: bool) -> egui::Color32 {
+    if ratio >= 0.90 {
+        if is_light {
+            egui::Color32::from_rgb(185, 28, 28)
+        } else {
+            egui::Color32::from_rgb(244, 63, 94)
+        }
+    } else if ratio >= 0.72 {
+        if is_light {
+            egui::Color32::from_rgb(168, 98, 8)
+        } else {
+            egui::Color32::from_rgb(245, 158, 11)
+        }
+    } else if is_light {
+        egui::Color32::from_rgb(14, 124, 78)
+    } else {
+        egui::Color32::from_rgb(16, 185, 129)
+    }
+}
+
+/// Space-saving 2-line tabular monospace stack used automatically when Strip 2 narrows.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn telemetry_numbers_stack(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    top_label: &str,
+    top_value: &str,
+    top_ratio: f32,
+    bot_label: Option<&str>,
+    bot_value: Option<&str>,
+    bot_shared_mib: Option<u64>,
+    width: f32,
+    hover_text: &str,
+) {
+    let top_col = ratio_semantic_color(top_ratio.clamp(0.0, 1.0), pal.is_light);
+    let bot_col = match bot_shared_mib {
+        Some(m) if m >= 1536 => {
+            if pal.is_light {
+                egui::Color32::from_rgb(185, 28, 28)
+            } else {
+                egui::Color32::from_rgb(244, 63, 94)
+            }
+        }
+        Some(m) if m >= 512 => {
+            if pal.is_light {
+                egui::Color32::from_rgb(168, 98, 8)
+            } else {
+                egui::Color32::from_rgb(245, 158, 11)
+            }
+        }
+        _ => pal.muted,
+    };
+
+    let resp = ui
+        .allocate_ui_with_layout(
+            egui::vec2(width, 28.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(top_label).size(10.0).color(pal.muted))
+                            .selectable(false),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(top_value)
+                                    .size(10.0)
+                                    .monospace()
+                                    .color(top_col),
+                            )
+                            .selectable(false),
+                        );
+                    });
+                });
+                if let (Some(bl), Some(bv)) = (bot_label, bot_value) {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(bl).size(10.0).color(pal.muted))
+                                .selectable(false),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(bv)
+                                        .size(10.0)
+                                        .monospace()
+                                        .color(bot_col),
+                                )
+                                .selectable(false),
+                            );
+                        });
+                    });
+                }
+            },
+        )
+        .response;
+
+    if !hover_text.is_empty() {
+        resp.on_hover_text(hover_text);
+    }
+}
+
+pub(crate) fn format_tok_s(val: Option<f32>) -> String {
+    match val {
+        Some(v) if v >= 100.0 => format!("{v:.0} t/s"),
+        Some(v) if v >= 0.05 => format!("{v:.1} t/s"),
+        _ => "--".to_string(),
+    }
+}
+
+/// Compact 2-line tabular monospace PP / TG speed readout placed beside a node's VRAM telemetry.
+pub(crate) fn speed_telemetry_stack(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    snap: &crate::runtime::LiveSpeedSnapshot,
+    node_label: &str,
+) {
+    use crate::runtime::InferencePhase;
+
+    let pp_txt = format_tok_s(snap.pp_tok_s);
+    let tg_txt = format_tok_s(snap.tg_tok_s);
+    let active_emerald = if pal.is_light {
+        egui::Color32::from_rgb(14, 124, 78)
+    } else {
+        egui::Color32::from_rgb(52, 211, 153)
+    };
+    let pp_col = if snap.phase == InferencePhase::Prefilling {
+        pal.accent
+    } else if snap.pp_tok_s.is_some() {
+        pal.text
+    } else {
+        pal.muted
+    };
+    let tg_col = if snap.phase == InferencePhase::Generating {
+        active_emerald
+    } else if snap.tg_tok_s.is_some() {
+        pal.text
+    } else {
+        pal.muted
+    };
+
+    let mut tip = format!("{node_label} Speed — State: {}", snap.phase.label());
+    if let Some(pp) = snap.pp_tok_s {
+        if let Some(pt) = snap.prompt_tokens {
+            tip.push_str(&format!("\nPrefill (PP): {pp:.1} tok/s ({pt} tok)"));
+        } else {
+            tip.push_str(&format!("\nPrefill (PP): {pp:.1} tok/s"));
+        }
+    } else {
+        tip.push_str("\nPrefill (PP): waiting for first prompt");
+    }
+    if let Some(tg) = snap.tg_tok_s {
+        if let Some(gt) = snap.gen_tokens {
+            tip.push_str(&format!("\nGenerate (TG): {tg:.1} tok/s ({gt} tok)"));
+        } else {
+            tip.push_str(&format!("\nGenerate (TG): {tg:.1} tok/s"));
+        }
+    } else {
+        tip.push_str("\nGenerate (TG): waiting for decode");
+    }
+    if !snap.active_model.is_empty() {
+        tip.push_str(&format!("\nModel: {}", snap.active_model));
+    }
+    if snap.phase == InferencePhase::Idle && (snap.pp_tok_s.is_some() || snap.tg_tok_s.is_some()) {
+        tip.push_str("\n(Showing locked last-turn speeds until next prompt)");
+    }
+
+    let width = 88.0;
+    let resp = ui
+        .allocate_ui_with_layout(
+            egui::vec2(width, 28.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.horizontal(|ui| {
+                    let lbl_col = if snap.phase == InferencePhase::Prefilling {
+                        pal.accent
+                    } else {
+                        pal.muted
+                    };
+                    ui.add(
+                        egui::Label::new(egui::RichText::new("PP").size(10.0).color(lbl_col))
+                            .selectable(false),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&pp_txt)
+                                    .size(10.0)
+                                    .monospace()
+                                    .color(pp_col),
+                            )
+                            .selectable(false),
+                        );
+                    });
+                });
+                ui.horizontal(|ui| {
+                    let lbl_col = if snap.phase == InferencePhase::Generating {
+                        active_emerald
+                    } else {
+                        pal.muted
+                    };
+                    ui.add(
+                        egui::Label::new(egui::RichText::new("TG").size(10.0).color(lbl_col))
+                            .selectable(false),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&tg_txt)
+                                    .size(10.0)
+                                    .monospace()
+                                    .color(tg_col),
+                            )
+                            .selectable(false),
+                        );
+                    });
+                });
+            },
+        )
+        .response;
+
+    resp.on_hover_text(tip);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,5 +591,24 @@ mod tests {
         assert_eq!(buf.len(), 24);
         assert!(buf.iter().all(|&v| (0.0..=1.0).contains(&v)));
         assert_eq!(*buf.last().unwrap(), 1.0);
+    }
+
+    #[test]
+    fn telemetry_density_degrades_and_restores_with_hysteresis() {
+        // Starts Full; narrows below bars_needed -> NumbersOnly
+        let d1 = resolve_telemetry_density(700.0, TelemetryDensity::Full, 780.0, 820.0, true);
+        assert_eq!(d1, TelemetryDensity::NumbersOnly);
+
+        // Inside hysteresis band (790 < 780 + 24) stays NumbersOnly
+        let d2 = resolve_telemetry_density(790.0, TelemetryDensity::NumbersOnly, 780.0, 820.0, true);
+        assert_eq!(d2, TelemetryDensity::NumbersOnly);
+
+        // Opens past bars_needed + 24 (810 >= 804) -> restores bars (NoSparkline until full + 24)
+        let d3 = resolve_telemetry_density(810.0, TelemetryDensity::NumbersOnly, 780.0, 820.0, true);
+        assert_eq!(d3, TelemetryDensity::NoSparkline);
+
+        // Opens past full + 24 (850 >= 844) -> Full with sparkline restored
+        let d4 = resolve_telemetry_density(850.0, TelemetryDensity::NoSparkline, 780.0, 820.0, true);
+        assert_eq!(d4, TelemetryDensity::Full);
     }
 }

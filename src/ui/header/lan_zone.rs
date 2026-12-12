@@ -1,13 +1,18 @@
 use crate::config::{NodeRole, RpcBackendKind, SecondaryMode};
 use crate::runtime::ProcStatus;
 use crate::ui::theme::{contrast_on, UiPalette};
-use crate::ui::widgets::telemetry_meter;
+use crate::ui::widgets::{speed_telemetry_stack, telemetry_meter, telemetry_numbers_stack, TelemetryDensity};
 use crate::ui::ControlCenterApp;
 use eframe::egui;
 use std::sync::atomic::Ordering;
 
 impl ControlCenterApp {
-    pub(super) fn render_primary_remote_telemetry(&self, ui: &mut egui::Ui, pal: UiPalette) {
+    pub(super) fn render_primary_remote_telemetry(
+        &self,
+        ui: &mut egui::Ui,
+        pal: UiPalette,
+        density: TelemetryDensity,
+    ) {
         if self.cfg.secondary_node.role != NodeRole::Primary {
             return;
         }
@@ -62,33 +67,72 @@ impl ControlCenterApp {
             tip.push_str(&format!("\nPeer Loaded: {}", rem.loaded_model_alias));
         }
 
-        let vram_hist = if self.cfg.show_vram_sparkline {
-            Some(self.remote_vram_history.as_slice())
-        } else {
-            None
-        };
-        let meter_w = (138.0 + (lbl_prefix.len().saturating_sub(3) as f32 * 5.5)).clamp(138.0, 178.0);
-
         ui.separator();
-        telemetry_meter(ui, pal, &vram_lbl, &vram_val, ratio, meter_w, vram_hist, &tip);
-
-        if let Some(su) = rem.shared_used_mib {
-            let sh_val = if let Some(st) = rem.shared_total_mib.filter(|&v| v > 0) {
-                format!("{:.1}/{:.1} GB", su as f64 / 1024.0, st as f64 / 1024.0)
+        if density == TelemetryDensity::NumbersOnly {
+            let compact_vram = if rem.vram_total_mib > 0 {
+                format!(
+                    "{:.1}/{:.1}G",
+                    rem.vram_used_mib as f64 / 1024.0,
+                    rem.vram_total_mib as f64 / 1024.0
+                )
             } else {
-                format!("{:.1} GB", su as f64 / 1024.0)
+                format!("{:.1}G", rem.vram_used_mib as f64 / 1024.0)
             };
-            let sh_ratio = if let Some(st) = rem.shared_total_mib.filter(|&v| v > 0) {
-                (su as f32 / st as f32).clamp(0.0, 1.0)
-            } else {
-                (su as f32 / 4096.0).clamp(0.0, 1.0)
-            };
-            let sh_hist = if self.cfg.show_vram_sparkline {
-                Some(self.remote_shared_history.as_slice())
+            let compact_shd = rem.shared_used_mib.map(|su| {
+                if let Some(st) = rem.shared_total_mib.filter(|&v| v > 0) {
+                    format!("{:.1}/{:.1}G", su as f64 / 1024.0, st as f64 / 1024.0)
+                } else {
+                    format!("{:.1}G", su as f64 / 1024.0)
+                }
+            });
+            let stack_w = (108.0 + (lbl_prefix.len().saturating_sub(3) as f32 * 5.0)).clamp(108.0, 146.0);
+            telemetry_numbers_stack(
+                ui,
+                pal,
+                lbl_prefix,
+                &compact_vram,
+                ratio,
+                compact_shd.as_ref().map(|_| "Shd"),
+                compact_shd.as_deref(),
+                rem.shared_used_mib,
+                stack_w,
+                &tip,
+            );
+        } else {
+            let allow_spark = density == TelemetryDensity::Full && self.cfg.show_vram_sparkline;
+            let vram_hist = if allow_spark {
+                Some(self.remote_vram_history.as_slice())
             } else {
                 None
             };
-            telemetry_meter(ui, pal, "Shared", &sh_val, sh_ratio, 134.0, sh_hist, &tip);
+            let meter_w =
+                (138.0 + (lbl_prefix.len().saturating_sub(3) as f32 * 5.5)).clamp(138.0, 178.0);
+            telemetry_meter(ui, pal, &vram_lbl, &vram_val, ratio, meter_w, vram_hist, &tip);
+
+            if let Some(su) = rem.shared_used_mib {
+                let sh_val = if let Some(st) = rem.shared_total_mib.filter(|&v| v > 0) {
+                    format!("{:.1}/{:.1} GB", su as f64 / 1024.0, st as f64 / 1024.0)
+                } else {
+                    format!("{:.1} GB", su as f64 / 1024.0)
+                };
+                let sh_ratio = if let Some(st) = rem.shared_total_mib.filter(|&v| v > 0) {
+                    (su as f32 / st as f32).clamp(0.0, 1.0)
+                } else {
+                    (su as f32 / 4096.0).clamp(0.0, 1.0)
+                };
+                let sh_hist = if allow_spark {
+                    Some(self.remote_shared_history.as_slice())
+                } else {
+                    None
+                };
+                telemetry_meter(ui, pal, "Shared", &sh_val, sh_ratio, 134.0, sh_hist, &tip);
+            }
+        }
+
+        // Peer-mode Secondary PP / TG paired immediately after Secondary VRAM/Shared
+        if rem.mode == SecondaryMode::Peer {
+            let rem_speed = rem.peer_speed_snapshot();
+            speed_telemetry_stack(ui, pal, &rem_speed, &format!("{lbl_prefix} Peer"));
         }
     }
 

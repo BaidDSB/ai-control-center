@@ -123,6 +123,7 @@ struct ControlCenterApp {
     show_error_log: bool,
     show_plain_hints: bool,
     last_tele_seq: u64,
+    telemetry_density: widgets::TelemetryDensity,
     vram_history: Vec<f32>,
     shared_history: Vec<f32>,
     #[cfg(feature = "plus")]
@@ -264,13 +265,59 @@ impl ControlCenterApp {
      thread::spawn(move || {
          let mut seq: u64 = 0;
          let mut last_probed_rpc: Option<String> = init_rpc_ep_for_bg;
+         let mut slots_unsupported_key: Option<String> = None;
+         let mut last_slot_active = false;
+         let mut last_api_host = String::from("127.0.0.1");
+         let mut last_api_port = 8080u16;
+         let mut last_swap_active_model: Option<String> = None;
+         let mut last_backend_on = false;
+         let mut sub_ticks: u8 = 0;
          #[cfg(feature = "plus")]
          let mut lan_misses: u8 = 0;
          loop {
-             thread::sleep(Duration::from_millis(2500));
+             let fast_mode = last_backend_on
+                 && (last_slot_active || crate::runtime::is_backend_speed_active());
+             if fast_mode && sub_ticks < 4 {
+                 thread::sleep(Duration::from_millis(500));
+                 sub_ticks += 1;
+                 let slot_key = last_swap_active_model
+                     .clone()
+                     .unwrap_or_else(|| format!("direct:{last_api_port}"));
+                 if slots_unsupported_key.as_deref() != Some(slot_key.as_str()) {
+                     match crate::runtime::poll_llama_slots(
+                         &last_api_host,
+                         last_api_port,
+                         last_swap_active_model.as_deref(),
+                     ) {
+                         crate::runtime::SlotsPollResult::Ok(slots) => {
+                             last_slot_active = slots.iter().any(|s| s.is_processing);
+                             if crate::runtime::update_backend_speed_from_slots(&slots) {
+                                 bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                 bg_ctx.request_repaint_of(llama_vp_id());
+                             }
+                         }
+                         crate::runtime::SlotsPollResult::Unsupported => {
+                             slots_unsupported_key = Some(slot_key);
+                             last_slot_active = false;
+                         }
+                         crate::runtime::SlotsPollResult::Unreachable => {
+                             last_slot_active = false;
+                         }
+                     }
+                 }
+                 continue;
+             }
+
+             if !fast_mode {
+                 thread::sleep(Duration::from_millis(2500));
+             } else {
+                 thread::sleep(Duration::from_millis(500));
+             }
+             sub_ticks = 0;
              seq = seq.wrapping_add(1);
              let ports = bg_ports.lock().map(|g| g.clone()).unwrap_or_default();
              let latest = poll_tracked_processes(&ports);
+             last_backend_on = latest.llama;
              if let Ok(mut guard) = bg_status.lock() {
                  *guard = latest;
              }
@@ -278,6 +325,8 @@ impl ControlCenterApp {
                  .lock()
                  .map(|g| g.clone())
                  .unwrap_or_else(|_| ("127.0.0.1".to_string(), 8080));
+             last_api_host = api_host.clone();
+             last_api_port = api_port;
              let rpc_ep = bg_rpc.lock().map(|g| g.clone()).unwrap_or(None);
              // Never periodically TCP-probe ggml-rpc-server (it logs/interrupts single-client RPC sessions).
              // Only auto-probe once when idle and the configured endpoint itself changes.
@@ -294,6 +343,58 @@ impl ControlCenterApp {
                  probe_now,
              );
              snap.poll_seq = seq;
+
+             // Sync active model name & optional /slots mid-stream polling (only when backend is running)
+             if !latest.llama {
+                 if last_slot_active || last_swap_active_model.is_some() {
+                     crate::runtime::reset_backend_speed();
+                 }
+                 last_slot_active = false;
+                 last_swap_active_model = None;
+                 slots_unsupported_key = None;
+             } else {
+                 let swap_model = if snap.swap_reachable {
+                     snap.running_models.first().map(|m| m.model.clone())
+                 } else {
+                     None
+                 };
+                 if snap.swap_reachable {
+                     crate::runtime::set_backend_speed_model(
+                         swap_model.as_deref().unwrap_or(""),
+                     );
+                 }
+                 last_swap_active_model = swap_model.clone();
+                 let should_poll_slots = !snap.swap_reachable || swap_model.is_some();
+                 if should_poll_slots {
+                     let slot_key = swap_model
+                         .clone()
+                         .unwrap_or_else(|| format!("direct:{api_port}"));
+                     if slots_unsupported_key.as_deref() != Some(slot_key.as_str()) {
+                         match crate::runtime::poll_llama_slots(
+                             &api_host,
+                             api_port,
+                             swap_model.as_deref(),
+                         ) {
+                             crate::runtime::SlotsPollResult::Ok(slots) => {
+                                 last_slot_active = slots.iter().any(|s| s.is_processing);
+                                 if crate::runtime::update_backend_speed_from_slots(&slots) {
+                                     bg_ctx.request_repaint_of(llama_vp_id());
+                                 }
+                             }
+                             crate::runtime::SlotsPollResult::Unsupported => {
+                                 slots_unsupported_key = Some(slot_key);
+                                 last_slot_active = false;
+                             }
+                             crate::runtime::SlotsPollResult::Unreachable => {
+                                 last_slot_active = false;
+                             }
+                         }
+                     }
+                 } else {
+                     last_slot_active = false;
+                 }
+             }
+
              if let Ok(mut guard) = bg_tele.lock() {
                  if probe_now.is_none() {
                      if rpc_ep.is_none() {
@@ -416,6 +517,7 @@ impl ControlCenterApp {
          show_error_log: false,
          show_plain_hints: true,
          last_tele_seq: 0,
+         telemetry_density: widgets::TelemetryDensity::Full,
          vram_history: Vec::with_capacity(24),
          shared_history: Vec::with_capacity(24),
          #[cfg(feature = "plus")]
@@ -4026,6 +4128,22 @@ impl ControlCenterApp {
                     .collect();
                 st.status.available_aliases = available_aliases;
                 st.status.loaded_model_alias = loaded_alias;
+                if active_mode == crate::config::SecondaryMode::Peer {
+                    let sp = crate::runtime::backend_speed_snapshot();
+                    st.status.gen_state = sp.phase.as_str().to_string();
+                    st.status.pp_tok_x10 = sp
+                        .pp_tok_s
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .map(|v| (v * 10.0).round() as u32);
+                    st.status.tg_tok_x10 = sp
+                        .tg_tok_s
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .map(|v| (v * 10.0).round() as u32);
+                } else {
+                    st.status.gen_state.clear();
+                    st.status.pp_tok_x10 = None;
+                    st.status.tg_tok_x10 = None;
+                }
                 if let Some(ref gpu) = tele.gpu_vram {
                     st.status.vram_used_mib = gpu.pooled_used_mib();
                     st.status.vram_total_mib = gpu.pooled_total_mib();

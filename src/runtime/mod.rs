@@ -2,6 +2,7 @@ pub mod console;
 pub mod launcher;
 #[cfg(feature = "plus")]
 pub mod node_sync;
+pub mod speed;
 pub mod state;
 pub mod telemetry;
 
@@ -9,6 +10,7 @@ pub use console::*;
 pub use launcher::*;
 #[cfg(feature = "plus")]
 pub use node_sync::*;
+pub use speed::*;
 pub use state::*;
 pub use telemetry::*;
 
@@ -201,10 +203,20 @@ mod tests {
             rpc_port: 50052,
             rpc_backend: crate::config::RpcBackendKind::LlamaCpp,
             available_rpc_backends: Vec::new(),
+            gen_state: "generating".to_string(),
+            pp_tok_x10: Some(3353),
+            tg_tok_x10: Some(639),
         };
         let encoded = payload.to_json();
         let decoded = NodeStatusPayload::from_json(&encoded).expect("valid status json");
         assert_eq!(decoded, payload);
+
+        // Backward compatibility: older Secondary JSON without speed fields still parses cleanly
+        let legacy_json = r#"{"mode":"standby","vram_used_mib":100,"vram_total_mib":4096,"shared_used_mib":null,"shared_total_mib":null,"gpu_name":"GPU","loaded_model_alias":"","available_aliases":[],"rpc_locked":false,"peer_port":8080,"rpc_port":50052}"#;
+        let legacy = NodeStatusPayload::from_json(legacy_json).expect("legacy status json");
+        assert_eq!(legacy.gen_state, "");
+        assert_eq!(legacy.pp_tok_x10, None);
+        assert_eq!(legacy.tg_tok_x10, None);
     }
 
     #[cfg(feature = "plus")]

@@ -258,6 +258,9 @@ fn spawn_monitored(
     errors: SharedErrors,
     notify: UiNotifier,
 ) -> Result<(), String> {
+    if slot == TrackedSlot::Backend {
+        super::speed::reset_backend_speed();
+    }
     let exe_name = exe
         .file_name()
         .and_then(|s| s.to_str())

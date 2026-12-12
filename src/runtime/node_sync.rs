@@ -28,6 +28,9 @@ pub struct NodeStatusPayload {
     pub rpc_port: u16,
     pub rpc_backend: RpcBackendKind,
     pub available_rpc_backends: Vec<String>,
+    pub gen_state: String,
+    pub pp_tok_x10: Option<u32>,
+    pub tg_tok_x10: Option<u32>,
 }
 
 impl Default for NodeStatusPayload {
@@ -46,14 +49,33 @@ impl Default for NodeStatusPayload {
             rpc_port: 50052,
             rpc_backend: RpcBackendKind::LlamaCpp,
             available_rpc_backends: Vec::new(),
+            gen_state: String::new(),
+            pp_tok_x10: None,
+            tg_tok_x10: None,
         }
     }
 }
 
 impl NodeStatusPayload {
+    pub fn peer_speed_snapshot(&self) -> super::speed::LiveSpeedSnapshot {
+        super::speed::LiveSpeedSnapshot {
+            phase: super::speed::InferencePhase::parse(&self.gen_state),
+            pp_tok_s: self.pp_tok_x10.map(|v| v as f32 / 10.0),
+            tg_tok_s: self.tg_tok_x10.map(|v| v as f32 / 10.0),
+            prompt_tokens: None,
+            gen_tokens: None,
+            active_model: self.loaded_model_alias.clone(),
+            source: "peer",
+        }
+    }
+
     pub fn to_json(&self) -> String {
         let opt_u64 = |v: Option<u64>| match v {
             Some(n) => n.to_string(),
+            None => "null".to_string(),
+        };
+        let opt_x10 = |v: Option<u32>| match v {
+            Some(n) => format!("{:.1}", n as f32 / 10.0),
             None => "null".to_string(),
         };
         let aliases: Vec<String> = self
@@ -72,7 +94,8 @@ impl NodeStatusPayload {
                 "\"shared_used_mib\":{},\"shared_total_mib\":{},\"gpu_name\":\"{}\",",
                 "\"loaded_model_alias\":\"{}\",\"available_aliases\":[{}],",
                 "\"rpc_locked\":{},\"peer_port\":{},\"rpc_port\":{},",
-                "\"rpc_backend\":\"{}\",\"available_rpc_backends\":[{}]}}"
+                "\"rpc_backend\":\"{}\",\"available_rpc_backends\":[{}],",
+                "\"gen_state\":\"{}\",\"pp_tok_s\":{},\"tg_tok_s\":{}}}"
             ),
             self.mode.as_str(),
             self.vram_used_mib,
@@ -87,6 +110,9 @@ impl NodeStatusPayload {
             self.rpc_port,
             self.rpc_backend.as_str(),
             backends.join(","),
+            json_escape(&self.gen_state),
+            opt_x10(self.pp_tok_x10),
+            opt_x10(self.tg_tok_x10),
         )
     }
 
@@ -110,6 +136,9 @@ impl NodeStatusPayload {
             rpc_port: extract_json_u64(raw, "rpc_port").unwrap_or(50052) as u16,
             rpc_backend,
             available_rpc_backends: extract_json_string_array(raw, "available_rpc_backends"),
+            gen_state: extract_json_string(raw, "gen_state").unwrap_or_default(),
+            pp_tok_x10: extract_json_f32_x10(raw, "pp_tok_s"),
+            tg_tok_x10: extract_json_f32_x10(raw, "tg_tok_s"),
         })
     }
 }
@@ -681,6 +710,23 @@ fn extract_json_u64(json: &str, key: &str) -> Option<u64> {
     }
     let digits: String = val.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse::<u64>().ok()
+}
+
+fn extract_json_f32_x10(json: &str, key: &str) -> Option<u32> {
+    let val = find_json_value_slice(json, key)?;
+    if val.starts_with("null") {
+        return None;
+    }
+    let num: String = val
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let f = num.parse::<f32>().ok()?;
+    if f.is_finite() && f >= 0.0 {
+        Some((f * 10.0).round() as u32)
+    } else {
+        None
+    }
 }
 
 fn extract_json_bool(json: &str, key: &str) -> Option<bool> {

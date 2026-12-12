@@ -7,7 +7,7 @@ use super::console::{console_notifier, llama_vp_id, owu_vp_id};
 use super::fonts::semibold_family;
 use super::nav::hamburger_toggle_button;
 use super::theme::UiPalette;
-use super::widgets::{ghost_badge, status_dot_pill, telemetry_meter};
+use super::widgets::{ghost_badge, resolve_telemetry_density, speed_telemetry_stack, status_dot_pill, telemetry_meter, telemetry_numbers_stack, TelemetryDensity};
 use super::{effective_app_title, ControlCenterApp};
 use crate::runtime::{launch_mcpo, launch_open_webui, launch_routing_set_detailed, run_bat_file, start_companion_service, stop_companion_service, stop_tracked_backend, stop_tracked_frontend, stop_tracked_mcpo, ProcStatus};
 #[cfg(feature = "plus")]
@@ -495,8 +495,78 @@ impl ControlCenterApp {
                     ui.set_min_width(h_in);
                     ui.set_max_width(h_in);
 
+                    // Compute responsive single-row telemetry density (Bars default -> auto NumbersOnly when tight)
+                    let mut bars_needed_w = 78.0_f32; // Tools button + margins
+                    if let Some(gpu) = &tele.gpu_vram {
+                        bars_needed_w += 144.0;
+                        if gpu.shared_used_mib.is_some() {
+                            bars_needed_w += 140.0;
+                        }
+                        bars_needed_w += gpu.extra_active_gpus().len() as f32 * 128.0;
+                    } else {
+                        bars_needed_w += 118.0;
+                    }
+                    if procs.llama {
+                        bars_needed_w += 96.0;
+                    }
+                    if procs.llama && tele.swap_reachable {
+                        bars_needed_w += if tele.running_models.is_empty() { 96.0 } else { 210.0 };
+                    }
+                    #[cfg(feature = "plus")]
+                    {
+                        if self.cfg.secondary_node.role == crate::config::NodeRole::Primary
+                            && !self.cfg.secondary_node.host.trim().is_empty()
+                        {
+                            if let Some(rem) = self.current_remote_status() {
+                                if rem.vram_total_mib > 0 || rem.vram_used_mib > 0 {
+                                    bars_needed_w += 164.0;
+                                    if rem.shared_used_mib.is_some() {
+                                        bars_needed_w += 140.0;
+                                    }
+                                    if rem.mode == crate::config::SecondaryMode::Peer {
+                                        bars_needed_w += 96.0;
+                                    }
+                                }
+                                bars_needed_w += 275.0;
+                                if rem.mode == crate::config::SecondaryMode::Peer
+                                    && !rem.available_aliases.is_empty()
+                                {
+                                    bars_needed_w += 105.0;
+                                }
+                                if self.lan_reload_pending && procs.llama {
+                                    bars_needed_w += 92.0;
+                                }
+                            } else {
+                                bars_needed_w += 145.0;
+                            }
+                        } else if self.cfg.secondary_node.role == crate::config::NodeRole::Secondary
+                        {
+                            bars_needed_w += 210.0;
+                        } else if self.cfg.secondary_node.rpc_endpoint().is_some() {
+                            bars_needed_w += 135.0;
+                        }
+                    }
+                    #[cfg(not(feature = "plus"))]
+                    if self.cfg.secondary_node.rpc_endpoint().is_some() {
+                        bars_needed_w += 135.0;
+                    }
+                    let full_needed_w = if self.cfg.show_vram_sparkline {
+                        bars_needed_w + 36.0
+                    } else {
+                        bars_needed_w
+                    };
+                    self.telemetry_density = resolve_telemetry_density(
+                        h_in,
+                        self.telemetry_density,
+                        bars_needed_w,
+                        full_needed_w,
+                        self.cfg.show_vram_sparkline,
+                    );
+                    let density = self.telemetry_density;
+                    let allow_spark = density == TelemetryDensity::Full && self.cfg.show_vram_sparkline;
+
                     ui.horizontal_wrapped(|ui| {
-                        // LOCAL GPU TELEMETRY METERS
+                        // PRIMARY CLUSTER: LOCAL GPU TELEMETRY + PRIMARY PP/TG
                         if let Some(gpu) = &tele.gpu_vram {
                             let extra_gpus = gpu.extra_active_gpus();
                             let vram_prefix = if extra_gpus.is_empty() { "VRAM" } else { "GPU0" };
@@ -545,65 +615,115 @@ impl ControlCenterApp {
                                 tip.push_str(&format!("\nSystem RAM: {ru:.1} / {rt:.1} GB"));
                             }
 
-                            let vram_hist = if self.cfg.show_vram_sparkline {
-                                Some(self.vram_history.as_slice())
+                            if density == TelemetryDensity::NumbersOnly {
+                                let compact_vram = if gpu.total_mib > 0 {
+                                    format!("{:.1}/{:.1}G", gpu.used_gb(), gpu.total_gb())
+                                } else {
+                                    format!("{:.1}G", gpu.used_gb())
+                                };
+                                let compact_shd = gpu.shared_used_mib.map(|_| {
+                                    let sh_used_gb = gpu.shared_used_gb().unwrap_or(0.0);
+                                    if let Some(sh_tot_gb) =
+                                        gpu.shared_total_gb().filter(|&g| g > 0.0)
+                                    {
+                                        format!("{sh_used_gb:.1}/{sh_tot_gb:.1}G")
+                                    } else {
+                                        format!("{sh_used_gb:.1}G")
+                                    }
+                                });
+                                telemetry_numbers_stack(
+                                    ui,
+                                    pal,
+                                    vram_prefix,
+                                    &compact_vram,
+                                    gpu.usage_ratio() as f32,
+                                    compact_shd.as_ref().map(|_| "Shd"),
+                                    compact_shd.as_deref(),
+                                    gpu.shared_used_mib,
+                                    112.0,
+                                    &tip,
+                                );
+                                for d in extra_gpus {
+                                    let d_lbl = format!("G{}", d.index);
+                                    let d_val = if d.total_mib > 0 {
+                                        format!("{:.1}/{:.1}G", d.used_gb(), d.total_gb())
+                                    } else {
+                                        format!("{:.1}G", d.used_gb())
+                                    };
+                                    telemetry_numbers_stack(
+                                        ui,
+                                        pal,
+                                        &d_lbl,
+                                        &d_val,
+                                        d.usage_ratio() as f32,
+                                        None,
+                                        None,
+                                        None,
+                                        86.0,
+                                        &tip,
+                                    );
+                                }
                             } else {
-                                None
-                            };
-                            telemetry_meter(
-                                ui,
-                                pal,
-                                vram_prefix,
-                                &vram_val,
-                                gpu.usage_ratio() as f32,
-                                138.0,
-                                vram_hist,
-                                &tip,
-                            );
-
-                            if let Some(sh_used_mib) = gpu.shared_used_mib {
-                                let sh_used_gb = gpu.shared_used_gb().unwrap_or(0.0);
-                                let sh_val = if let Some(sh_tot_gb) =
-                                    gpu.shared_total_gb().filter(|&g| g > 0.0)
-                                {
-                                    format!("{sh_used_gb:.1}/{sh_tot_gb:.1} GB")
-                                } else {
-                                    format!("{sh_used_gb:.1} GB")
-                                };
-                                let sh_ratio = if let Some(st) =
-                                    gpu.shared_total_mib.filter(|&v| v > 0)
-                                {
-                                    (sh_used_mib as f32 / st as f32).clamp(0.0, 1.0)
-                                } else {
-                                    (sh_used_mib as f32 / 4096.0).clamp(0.0, 1.0)
-                                };
-                                let sh_hist = if self.cfg.show_vram_sparkline {
-                                    Some(self.shared_history.as_slice())
+                                let vram_hist = if allow_spark {
+                                    Some(self.vram_history.as_slice())
                                 } else {
                                     None
                                 };
                                 telemetry_meter(
-                                    ui, pal, "Shared", &sh_val, sh_ratio, 134.0, sh_hist, &tip,
-                                );
-                            }
-
-                            for d in extra_gpus {
-                                let d_lbl = format!("GPU{}", d.index);
-                                let d_val = if d.total_mib > 0 {
-                                    format!("{:.1}/{:.1} GB", d.used_gb(), d.total_gb())
-                                } else {
-                                    format!("{:.1} GB", d.used_gb())
-                                };
-                                telemetry_meter(
                                     ui,
                                     pal,
-                                    &d_lbl,
-                                    &d_val,
-                                    d.usage_ratio() as f32,
-                                    122.0,
-                                    None,
+                                    vram_prefix,
+                                    &vram_val,
+                                    gpu.usage_ratio() as f32,
+                                    138.0,
+                                    vram_hist,
                                     &tip,
                                 );
+
+                                if let Some(sh_used_mib) = gpu.shared_used_mib {
+                                    let sh_used_gb = gpu.shared_used_gb().unwrap_or(0.0);
+                                    let sh_val = if let Some(sh_tot_gb) =
+                                        gpu.shared_total_gb().filter(|&g| g > 0.0)
+                                    {
+                                        format!("{sh_used_gb:.1}/{sh_tot_gb:.1} GB")
+                                    } else {
+                                        format!("{sh_used_gb:.1} GB")
+                                    };
+                                    let sh_ratio = if let Some(st) =
+                                        gpu.shared_total_mib.filter(|&v| v > 0)
+                                    {
+                                        (sh_used_mib as f32 / st as f32).clamp(0.0, 1.0)
+                                    } else {
+                                        (sh_used_mib as f32 / 4096.0).clamp(0.0, 1.0)
+                                    };
+                                    let sh_hist = if allow_spark {
+                                        Some(self.shared_history.as_slice())
+                                    } else {
+                                        None
+                                    };
+                                    telemetry_meter(
+                                        ui, pal, "Shared", &sh_val, sh_ratio, 134.0, sh_hist, &tip,
+                                    );
+                                }
+
+                                for d in extra_gpus {
+                                    let d_lbl = format!("GPU{}", d.index);
+                                    let d_val = if d.total_mib > 0 {
+                                        format!("{:.1}/{:.1} GB", d.used_gb(), d.total_gb())
+                                    } else {
+                                        format!("{:.1} GB", d.used_gb())
+                                    };
+                                    telemetry_meter(
+                                        ui,
+                                        pal,
+                                        &d_lbl,
+                                        &d_val,
+                                        d.usage_ratio() as f32,
+                                        122.0,
+                                        None,
+                                        &tip,
+                                    );
+                                }
                             }
                         } else {
                             ui.add(
@@ -616,8 +736,15 @@ impl ControlCenterApp {
                             );
                         }
 
+                        // PRIMARY PP / TG IMMEDIATELY BESIDE PRIMARY VRAM/SHARED
+                        if procs.llama {
+                            let local_speed = crate::runtime::backend_speed_snapshot();
+                            speed_telemetry_stack(ui, pal, &local_speed, "Primary");
+                        }
+
+                        // SECONDARY CLUSTER: SECONDARY VRAM/SHARED + SECONDARY PEER PP/TG
                         #[cfg(feature = "plus")]
-                        self.render_primary_remote_telemetry(ui, pal);
+                        self.render_primary_remote_telemetry(ui, pal, density);
 
                         if procs.llama && tele.swap_reachable {
                             ui.separator();
@@ -629,12 +756,20 @@ impl ControlCenterApp {
                                     .iter()
                                     .map(|m| m.model.as_str())
                                     .collect();
-                                let active_lbl = format!("Active: {}  [Soft Unload]", names.join(", "));
+                                let joined = names.join(", ");
+                                let active_lbl = if density == TelemetryDensity::NumbersOnly
+                                    && joined.len() > 20
+                                {
+                                    let short: String = joined.chars().take(18).collect();
+                                    format!("{short}.. [Unload]")
+                                } else {
+                                    format!("Active: {joined}  [Soft Unload]")
+                                };
                                 if ui
                                     .add(strip_button(pal, active_lbl, true, pal.accent))
-                                    .on_hover_text(
-                                        "Live model loaded by llama-swap. Click to Soft Unload VRAM without stopping the router.",
-                                    )
+                                    .on_hover_text(format!(
+                                        "Live model loaded by llama-swap: {joined}\nClick to Soft Unload VRAM without stopping the router."
+                                    ))
                                     .clicked()
                                 {
                                     self.trigger_soft_unload("");

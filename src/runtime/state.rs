@@ -182,6 +182,7 @@ fn stop_tracked_slot(slot: TrackedSlot) -> bool {
 }
 
 pub fn stop_tracked_backend() -> bool {
+    super::speed::reset_backend_speed();
     stop_tracked_slot(TrackedSlot::Backend)
 }
 

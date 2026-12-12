@@ -1,3 +1,4 @@
+use super::speed::{SlotProgress, SlotsPollResult};
 use super::state::{normalize_probe_host, probe_tcp_endpoint, RPC_PROBE_TIMEOUT_MS};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -355,6 +356,164 @@ pub fn poll_llama_swap_running(host: &str, port: u16) -> Option<Vec<RunningModel
         return None;
     }
     parse_llama_swap_running_json(&body)
+}
+
+fn find_json_val_after_key<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let mut rest = obj;
+    while let Some(pos) = rest.find(&needle) {
+        let after = &rest[pos + needle.len()..];
+        let trimmed = after.trim_start();
+        if let Some(after_colon) = trimmed.strip_prefix(':') {
+            return Some(after_colon.trim_start());
+        }
+        rest = after;
+    }
+    None
+}
+
+fn extract_json_bool_field(obj: &str, key: &str) -> Option<bool> {
+    let val = find_json_val_after_key(obj, key)?;
+    if val.starts_with("true") {
+        Some(true)
+    } else if val.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn extract_json_u32_field(obj: &str, key: &str) -> Option<u32> {
+    let val = find_json_val_after_key(obj, key)?;
+    if val.starts_with("null") {
+        return None;
+    }
+    let digits: String = val.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().ok()
+}
+
+fn extract_json_f32_field(obj: &str, key: &str) -> Option<f32> {
+    let val = find_json_val_after_key(obj, key)?;
+    if val.starts_with("null") {
+        return None;
+    }
+    let num: String = val
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+        .collect();
+    num.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+pub fn parse_llama_slots_json(body: &str) -> Option<Vec<SlotProgress>> {
+    let trimmed = body.trim();
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut depth_arr = 0usize;
+    let mut depth_obj = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut obj_start: Option<usize> = None;
+    let mut out = Vec::new();
+
+    for (idx, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' => depth_arr += 1,
+            b']' => {
+                depth_arr = depth_arr.saturating_sub(1);
+                if depth_arr == 0 {
+                    break;
+                }
+            }
+            b'{' => {
+                if depth_arr == 1 && depth_obj == 0 {
+                    obj_start = Some(idx);
+                }
+                depth_obj += 1;
+            }
+            b'}' => {
+                depth_obj = depth_obj.saturating_sub(1);
+                if depth_arr == 1
+                    && depth_obj == 0
+                    && let Some(s) = obj_start.take()
+                {
+                    let slice = &trimmed[s..=idx];
+                    let is_processing = extract_json_bool_field(slice, "is_processing")
+                        .unwrap_or_else(|| {
+                            extract_json_u32_field(slice, "state").unwrap_or(0) > 0
+                        });
+                    let n_decoded = extract_json_u32_field(slice, "n_decoded")
+                        .or_else(|| extract_json_u32_field(slice, "predicted_n"));
+                    let n_prompt_processed =
+                        extract_json_u32_field(slice, "n_prompt_tokens_processed")
+                            .or_else(|| extract_json_u32_field(slice, "prompt_n"))
+                            .or_else(|| extract_json_u32_field(slice, "n_past"));
+                    let n_prompt_total = extract_json_u32_field(slice, "n_prompt_tokens");
+                    let prompt_per_second = extract_json_f32_field(slice, "prompt_per_second");
+                    let predicted_per_second =
+                        extract_json_f32_field(slice, "predicted_per_second");
+                    out.push(SlotProgress {
+                        is_processing,
+                        n_decoded,
+                        n_prompt_processed,
+                        n_prompt_total,
+                        prompt_per_second,
+                        predicted_per_second,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+fn encode_url_path_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
+pub fn poll_llama_slots(
+    host: &str,
+    port: u16,
+    upstream_alias: Option<&str>,
+) -> SlotsPollResult {
+    let path = match upstream_alias.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(alias) => format!("/upstream/{}/slots", encode_url_path_segment(alias)),
+        None => "/slots".to_string(),
+    };
+    match http_local_request(host, port, "GET", &path, 240) {
+        Ok((status, body)) if (200..300).contains(&status) => {
+            match parse_llama_slots_json(&body) {
+                Some(slots) => SlotsPollResult::Ok(slots),
+                None => SlotsPollResult::Unsupported,
+            }
+        }
+        Ok((404 | 405 | 501, _)) => SlotsPollResult::Unsupported,
+        Ok(_) | Err(_) => SlotsPollResult::Unreachable,
+    }
 }
 
 pub fn soft_unload_llama_swap(host: &str, port: u16) -> Result<(), String> {
@@ -846,5 +1005,18 @@ mod tests {
         let snap_none = poll_telemetry_with_rpc("127.0.0.1", 0, false, None);
         assert_eq!(snap_none.rpc_endpoint, None);
         assert_eq!(snap_none.rpc_online, None);
+    }
+
+    #[test]
+    fn parse_llama_slots_json_extracts_processing_tokens_and_timings() {
+        let body = r#"[{"id":0,"is_processing":true,"n_past":640,"next_token":[{"n_decoded":84}],"timings":{"prompt_per_second":318.4,"predicted_per_second":61.2}}]"#;
+        let slots = parse_llama_slots_json(body).expect("slots array");
+        assert_eq!(slots.len(), 1);
+        assert!(slots[0].is_processing);
+        assert_eq!(slots[0].n_decoded, Some(84));
+        assert_eq!(slots[0].n_prompt_processed, Some(640));
+        assert!((slots[0].prompt_per_second.unwrap() - 318.4).abs() < 0.1);
+        assert!((slots[0].predicted_per_second.unwrap() - 61.2).abs() < 0.1);
+        assert_eq!(encode_url_path_segment("Qwen 4 35B --RustingStrata"), "Qwen%204%2035B%20--RustingStrata");
     }
 }
