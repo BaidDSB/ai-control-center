@@ -1,10 +1,12 @@
 //! MODULE: src/lib.rs
 //! OWNS: Public crate root, module exports, and Tier-3 Personal `AppPatch` contract.
-//! DEPENDS_ON: platform
+//! DEPENDS_ON: gguf, platform, schema
 //! INVARIANTS: Zero personal paths/IPs/hardware in public crate; version comes from CARGO_PKG_VERSION.
 //! TESTS: tests/arch_guards.rs
 
+pub mod gguf;
 pub mod platform;
+pub mod schema;
 
 /// Overlay hook allowing a private crate (Tier 3: Personal) to inject defaults,
 /// branding, hardware hints, embedded fallback help.md, and custom icon bytes

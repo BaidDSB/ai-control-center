@@ -16,6 +16,7 @@ rules = [
   "Every src/**/*.rs file must be <= 350 lines and open with the 5-line //! machine header.",
   "Every src/**/*.rs file must be registered in REPO_INDEX.toml (checked by tests/arch_guards.rs).",
   "Zero legacy v0.x-v1.9 migration code in Official Release; clean config.toml schema only.",
+  "All 8 built-in engine schemas live as plain TOML files under assets/schemas/.",
   "Never use `gen` as an identifier (reserved keyword in Rust 2024).",
   "Always use Path::join in tests so Linux (ubuntu-24.04) and Windows pass identically.",
   "Never periodically TCP-poll ggml-rpc-server; probe only on startup, pre-launch, or user click.",
@@ -28,6 +29,14 @@ clippy_core = "cargo clippy --all-targets -- -D warnings"
 clippy_plus = "cargo clippy --all-targets --features plus -- -D warnings"
 test_core = "cargo test"
 test_plus = "cargo test --features plus"
+
+[[change_routes]]
+task = "Add or edit flags for any of the 8 built-in engines"
+files = ["assets/schemas/", "src/schema/types.rs", "src/schema/store.rs"]
+
+[[change_routes]]
+task = "Edit GGUF header parsing, model capability detection, or VRAM estimator"
+files = ["src/gguf/reader.rs", "src/gguf/capabilities.rs", "src/gguf/vram_estimator.rs", "src/gguf/scanner.rs"]
 
 [[change_routes]]
 task = "Edit OS paths, port probing, or Windows/Linux theme detection"
@@ -76,3 +85,35 @@ role = "Cross-platform clipboard read/write helpers"
 [[files]]
 path = "src/platform/shell.rs"
 role = "Browser/editor launchers and background/terminal script runners (CI=1)"
+
+[[files]]
+path = "src/schema/mod.rs"
+role = "Declarative engine schema registry and store exports"
+
+[[files]]
+path = "src/schema/types.rs"
+role = "EngineSchema, EngineSection, EngineOption, PortStyle, CapReq, and RustingStrata KV helper"
+
+[[files]]
+path = "src/schema/store.rs"
+role = "Embedded 8-engine assets/schemas/*.toml loader and live engine_schemas.toml store"
+
+[[files]]
+path = "src/gguf/mod.rs"
+role = "GGUF probing, capability detection, VRAM estimator, and scanner exports"
+
+[[files]]
+path = "src/gguf/reader.rs"
+role = "Fast binary GGUF v2/v3 header reader with O(1) array skipping"
+
+[[files]]
+path = "src/gguf/capabilities.rs"
+role = "ModelCapabilities and ReasoningKind derivation from GGUF metadata"
+
+[[files]]
+path = "src/gguf/vram_estimator.rs"
+role = "Pure pre-launch GPU VRAM and system RAM offload estimation"
+
+[[files]]
+path = "src/gguf/scanner.rs"
+role = "Format-aware recursive model directory scanner"
