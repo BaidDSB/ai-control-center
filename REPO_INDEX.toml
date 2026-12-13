@@ -102,6 +102,10 @@ files = ["src/app/actions.rs", "src/app/state.rs", "src/app/state_ops.rs", "src/
 task = "Edit OLED/Grey/Light theme palettes, bundled fonts, dialogs, or stateless UI primitives"
 files = ["src/ui/kit/theme.rs", "src/ui/kit/fonts.rs", "src/ui/kit/dialogs.rs", "src/ui/kit/cards.rs", "src/ui/kit/controls.rs", "src/ui/kit/rows.rs", "src/ui/kit/telemetry.rs"]
 
+[[change_routes]]
+task = "Edit top bar, live telemetry strip, navigation drawer, sidebar, routing deck, or status bar"
+files = ["src/ui/views/header.rs", "src/ui/views/header_telemetry.rs", "src/ui/views/nav.rs", "src/ui/views/sidebar.rs", "src/ui/views/sidebar_ops.rs", "src/ui/views/deck.rs", "src/ui/views/status_bar.rs"]
+
 [[files]]
 path = "src/lib.rs"
 role = "Public crate root, module exports, and Tier-3 Personal AppPatch contract"
@@ -409,3 +413,35 @@ role = "Aligned 2-column inspector rows, Setup path picker rows, and search boxe
 [[files]]
 path = "src/ui/kit/telemetry.rs"
 role = "Dual Total/LLM filled telemetry bars, 60s sparklines, VRAM budget bar & speed pill"
+
+[[files]]
+path = "src/ui/views/mod.rs"
+role = "Pure workspace view exports"
+
+[[files]]
+path = "src/ui/views/header.rs"
+role = "Top Bar Strip 1: hamburger, hero Launch/Stop, Frontend, Plus popovers, Save/Edit/Drawer"
+
+[[files]]
+path = "src/ui/views/header_telemetry.rs"
+role = "Top Bar Strip 2: dual Total/LLM VRAM bar, sparkline, Shared GPU, PP/TG, Auto-Unload & LAN"
+
+[[files]]
+path = "src/ui/views/nav.rs"
+role = "Collapsible left hamburger navigation drawer"
+
+[[files]]
+path = "src/ui/views/sidebar.rs"
+role = "Searchable Model Groups & Profiles sidebar with quick-launch and Edit-mode controls"
+
+[[files]]
+path = "src/ui/views/sidebar_ops.rs"
+role = "Edit-mode Model Group & Profile CRUD mutations and portable .toml export/import"
+
+[[files]]
+path = "src/ui/views/deck.rs"
+role = "Routing Set deck with set tabs, linked chips, session 1st override & OpenCode sync"
+
+[[files]]
+path = "src/ui/views/status_bar.rs"
+role = "Bottom status bar with active backend/model pill, API host:port, toast & Error Log"
