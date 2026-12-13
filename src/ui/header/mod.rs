@@ -493,9 +493,6 @@ impl ControlCenterApp {
                     if procs.llama {
                         bars_needed_w += 96.0;
                     }
-                    if procs.llama && tele.swap_reachable {
-                        bars_needed_w += if tele.running_models.is_empty() { 96.0 } else { 210.0 };
-                    }
                     #[cfg(feature = "plus")]
                     {
                         if self.cfg.secondary_node.role == crate::config::NodeRole::Primary
@@ -763,36 +760,6 @@ impl ControlCenterApp {
                         #[cfg(feature = "plus")]
                         self.render_primary_remote_telemetry(ui, pal, density);
 
-                        if procs.llama && tele.swap_reachable {
-                            ui.separator();
-                            if tele.running_models.is_empty() {
-                                ghost_badge(ui, pal, pal.muted, "Swap: Idle");
-                            } else {
-                                let names: Vec<&str> = tele
-                                    .running_models
-                                    .iter()
-                                    .map(|m| m.model.as_str())
-                                    .collect();
-                                let joined = names.join(", ");
-                                let active_lbl = if density == TelemetryDensity::NumbersOnly
-                                    && joined.len() > 20
-                                {
-                                    let short: String = joined.chars().take(18).collect();
-                                    format!("{short}.. [Unload]")
-                                } else {
-                                    format!("Active: {joined}  [Soft Unload]")
-                                };
-                                if ui
-                                    .add(strip_button(pal, active_lbl, true, pal.accent))
-                                    .on_hover_text(format!(
-                                        "Live model loaded by llama-swap: {joined}\nClick to Soft Unload VRAM without stopping the router."
-                                    ))
-                                    .clicked()
-                                {
-                                    self.trigger_soft_unload("");
-                                }
-                            }
-                        }
 
                         // SECONDARY NODE / LIVE RPC STATUS
                         #[cfg(feature = "plus")]

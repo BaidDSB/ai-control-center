@@ -450,6 +450,17 @@ impl StackConfig {
         (prof, configured_ep, false)
     }
 
+    /// True only when RPC is enabled on the profile AND its engine schema supports LAN RPC
+    /// (`llama_cpp` or `ik_llama`). Engines without RPC support (RustingStrata, PolyStrata,
+    /// Strata, Basalt, Maya, etc.) always return false.
+    pub fn profile_needs_rpc(&self, prof: &ModelProfile) -> bool {
+        if !prof.single.use_rpc {
+            return false;
+        }
+        let (schema, _) = self.resolve_profile_engine_schema_and_probe(prof);
+        schema.supports_rpc && matches!(schema.schema_id, "llama_cpp" | "ik_llama")
+    }
+
     pub fn rpc_backend_for_profile(&self, prof: &ModelProfile) -> RpcBackendKind {
         let (schema, _) = self.resolve_profile_engine_schema_and_probe(prof);
         if schema.schema_id == "ik_llama" {

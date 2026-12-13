@@ -698,3 +698,49 @@ fn v19_llm_vram_descendant_pid_tree_walks_nested_children() {
     let csv = "300, 5400\n999, 750\n";
     assert_eq!(parse_nvidia_smi_apps_csv(csv, &tree), 5400);
 }
+
+#[test]
+#[allow(clippy::field_reassign_with_default)]
+fn v19_rpc_gating_allows_only_llama_cpp_and_ik_llama_when_use_rpc_enabled() {
+    use ai_control_center::config::{ModelProfile, RpcBackendKind, StackConfig};
+
+    let cfg = StackConfig::default();
+
+    let mut llama_rpc = ModelProfile::default();
+    llama_rpc.engine_kind = "llama_cpp".to_string();
+    llama_rpc.engine_label = "llama.cpp".to_string();
+    llama_rpc.single.use_rpc = true;
+    assert!(cfg.profile_needs_rpc(&llama_rpc));
+    assert_eq!(cfg.rpc_backend_for_profile(&llama_rpc), RpcBackendKind::LlamaCpp);
+
+    llama_rpc.single.use_rpc = false;
+    assert!(!cfg.profile_needs_rpc(&llama_rpc));
+
+    let mut ik_rpc = ModelProfile::default();
+    ik_rpc.engine_kind = "custom".to_string();
+    ik_rpc.engine_label = "ik_llama".to_string();
+    ik_rpc.single.use_rpc = true;
+    assert!(cfg.profile_needs_rpc(&ik_rpc));
+    assert_eq!(cfg.rpc_backend_for_profile(&ik_rpc), RpcBackendKind::IkLlama);
+
+    ik_rpc.single.use_rpc = false;
+    assert!(!cfg.profile_needs_rpc(&ik_rpc));
+
+    for (label, exe) in [
+        ("RustingStrata", "rustingstrata.exe"),
+        ("PolyStrata", "strata.exe"),
+        ("Strata", "strata.exe"),
+        ("Basalt", "basalt.exe"),
+        ("Project Maya", "START-MAYA.bat"),
+    ] {
+        let mut p = ModelProfile::default();
+        p.engine_kind = "custom".to_string();
+        p.engine_label = label.to_string();
+        p.engine_exe_override = exe.to_string();
+        p.single.use_rpc = true; // even if stale use_rpc=true exists in config
+        assert!(
+            !cfg.profile_needs_rpc(&p),
+            "non-RPC engine '{label}' must never trigger RPC"
+        );
+    }
+}

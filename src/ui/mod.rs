@@ -108,6 +108,10 @@ struct ControlCenterApp {
     rpc_checking: Arc<AtomicBool>,
     shared_probe_note: Arc<Mutex<Option<String>>>,
     active_rpc_session: Option<ActiveRpcSession>,
+    #[cfg(feature = "plus")]
+    rpc_session_initial_uses_rpc: bool,
+    #[cfg(feature = "plus")]
+    rpc_preload_grace_until: Option<std::time::Instant>,
     rpc_console_cursor: u64,
     llama_console: SharedConsole,
     owu_console: SharedConsole,
@@ -508,6 +512,10 @@ impl ControlCenterApp {
          rpc_checking,
          shared_probe_note,
          active_rpc_session: None,
+         #[cfg(feature = "plus")]
+         rpc_session_initial_uses_rpc: false,
+         #[cfg(feature = "plus")]
+         rpc_preload_grace_until: None,
          rpc_console_cursor: 0,
          llama_console: Arc::new(Mutex::new(ConsoleBuffer::default())),
          owu_console: Arc::new(Mutex::new(ConsoleBuffer::default())),
@@ -703,6 +711,11 @@ impl ControlCenterApp {
 
     pub(super) fn clear_active_rpc_session(&mut self) {
         self.active_rpc_session = None;
+        #[cfg(feature = "plus")]
+        {
+            self.rpc_session_initial_uses_rpc = false;
+            self.rpc_preload_grace_until = None;
+        }
         self.rpc_console_cursor = self
             .llama_console
             .lock()
@@ -722,6 +735,15 @@ impl ControlCenterApp {
         profile: &crate::config::ModelProfile,
         rpc_endpoint: Option<&str>,
     ) {
+        if !self.cfg.profile_needs_rpc(profile) {
+            self.clear_active_rpc_session();
+            return;
+        }
+        #[cfg(feature = "plus")]
+        {
+            self.rpc_session_initial_uses_rpc = rpc_endpoint.is_some();
+            self.rpc_preload_grace_until = None;
+        }
         self.rpc_console_cursor = self
             .llama_console
             .lock()
@@ -757,13 +779,27 @@ impl ControlCenterApp {
             .lock()
             .map(|c| c.total_lines)
             .unwrap_or(0);
+        #[cfg(feature = "plus")]
+        {
+            let init_pid = self.active_session_initial_pid(&set.id).map(str::to_string);
+            let init_uses_rpc = set
+                .effective_initial_pid(init_pid.as_deref())
+                .and_then(|pid| self.cfg.find_profile(pid))
+                .is_some_and(|p| self.cfg.profile_needs_rpc(p));
+            self.rpc_session_initial_uses_rpc = init_uses_rpc && rpc_endpoint.is_some();
+            self.rpc_preload_grace_until = if self.rpc_session_initial_uses_rpc {
+                Some(std::time::Instant::now() + Duration::from_secs(12))
+            } else {
+                None
+            };
+        }
         if let Some(ep) = rpc_endpoint {
             self.set_cached_rpc_online(Some(ep.to_string()), Some(true));
             let mut has_strict = false;
             let mut has_paired = false;
             for pid in &set.profile_ids {
                 if let Some(p) = self.cfg.find_profile(pid)
-                    && p.single.use_rpc
+                    && self.cfg.profile_needs_rpc(p)
                 {
                     match self.cfg.effective_rpc_policy(&p.single) {
                         crate::config::ProfileRpcPolicy::Strict => has_strict = true,
@@ -1091,6 +1127,10 @@ impl ControlCenterApp {
     pub(super) fn trigger_soft_unload(&mut self, source_tag: &str) {
         match runtime::soft_unload_llama_swap(&self.cfg.server_host, self.cfg.server_port) {
             Ok(()) => {
+                #[cfg(feature = "plus")]
+                {
+                    self.rpc_preload_grace_until = None;
+                }
                 if let Ok(mut g) = self.shared_telemetry.lock() {
                     g.running_models.clear();
                 }
@@ -1827,27 +1867,83 @@ impl eframe::App for ControlCenterApp {
                                                         "Engine unloaded. VRAM freed!".to_string();
                                                 }
 
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        let (vram_txt, vram_col) = if procs.llama {
-                                                            let name = self
-                                                                .loaded_label
-                                                                .as_deref()
-                                                                .unwrap_or("Active Engine");
-                                                            (format!("LOADED: {name}"), loaded_col)
+                                                if procs.llama {
+                                                    ui.add_space(4.0);
+                                                    ui.separator();
+                                                    ui.add_space(2.0);
+                                                    if tele_now.swap_reachable {
+                                                        if tele_now.running_models.is_empty() {
+                                                            ghost_badge(
+                                                                ui,
+                                                                pal,
+                                                                pal.muted,
+                                                                "Swap: Idle",
+                                                            );
                                                         } else {
-                                                            (
-                                                                "UNLOADED — 0 MB VRAM Used"
-                                                                    .to_string(),
-                                                                unloaded_col,
-                                                            )
-                                                        };
-                                                        ghost_badge(ui, pal, vram_col, &vram_txt);
-                                                    },
-                                                );
+                                                            let names: Vec<&str> = tele_now
+                                                                .running_models
+                                                                .iter()
+                                                                .map(|m| m.model.as_str())
+                                                                .collect();
+                                                            let joined = names.join(", ");
+                                                            let badge_lbl =
+                                                                format!("Live: {joined}");
+                                                            let live_btn = if pal.is_oled {
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(&badge_lbl)
+                                                                        .size(11.0)
+                                                                        .family(semibold_family())
+                                                                        .color(loaded_col),
+                                                                )
+                                                                .fill(egui::Color32::BLACK)
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.1,
+                                                                    loaded_col,
+                                                                ))
+                                                                .corner_radius(
+                                                                    egui::CornerRadius::same(7),
+                                                                )
+                                                                .min_size(egui::vec2(0.0, 24.0))
+                                                            } else {
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(&badge_lbl)
+                                                                        .size(11.0)
+                                                                        .family(semibold_family())
+                                                                        .color(loaded_col),
+                                                                )
+                                                                .fill(
+                                                                    loaded_col.gamma_multiply(0.14),
+                                                                )
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.0,
+                                                                    loaded_col.gamma_multiply(0.55),
+                                                                ))
+                                                                .corner_radius(
+                                                                    egui::CornerRadius::same(7),
+                                                                )
+                                                                .min_size(egui::vec2(0.0, 24.0))
+                                                            };
+                                                            if ui
+                                                                .add(live_btn)
+                                                                .on_hover_text(format!(
+                                                                    "Live model loaded by llama-swap: {joined}\nClick to Soft Unload VRAM without stopping the router."
+                                                                ))
+                                                                .clicked()
+                                                            {
+                                                                self.trigger_soft_unload("");
+                                                            }
+                                                        }
+                                                    } else if let Some(lbl) =
+                                                        self.loaded_label.as_deref()
+                                                    {
+                                                        ghost_badge(
+                                                            ui,
+                                                            pal,
+                                                            loaded_col,
+                                                            &format!("Live: {lbl}"),
+                                                        );
+                                                    }
+                                                }
                                             });
 
                                             ui.add_space(3.0);
@@ -3989,6 +4085,41 @@ impl ControlCenterApp {
         }
     }
 
+    fn should_lock_secondary_rpc(&self, procs: &ProcStatus) -> bool {
+        if !procs.llama || self.active_rpc_session.is_none() {
+            return false;
+        }
+        let tele = self.current_telemetry();
+        if tele.swap_reachable {
+            if !tele.running_models.is_empty() {
+                let running_set_id = active_backend_info()
+                    .map(|info| info.routing_set_id)
+                    .filter(|id| !id.is_empty());
+                let active_set = running_set_id
+                    .as_deref()
+                    .and_then(|sid| self.cfg.routing_sets.iter().find(|s| s.id == sid))
+                    .or_else(|| self.cfg.routing_sets.get(self.cfg.selected_set_idx));
+                if let Some(set) = active_set {
+                    return tele.running_models.iter().any(|rm| {
+                        set.profile_ids.iter().any(|pid| {
+                            self.cfg.find_profile(pid).is_some_and(|p| {
+                                self.cfg.profile_needs_rpc(p)
+                                    && (p.swap_model_id().eq_ignore_ascii_case(&rm.model)
+                                        || p.single.alias.trim().eq_ignore_ascii_case(&rm.model))
+                            })
+                        })
+                    });
+                }
+                return false;
+            }
+            return self.rpc_session_initial_uses_rpc
+                && self
+                    .rpc_preload_grace_until
+                    .is_some_and(|until| std::time::Instant::now() < until);
+        }
+        self.rpc_session_initial_uses_rpc
+    }
+
     fn sync_lan_orchestration(&mut self, ctx: &egui::Context, procs: &mut ProcStatus) {
         let role = self.cfg.secondary_node.role;
 
@@ -3997,7 +4128,7 @@ impl ControlCenterApp {
             let host = self.cfg.secondary_node.host.trim().to_string();
             let port = self.cfg.secondary_node.control_port;
             let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
-            let want_lock = self.has_active_rpc_session();
+            let want_lock = self.should_lock_secondary_rpc(procs);
             let desired = if !host.is_empty() && port > 0 && !token.is_empty() {
                 Some(PrimaryLanTarget {
                     host: host.clone(),
@@ -4354,7 +4485,7 @@ impl ControlCenterApp {
         &mut self,
         prof: &crate::config::ModelProfile,
     ) -> (Option<bool>, bool) {
-        if !prof.single.use_rpc {
+        if !self.cfg.profile_needs_rpc(prof) {
             return (None, false);
         }
         let wanted = self.cfg.rpc_backend_for_profile(prof);
@@ -4366,16 +4497,12 @@ impl ControlCenterApp {
         set: &crate::config::RoutingSet,
         init_pid: Option<&str>,
     ) -> (Option<bool>, bool) {
-        let target_prof = init_pid
-            .and_then(|pid| self.cfg.find_profile(pid))
-            .filter(|p| p.single.use_rpc)
-            .or_else(|| {
-                set.profile_ids
-                    .iter()
-                    .filter_map(|pid| self.cfg.find_profile(pid))
-                    .find(|p| p.single.use_rpc)
-            });
-        if let Some(p) = target_prof {
+        let eff_init = set
+            .effective_initial_pid(init_pid)
+            .and_then(|pid| self.cfg.find_profile(pid));
+        if let Some(p) = eff_init
+            && self.cfg.profile_needs_rpc(p)
+        {
             let wanted = self.cfg.rpc_backend_for_profile(p);
             self.ensure_secondary_rpc_ready(wanted)
         } else {

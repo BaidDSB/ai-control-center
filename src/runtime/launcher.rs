@@ -24,7 +24,7 @@ fn resolve_profile_rpc_for_launch<'a>(
     profile: &'a ModelProfile,
     forced_rpc_online: Option<bool>,
 ) -> Result<ProfileRpcResolution<'a>, String> {
-    if !profile.single.use_rpc {
+    if !cfg.profile_needs_rpc(profile) {
         return Ok((profile, None, false, None));
     }
     let policy = cfg.effective_rpc_policy(&profile.single);
@@ -92,13 +92,14 @@ fn resolve_set_rpc_for_launch(
     linked: &[&ModelProfile],
     forced_rpc_online: Option<bool>,
 ) -> Result<SetRpcResolution, String> {
-    let any_rpc = linked.iter().any(|p| p.single.use_rpc);
+    let any_rpc = linked.iter().any(|p| cfg.profile_needs_rpc(p));
     if !any_rpc {
         return Ok((None, None, None));
     }
 
     let first_ep = linked
         .iter()
+        .filter(|p| cfg.profile_needs_rpc(p))
         .find_map(|p| cfg.effective_rpc_for_profile(&p.single, None));
 
     let reachable = match (first_ep.as_deref(), forced_rpc_online) {
@@ -119,7 +120,8 @@ fn resolve_set_rpc_for_launch(
 
     let ep_desc = first_ep.as_deref().unwrap_or("unconfigured Secondary Node");
     if let Some(strict_prof) = linked.iter().copied().find(|p| {
-        p.single.use_rpc && cfg.effective_rpc_policy(&p.single) == ProfileRpcPolicy::Strict
+        cfg.profile_needs_rpc(p)
+            && cfg.effective_rpc_policy(&p.single) == ProfileRpcPolicy::Strict
     }) {
         return Err(format!(
             "[RPC Strict] Profile '{}' in Routing Set requires {ep_desc}, which is offline ({RPC_PROBE_TIMEOUT_MS}ms probe) - Routing Set launch blocked.",
@@ -129,7 +131,7 @@ fn resolve_set_rpc_for_launch(
 
     let mut paired_notes: Vec<String> = Vec::new();
     for p in linked {
-        if p.single.use_rpc
+        if cfg.profile_needs_rpc(p)
             && cfg.effective_rpc_policy(&p.single) == ProfileRpcPolicy::PairedFallback
             && let Some(twin) = cfg.resolve_paired_fallback(p)
         {
