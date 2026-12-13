@@ -1,9 +1,10 @@
 //! MODULE: src/lib.rs
 //! OWNS: Public crate root, module exports, and Tier-3 Personal `AppPatch` contract.
-//! DEPENDS_ON: config, gguf, plan, platform, runtime, schema, workers
+//! DEPENDS_ON: app, config, gguf, plan, platform, runtime, schema, workers
 //! INVARIANTS: Zero personal paths/IPs/hardware in public crate; version comes from CARGO_PKG_VERSION.
 //! TESTS: tests/arch_guards.rs
 
+pub mod app;
 pub mod config;
 pub mod gguf;
 pub mod plan;
@@ -64,7 +65,7 @@ impl AppPatch {
     }
 }
 
-/// Phase-3 placeholder entrypoint; wired to the `eframe` UI shell in Phase 4/5.
+/// Phase-4A placeholder entrypoint; wired to the `eframe` UI shell in Phase 5.
 pub fn run_app(_patch: AppPatch) -> eframe::Result<()> {
     Ok(())
 }

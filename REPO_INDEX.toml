@@ -94,6 +94,10 @@ files = ["src/runtime/node_types.rs", "src/runtime/node_server.rs", "src/runtime
 task = "Edit background mpsc workers (Telemetry, ProcessSupervisor, ProbeWorker, LanWorker)"
 files = ["src/workers/types.rs", "src/workers/telemetry.rs", "src/workers/process.rs", "src/workers/probe.rs", "src/workers/lan.rs"]
 
+[[change_routes]]
+task = "Add a UI command or edit AppAction reducer behavior (launch, save, theme, LAN)"
+files = ["src/app/actions.rs", "src/app/state.rs", "src/app/state_ops.rs", "src/app/reduce_ui.rs", "src/app/reduce_launch.rs", "src/app/reduce_services.rs", "src/app/tick.rs", "src/app/reduce_lan.rs"]
+
 [[files]]
 path = "src/lib.rs"
 role = "Public crate root, module exports, and Tier-3 Personal AppPatch contract"
@@ -329,3 +333,39 @@ role = "Worker 3: Async GGUF capability probe, model scanner, engine --help & RP
 [[files]]
 path = "src/workers/lan.rs"
 role = "Worker 4 (Plus): Primary /status poller, RPC lease heartbeat, and remote mode commands"
+
+[[files]]
+path = "src/app/mod.rs"
+role = "Unidirectional AppAction dispatcher and AppState exports"
+
+[[files]]
+path = "src/app/actions.rs"
+role = "AppAction command enum plus AppPage, RightDrawerTab, and CodePreviewScope"
+
+[[files]]
+path = "src/app/state.rs"
+role = "Root AppState owning config, 4 typed workers, caches, and strict RPC lock state"
+
+[[files]]
+path = "src/app/state_ops.rs"
+role = "AppState worker sync, initial scan/probe triggers, help.md reload, and Secondary server lifecycle"
+
+[[files]]
+path = "src/app/reduce_ui.rs"
+role = "Reducer for navigation, selection, session 1st overrides, themes, timer, and probes"
+
+[[files]]
+path = "src/app/reduce_launch.rs"
+role = "Reducer for Save/live YAML sync, model/set launches, Auto-Wake/Standby & Stop All"
+
+[[files]]
+path = "src/app/reduce_services.rs"
+role = "Reducer for Frontend, mcpo, Companion Services, Quick Scripts, browser links & OpenCode sync"
+
+[[files]]
+path = "src/app/tick.rs"
+role = "Per-frame non-blocking worker pump, direct idle auto-unload, and event-driven RPC failover"
+
+[[files]]
+path = "src/app/reduce_lan.rs"
+role = "Plus LAN reducer, per-frame tick_workers pump, Secondary executor & RPC failover"
