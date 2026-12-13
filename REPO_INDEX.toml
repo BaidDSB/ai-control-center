@@ -106,6 +106,10 @@ files = ["src/ui/kit/theme.rs", "src/ui/kit/fonts.rs", "src/ui/kit/dialogs.rs", 
 task = "Edit top bar, live telemetry strip, navigation drawer, sidebar, routing deck, or status bar"
 files = ["src/ui/views/header.rs", "src/ui/views/header_telemetry.rs", "src/ui/views/nav.rs", "src/ui/views/sidebar.rs", "src/ui/views/sidebar_ops.rs", "src/ui/views/deck.rs", "src/ui/views/status_bar.rs"]
 
+[[change_routes]]
+task = "Edit Profile Inspector, declarative engine options UI, Code/YAML & Help drawer, or consoles"
+files = ["src/ui/views/inspector.rs", "src/ui/views/inspector_core.rs", "src/ui/views/inspector_schema.rs", "src/ui/views/drawer.rs", "src/ui/views/consoles.rs"]
+
 [[files]]
 path = "src/lib.rs"
 role = "Public crate root, module exports, and Tier-3 Personal AppPatch contract"
@@ -445,3 +449,23 @@ role = "Routing Set deck with set tabs, linked chips, session 1st override & Ope
 [[files]]
 path = "src/ui/views/status_bar.rs"
 role = "Bottom status bar with active backend/model pill, API host:port, toast & Error Log"
+
+[[files]]
+path = "src/ui/views/inspector.rs"
+role = "Model Profile Inspector shell: header card, VRAM bar, Simple/Manual mode & scroll host"
+
+[[files]]
+path = "src/ui/views/inspector_core.rs"
+role = "Core Model/Engine/Aux section, LAN RPC section, metadata snapshot & VRAM calculation"
+
+[[files]]
+path = "src/ui/views/inspector_schema.rs"
+role = "Declarative Simple Mode option renderer for all 8 TOML engine schemas"
+
+[[files]]
+path = "src/ui/views/drawer.rs"
+role = "Collapsible right drawer with live CLI diff, llama-swap.yaml/models.ini preview & Help"
+
+[[files]]
+path = "src/ui/views/consoles.rs"
+role = "Floating Engine Console, Frontend Console, and Error Log windows"
