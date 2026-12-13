@@ -110,6 +110,10 @@ files = ["src/ui/views/header.rs", "src/ui/views/header_telemetry.rs", "src/ui/v
 task = "Edit Profile Inspector, declarative engine options UI, Code/YAML & Help drawer, or consoles"
 files = ["src/ui/views/inspector.rs", "src/ui/views/inspector_core.rs", "src/ui/views/inspector_schema.rs", "src/ui/views/drawer.rs", "src/ui/views/consoles.rs"]
 
+[[change_routes]]
+task = "Edit Setup pages (Paths, Engines, LAN), Appearance page, or eframe window shell/shortcuts"
+files = ["src/ui/views/setup_paths.rs", "src/ui/views/setup_engines.rs", "src/ui/views/setup_lan.rs", "src/ui/views/appearance.rs", "src/ui/shell.rs"]
+
 [[files]]
 path = "src/lib.rs"
 role = "Public crate root, module exports, and Tier-3 Personal AppPatch contract"
@@ -469,3 +473,23 @@ role = "Collapsible right drawer with live CLI diff, llama-swap.yaml/models.ini 
 [[files]]
 path = "src/ui/views/consoles.rs"
 role = "Floating Engine Console, Frontend Console, and Error Log windows"
+
+[[files]]
+path = "src/ui/shell.rs"
+role = "eframe::App shell, run_app, keyboard shortcuts, and Deck/Inspector splitter"
+
+[[files]]
+path = "src/ui/views/setup_paths.rs"
+role = "Setup page for global Paths, Router, API Network, Frontend & Plus Services/Scripts"
+
+[[files]]
+path = "src/ui/views/setup_engines.rs"
+role = "Setup page for Engine Families, Versions, flag probing & engine_schemas.toml"
+
+[[files]]
+path = "src/ui/views/setup_lan.rs"
+role = "Setup page for centralized Secondary LAN RPC & Plus orchestration settings"
+
+[[files]]
+path = "src/ui/views/appearance.rs"
+role = "Appearance settings page for OLED/Grey/Light themes, per-theme accents & ergonomics"

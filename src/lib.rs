@@ -66,7 +66,7 @@ impl AppPatch {
     }
 }
 
-/// Phase-4B placeholder entrypoint; wired to the `eframe` UI shell in Phase 5.
-pub fn run_app(_patch: AppPatch) -> eframe::Result<()> {
-    Ok(())
+/// Launches the native `eframe` desktop application window.
+pub fn run_app(patch: AppPatch) -> eframe::Result<()> {
+    ui::run_app(patch)
 }
