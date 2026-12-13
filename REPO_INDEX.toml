@@ -35,6 +35,18 @@ task = "Add or edit flags for any of the 8 built-in engines"
 files = ["assets/schemas/", "src/schema/types.rs", "src/schema/store.rs"]
 
 [[change_routes]]
+task = "Add or edit persisted config.toml fields"
+files = ["src/config/app_config.rs", "src/config/model.rs", "src/config/engine.rs", "src/config/routing.rs", "src/config/node.rs", "src/config/ui_prefs.rs"]
+
+[[change_routes]]
+task = "Edit OpenCode provider sync (opencode.json)"
+files = ["src/config/opencode.rs"]
+
+[[change_routes]]
+task = "Edit portable profile export/import or help.md parsing"
+files = ["src/config/portable.rs", "src/config/help.rs"]
+
+[[change_routes]]
 task = "Edit GGUF header parsing, model capability detection, or VRAM estimator"
 files = ["src/gguf/reader.rs", "src/gguf/capabilities.rs", "src/gguf/vram_estimator.rs", "src/gguf/scanner.rs"]
 
@@ -117,3 +129,47 @@ role = "Pure pre-launch GPU VRAM and system RAM offload estimation"
 [[files]]
 path = "src/gguf/scanner.rs"
 role = "Format-aware recursive model directory scanner"
+
+[[files]]
+path = "src/config/mod.rs"
+role = "Clean v2.0.0 config module exports"
+
+[[files]]
+path = "src/config/ui_prefs.rs"
+role = "ThemeMode, per-theme accents, auto-unload MM:SS helpers, and UiPrefs"
+
+[[files]]
+path = "src/config/engine.rs"
+role = "EngineFamily, EngineVersion, RpcBackendKind, badge colors, and exe schema guesser"
+
+[[files]]
+path = "src/config/model.rs"
+role = "Flat ModelProfile, ModelGroup, ModelDirs, slugging, search, and aux GGUF matcher"
+
+[[files]]
+path = "src/config/routing.rs"
+role = "RoutingSet, RoutingMode, SwapPeer, SwapGroup, and IPv6-safe host normalization"
+
+[[files]]
+path = "src/config/node.rs"
+role = "SecondaryNodeConfig, NodeRole, SecondaryMode, CompanionService, QuickScript, PlusConfig"
+
+[[files]]
+path = "src/config/app_config.rs"
+role = "Root AppConfig struct, strict llama/ik RPC gating, twin fallback, and collision guard"
+
+[[files]]
+path = "src/config/store.rs"
+role = "config.toml load/save persistence and corrupt backup safety"
+
+[[files]]
+path = "src/config/portable.rs"
+role = "Path-stripped PortableProfileBundle export and relinking import"
+
+[[files]]
+path = "src/config/help.rs"
+role = "help.md comment-tag parser and profile help lookup"
+
+[[files]]
+path = "src/config/opencode.rs"
+role = "Zero-dependency opencode.json Routing Set provider sync and removal"
