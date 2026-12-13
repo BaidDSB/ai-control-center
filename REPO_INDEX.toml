@@ -98,6 +98,10 @@ files = ["src/workers/types.rs", "src/workers/telemetry.rs", "src/workers/proces
 task = "Add a UI command or edit AppAction reducer behavior (launch, save, theme, LAN)"
 files = ["src/app/actions.rs", "src/app/state.rs", "src/app/state_ops.rs", "src/app/reduce_ui.rs", "src/app/reduce_launch.rs", "src/app/reduce_services.rs", "src/app/tick.rs", "src/app/reduce_lan.rs"]
 
+[[change_routes]]
+task = "Edit OLED/Grey/Light theme palettes, bundled fonts, dialogs, or stateless UI primitives"
+files = ["src/ui/kit/theme.rs", "src/ui/kit/fonts.rs", "src/ui/kit/dialogs.rs", "src/ui/kit/cards.rs", "src/ui/kit/controls.rs", "src/ui/kit/rows.rs", "src/ui/kit/telemetry.rs"]
+
 [[files]]
 path = "src/lib.rs"
 role = "Public crate root, module exports, and Tier-3 Personal AppPatch contract"
@@ -369,3 +373,39 @@ role = "Per-frame non-blocking worker pump, direct idle auto-unload, and event-d
 [[files]]
 path = "src/app/reduce_lan.rs"
 role = "Plus LAN reducer, per-frame tick_workers pump, Secondary executor & RPC failover"
+
+[[files]]
+path = "src/ui/mod.rs"
+role = "Top-level egui/eframe UI module exports"
+
+[[files]]
+path = "src/ui/kit/mod.rs"
+role = "Stateless tactile native vector widget library exports"
+
+[[files]]
+path = "src/ui/kit/fonts.rs"
+role = "Bundled Inter and JetBrains Mono font registration and typography scale"
+
+[[files]]
+path = "src/ui/kit/theme.rs"
+role = "OLED Black (#000000), Dark Grey, and Warm Matte Light palettes + egui 0.37 Visuals sync"
+
+[[files]]
+path = "src/ui/kit/dialogs.rs"
+role = "Native rfd file/folder pickers and image-backed window icon decoding"
+
+[[files]]
+path = "src/ui/kit/cards.rs"
+role = "Elevated/recessed card frames, status pills, disclosure headers & accordion headers"
+
+[[files]]
+path = "src/ui/kit/controls.rs"
+role = "Capsule switches, segmented controls, hero/strip buttons, MiniIcon glyphs & model chips"
+
+[[files]]
+path = "src/ui/kit/rows.rs"
+role = "Aligned 2-column inspector rows, Setup path picker rows, and search boxes"
+
+[[files]]
+path = "src/ui/kit/telemetry.rs"
+role = "Dual Total/LLM filled telemetry bars, 60s sparklines, VRAM budget bar & speed pill"
