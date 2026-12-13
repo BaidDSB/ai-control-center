@@ -35,6 +35,14 @@ task = "Add or edit flags for any of the 8 built-in engines"
 files = ["assets/schemas/", "src/schema/types.rs", "src/schema/store.rs"]
 
 [[change_routes]]
+task = "Change CLI flag generation, Manual Flags sync, or offline multi-GPU RPC stripping"
+files = ["src/plan/cli_builder.rs", "src/plan/simple_args.rs", "src/plan/manual_sync.rs", "src/plan/rpc_guard.rs", "src/plan/tokenize.rs"]
+
+[[change_routes]]
+task = "Change llama-swap.yaml, models.ini, or live CLI diff output"
+files = ["src/plan/swap_yaml.rs", "src/plan/router_ini.rs", "src/plan/diff.rs"]
+
+[[change_routes]]
 task = "Add or edit persisted config.toml fields"
 files = ["src/config/app_config.rs", "src/config/model.rs", "src/config/engine.rs", "src/config/routing.rs", "src/config/node.rs", "src/config/ui_prefs.rs"]
 
@@ -64,7 +72,7 @@ files = ["src/platform/clipboard.rs", "src/platform/shell.rs"]
 
 [[change_routes]]
 task = "Edit public AppPatch contract for Tier-3 Personal"
-files = ["src/lib.rs"]
+files = ["src/lib.rs", "src/plan/types.rs"]
 
 [[files]]
 path = "src/lib.rs"
@@ -173,3 +181,43 @@ role = "help.md comment-tag parser and profile help lookup"
 [[files]]
 path = "src/config/opencode.rs"
 role = "Zero-dependency opencode.json Routing Set provider sync and removal"
+
+[[files]]
+path = "src/plan/mod.rs"
+role = "Unified EnginePlan pipeline exports"
+
+[[files]]
+path = "src/plan/types.rs"
+role = "EnginePlan, PlanRequest, AdaptedLaunchPlan, and LaunchAdapterFn registry"
+
+[[files]]
+path = "src/plan/tokenize.rs"
+role = "Windows-path-safe CLI tokenizer, quoting, preview formatter, and ${PORT} rewriter"
+
+[[files]]
+path = "src/plan/rpc_guard.rs"
+role = "Launch-time RPC endpoint rewriter and offline multi-GPU flag stripper"
+
+[[files]]
+path = "src/plan/cli_builder.rs"
+role = "Unified build_engine_plan, Manual Flags expansion, and template generator"
+
+[[files]]
+path = "src/plan/simple_args.rs"
+role = "Declarative Simple Mode CLI argument emission for all 8 engine schemas"
+
+[[files]]
+path = "src/plan/manual_sync.rs"
+role = "Two-way reverse parser syncing raw manual_flags back into ModelProfile fields"
+
+[[files]]
+path = "src/plan/diff.rs"
+role = "Pure GUI-free live CLI diff engine comparing current vs. saved EnginePlan"
+
+[[files]]
+path = "src/plan/swap_yaml.rs"
+role = "llama-swap.yaml generator with global TTL, startup preload, dedup, groups, and peers"
+
+[[files]]
+path = "src/plan/router_ini.rs"
+role = "Native llama.cpp models.ini preset generator with session 1st ordering"

@@ -1,18 +1,20 @@
 //! MODULE: src/lib.rs
 //! OWNS: Public crate root, module exports, and Tier-3 Personal `AppPatch` contract.
-//! DEPENDS_ON: config, gguf, platform, schema
+//! DEPENDS_ON: config, gguf, plan, platform, schema
 //! INVARIANTS: Zero personal paths/IPs/hardware in public crate; version comes from CARGO_PKG_VERSION.
 //! TESTS: tests/arch_guards.rs
 
 pub mod config;
 pub mod gguf;
+pub mod plan;
 pub mod platform;
 pub mod schema;
 
 use config::AppConfig;
+use plan::LaunchAdapterFn;
 
 /// Overlay hook allowing a private crate (Tier 3: Personal) to inject defaults,
-/// branding, hardware hints, embedded fallback help.md, and custom icon bytes
+/// branding, hardware hints, embedded fallback help.md, custom icon bytes, and launch adapters
 /// without putting any personal data into the public Core / Plus repository.
 #[derive(Clone, Default)]
 pub struct AppPatch {
@@ -24,6 +26,7 @@ pub struct AppPatch {
     pub post_load_fn: Option<fn(&mut AppConfig)>,
     pub embedded_help_md: Option<&'static str>,
     pub embedded_icon_bytes: Option<&'static [u8]>,
+    pub launch_adapter_fn: Option<LaunchAdapterFn>,
 }
 
 impl AppPatch {
@@ -59,7 +62,7 @@ impl AppPatch {
     }
 }
 
-/// Phase-1 placeholder entrypoint; wired to the `eframe` UI shell in Phase 4/5.
+/// Phase-2 placeholder entrypoint; wired to the `eframe` UI shell in Phase 4/5.
 pub fn run_app(_patch: AppPatch) -> eframe::Result<()> {
     Ok(())
 }
