@@ -1,0 +1,16 @@
+# Built-in engine schema: llama.cpp (Mainline / TurboQuant) (llama_cpp)
+# Edit this file or the user copy in engine_schemas.toml.
+
+schema_id = "llama_cpp"
+display_name = "llama.cpp (Mainline / TurboQuant)"
+supports_rpc = true
+uses_llama_cpp_inspector = true
+port_style = "host_and_port"
+model_flag = "-m"
+positional_model = false
+ctx_flag = "-c"
+mmproj_flag = "--mmproj"
+mtp_flag = "--model-draft"
+parallel_flag = "--parallel"
+default_check_endpoint = "/health"
+model_format = "gguf"
