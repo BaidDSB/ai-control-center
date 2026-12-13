@@ -561,3 +561,186 @@ fn v1_8_secondary_control_server_wakes_on_auto_rpc_and_standby_posts() {
     );
     srv.stop();
 }
+
+#[test]
+fn v19_global_auto_unload_timer_controls_swap_ttl() {
+    let mut cfg = ai_control_center::config::StackConfig::default();
+    assert!(cfg.auto_unload_enabled);
+    assert_eq!(cfg.auto_unload_seconds, 600);
+
+    let set = cfg.routing_sets[0].clone();
+    assert!(cfg.build_routing_set_yaml(&set).contains("    ttl: 600\n"));
+
+    cfg.auto_unload_seconds = 7 * 60 + 45;
+    assert!(cfg.build_routing_set_yaml(&set).contains("    ttl: 465\n"));
+
+    cfg.auto_unload_enabled = false;
+    assert!(!cfg.build_routing_set_yaml(&set).contains("    ttl:"));
+}
+
+#[test]
+fn v19_live_speed_tracker_parses_console_and_slots_and_locks_last_turn() {
+    use ai_control_center::runtime::{
+        parse_llama_slots_json, InferencePhase, LiveSpeedTracker,
+    };
+
+    let mut tr = LiveSpeedTracker::default();
+    assert!(tr.feed_line(
+        "llama_perf_context_print: prompt eval time = 400.00 ms / 128 tokens (3.12 ms per token, 320.00 tokens per second)"
+    ));
+    assert!(tr.feed_line(
+        "llama_perf_context_print:        eval time = 2000.00 ms / 120 runs (16.67 ms per token, 60.00 tokens per second)"
+    ));
+    let snap = tr.snapshot();
+    assert_eq!(snap.phase, InferencePhase::Idle);
+    assert!((snap.pp_tok_s.unwrap() - 320.0).abs() < 0.2);
+    assert!((snap.tg_tok_s.unwrap() - 60.0).abs() < 0.2);
+
+    let slots = parse_llama_slots_json(
+        r#"[{"id":0,"is_processing":true,"n_past":512,"next_token":[{"n_decoded":45}],"timings":{"prompt_per_second":350.5,"predicted_per_second":58.4}}]"#,
+    )
+    .expect("valid slots json");
+    tr.update_from_slots(&slots, std::time::Instant::now());
+    let live = tr.snapshot();
+    assert_eq!(live.phase, InferencePhase::Generating);
+    assert!((live.tg_tok_s.unwrap() - 58.4).abs() < 0.1);
+}
+
+#[test]
+fn v19_opencode_sync_preserves_ui_order_and_unsync_cleans_only_target() {
+    use ai_control_center::config::{
+        remove_routing_set_from_opencode_json, sync_routing_set_to_opencode_json, ModelProfile,
+        RoutingSet, StackConfig,
+    };
+
+    let mut cfg = StackConfig {
+        server_host: "127.0.0.1".to_string(),
+        server_port: 8080,
+        ..StackConfig::default()
+    };
+    let mut p1 = ModelProfile {
+        id: "z-first".to_string(),
+        name: "Z First".to_string(),
+        ..ModelProfile::default()
+    };
+    p1.single.alias = "Z-Model".to_string();
+    let mut p2 = ModelProfile {
+        id: "a-second".to_string(),
+        name: "A Second".to_string(),
+        ..ModelProfile::default()
+    };
+    p2.single.alias = "A-Model".to_string();
+    cfg.groups[0].profiles = vec![p1, p2];
+
+    let set = RoutingSet {
+        id: "work-set".to_string(),
+        name: "Work Bench".to_string(),
+        description: String::new(),
+        mode: "llama_swap".to_string(),
+        no_models_autoload: false,
+        profile_ids: vec!["z-first".to_string(), "a-second".to_string()],
+        peers: Vec::new(),
+        concurrent_groups: Vec::new(),
+    };
+
+    let base = r#"{"$schema":"https://opencode.ai/config.json","provider":{"other":{"name":"Keep"}}}"#;
+    let (synced, key, count) =
+        sync_routing_set_to_opencode_json(Some(base), &cfg, &set).expect("sync ok");
+    assert_eq!(key, "work-bench");
+    assert_eq!(count, 2);
+    assert!(synced.find("\"Z-Model\":").unwrap() < synced.find("\"A-Model\":").unwrap());
+    assert!(synced.contains("\"other\":"));
+
+    let (removed_json, _, removed) =
+        remove_routing_set_from_opencode_json(&synced, &set).expect("remove ok");
+    assert!(removed);
+    assert!(!removed_json.contains("\"work-bench\":"));
+    assert!(removed_json.contains("\"other\":"));
+}
+
+#[cfg(feature = "plus")]
+#[test]
+fn v19_secondary_peer_speed_roundtrips_with_legacy_compat() {
+    use ai_control_center::config::SecondaryMode;
+    use ai_control_center::runtime::{InferencePhase, NodeStatusPayload};
+
+    let payload = NodeStatusPayload {
+        mode: SecondaryMode::Peer,
+        vram_used_mib: 3100,
+        vram_total_mib: 4096,
+        llm_vram_mib: 2650,
+        gen_state: "generating".to_string(),
+        pp_tok_x10: Some(2845),
+        tg_tok_x10: Some(512),
+        ..NodeStatusPayload::default()
+    };
+    let json = payload.to_json();
+    let decoded = NodeStatusPayload::from_json(&json).expect("roundtrip ok");
+    assert_eq!(decoded, payload);
+    let sp = decoded.peer_speed_snapshot();
+    assert_eq!(sp.phase, InferencePhase::Generating);
+    assert!((sp.pp_tok_s.unwrap() - 284.5).abs() < 0.1);
+    assert!((sp.tg_tok_s.unwrap() - 51.2).abs() < 0.1);
+}
+
+#[test]
+fn v19_llm_vram_descendant_pid_tree_walks_nested_children() {
+    use ai_control_center::runtime::{collect_descendant_pids, parse_nvidia_smi_apps_csv};
+
+    // llama-swap (100) -> wrapper (200) -> llama-server (300); unrelated app (999)
+    let edges = vec![(100, 1), (200, 100), (300, 200), (999, 1)];
+    let tree = collect_descendant_pids(&[100], &edges);
+    assert!(tree.contains(&100));
+    assert!(tree.contains(&200));
+    assert!(tree.contains(&300));
+    assert!(!tree.contains(&999));
+
+    let csv = "300, 5400\n999, 750\n";
+    assert_eq!(parse_nvidia_smi_apps_csv(csv, &tree), 5400);
+}
+
+#[test]
+#[allow(clippy::field_reassign_with_default)]
+fn v19_rpc_gating_allows_only_llama_cpp_and_ik_llama_when_use_rpc_enabled() {
+    use ai_control_center::config::{ModelProfile, RpcBackendKind, StackConfig};
+
+    let cfg = StackConfig::default();
+
+    let mut llama_rpc = ModelProfile::default();
+    llama_rpc.engine_kind = "llama_cpp".to_string();
+    llama_rpc.engine_label = "llama.cpp".to_string();
+    llama_rpc.single.use_rpc = true;
+    assert!(cfg.profile_needs_rpc(&llama_rpc));
+    assert_eq!(cfg.rpc_backend_for_profile(&llama_rpc), RpcBackendKind::LlamaCpp);
+
+    llama_rpc.single.use_rpc = false;
+    assert!(!cfg.profile_needs_rpc(&llama_rpc));
+
+    let mut ik_rpc = ModelProfile::default();
+    ik_rpc.engine_kind = "custom".to_string();
+    ik_rpc.engine_label = "ik_llama".to_string();
+    ik_rpc.single.use_rpc = true;
+    assert!(cfg.profile_needs_rpc(&ik_rpc));
+    assert_eq!(cfg.rpc_backend_for_profile(&ik_rpc), RpcBackendKind::IkLlama);
+
+    ik_rpc.single.use_rpc = false;
+    assert!(!cfg.profile_needs_rpc(&ik_rpc));
+
+    for (label, exe) in [
+        ("RustingStrata", "rustingstrata.exe"),
+        ("PolyStrata", "strata.exe"),
+        ("Strata", "strata.exe"),
+        ("Basalt", "basalt.exe"),
+        ("Project Maya", "START-MAYA.bat"),
+    ] {
+        let mut p = ModelProfile::default();
+        p.engine_kind = "custom".to_string();
+        p.engine_label = label.to_string();
+        p.engine_exe_override = exe.to_string();
+        p.single.use_rpc = true; // even if stale use_rpc=true exists in config
+        assert!(
+            !cfg.profile_needs_rpc(&p),
+            "non-RPC engine '{label}' must never trigger RPC"
+        );
+    }
+}

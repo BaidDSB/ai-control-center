@@ -128,6 +128,8 @@ pub(crate) fn spawn_pipe_reader<R: Read + Send + 'static>(
                     if let Ok(mut c) = console.lock() {
                         c.push(formatted);
                     }
+                    let speed_updated = (tag == "ENGINE" || tag == "SWAP")
+                        && super::speed::feed_backend_speed_line(&cleaned);
                     let lower = cleaned.to_ascii_lowercase();
                     if is_critical_error_line(&lower)
                         && last_err_logged.as_deref() != Some(cleaned.as_str())
@@ -137,6 +139,8 @@ pub(crate) fn spawn_pipe_reader<R: Read + Send + 'static>(
                             let num = errs.len() + 1;
                             errs.push(format!("[{tag} ERR #{num}] {cleaned}"));
                         }
+                        notify(UiNotifyTarget::Both);
+                    } else if speed_updated {
                         notify(UiNotifyTarget::Both);
                     } else {
                         notify(UiNotifyTarget::Console);

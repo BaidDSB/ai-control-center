@@ -137,3 +137,115 @@ pub(super) fn strip_button(
     }
 }
 
+#[cfg(feature = "plus")]
+pub(super) fn services_dropdown_button(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    running_cnt: usize,
+    total_cnt: usize,
+    open: bool,
+) -> egui::Response {
+    let active = running_cnt > 0;
+    let emerald = egui::Color32::from_rgb(16, 185, 129);
+    let label = format!("Services ({running_cnt}/{total_cnt})");
+    let font = egui::FontId::new(11.0, semibold_family());
+    let g_measure = ui
+        .painter()
+        .layout_no_wrap(label.clone(), font.clone(), pal.text);
+    let desired_w = (g_measure.size().x + 38.0).max(98.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(desired_w, 22.0), egui::Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        let fill = if pal.is_oled {
+            egui::Color32::BLACK
+        } else if open {
+            blend_color(pal.card_bg, pal.accent, 0.16)
+        } else if active {
+            blend_color(pal.card_bg, emerald, 0.13)
+        } else if hovered {
+            pal.row_hover
+        } else {
+            pal.btn_idle
+        };
+        let border = if open {
+            pal.accent
+        } else if active {
+            if pal.is_oled {
+                emerald
+            } else {
+                blend_color(pal.item_border, emerald, 0.65)
+            }
+        } else if hovered {
+            pal.accent
+        } else {
+            pal.item_border
+        };
+
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(6), fill);
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(if open || active || hovered { 1.15 } else { 1.0 }, border),
+            egui::StrokeKind::Inside,
+        );
+
+        let dot_center = egui::pos2(rect.left() + 10.5, rect.center().y);
+        if active {
+            let halo = egui::Color32::from_rgba_unmultiplied(
+                emerald.r(),
+                emerald.g(),
+                emerald.b(),
+                if pal.is_light { 58 } else { 78 },
+            );
+            ui.painter()
+                .circle_stroke(dot_center, 5.2, egui::Stroke::new(1.2, halo));
+            ui.painter().circle_filled(dot_center, 3.2, emerald);
+        } else {
+            ui.painter()
+                .circle_filled(dot_center, 2.9, pal.muted.linear_multiply(0.50));
+        }
+
+        let txt_col = if open {
+            pal.accent
+        } else if active || hovered {
+            pal.text
+        } else {
+            pal.muted
+        };
+        let g = ui.painter().layout_no_wrap(label, font, txt_col);
+        ui.painter().galley(
+            egui::pos2(rect.left() + 20.0, rect.center().y - g.size().y * 0.5),
+            g,
+            txt_col,
+        );
+
+        let arrow_col = if active && !open {
+            emerald
+        } else if pal.is_light && contrast_on(pal.accent) != egui::Color32::WHITE {
+            blend_color(egui::Color32::from_rgb(36, 32, 27), pal.accent, 0.70)
+        } else {
+            pal.accent
+        };
+        let cx = rect.right() - 10.5;
+        let cy = rect.center().y;
+        let pts = if open {
+            vec![
+                egui::pos2(cx, cy - 3.0),
+                egui::pos2(cx - 4.0, cy + 2.8),
+                egui::pos2(cx + 4.0, cy + 2.8),
+            ]
+        } else {
+            vec![
+                egui::pos2(cx - 4.0, cy - 2.2),
+                egui::pos2(cx + 4.0, cy - 2.2),
+                egui::pos2(cx, cy + 3.5),
+            ]
+        };
+        ui.painter()
+            .add(egui::Shape::convex_polygon(pts, arrow_col, egui::Stroke::NONE));
+    }
+    resp
+}
+

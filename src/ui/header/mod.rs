@@ -2,14 +2,18 @@ mod chrome;
 #[cfg(feature = "plus")]
 mod lan_zone;
 
-use chrome::{compact_strip_card, tools_dropdown_button, strip_button};
+#[cfg(feature = "plus")]
+use chrome::services_dropdown_button;
+use chrome::{compact_strip_card, strip_button, tools_dropdown_button};
 use super::console::{console_notifier, llama_vp_id, owu_vp_id};
 use super::fonts::semibold_family;
 use super::nav::hamburger_toggle_button;
 use super::theme::UiPalette;
-use super::widgets::{ghost_badge, status_dot_pill, telemetry_meter};
+use super::widgets::{dual_vram_meter, ghost_badge, resolve_telemetry_density, speed_telemetry_stack, status_dot_pill, telemetry_meter, telemetry_numbers_stack, TelemetryDensity};
 use super::{effective_app_title, ControlCenterApp};
-use crate::runtime::{launch_mcpo, launch_open_webui, launch_routing_set_detailed, run_bat_file, start_companion_service, stop_companion_service, stop_tracked_backend, stop_tracked_frontend, stop_tracked_mcpo, ProcStatus};
+#[cfg(feature = "plus")]
+use crate::runtime::{launch_mcpo, start_companion_service, stop_companion_service, stop_tracked_mcpo};
+use crate::runtime::{launch_open_webui, launch_routing_set_detailed, run_bat_file, stop_tracked_backend, stop_tracked_frontend, ProcStatus};
 #[cfg(feature = "plus")]
 use crate::config::ThemeMode;
 use crate::platform;
@@ -29,6 +33,10 @@ impl ControlCenterApp {
         let hdr_w = (ui.available_width() - 2.0).max(320.0);
         let mut tools_btn_rect: Option<egui::Rect> = None;
         let mut tools_just_opened = false;
+        #[cfg(feature = "plus")]
+        let mut services_btn_rect: Option<egui::Rect> = None;
+        #[cfg(feature = "plus")]
+        let mut services_just_opened = false;
         let tele = self.current_telemetry();
         let emerald = egui::Color32::from_rgb(16, 185, 129);
         let crimson = egui::Color32::from_rgb(220, 38, 38);
@@ -289,74 +297,50 @@ impl ControlCenterApp {
                             }
                         }
 
-                        if cfg!(feature = "plus") {
-                            let comp_snap = self.cfg.companion_services.clone();
-                            for (ci, svc) in comp_snap.iter().enumerate() {
-                                if !svc.enabled || svc.name.trim().is_empty() {
-                                    continue;
-                                }
-                                let is_on = ci < procs.companion_running.len()
-                                    && procs.companion_running[ci];
-                                let port_tag = if svc.check_port > 0 {
-                                    format!(" (:{})", svc.check_port)
-                                } else {
-                                    String::new()
-                                };
-                                let lbl = format!("{}{port_tag}", svc.name);
-                                if status_dot_pill(
+                        #[cfg(feature = "plus")]
+                        {
+                            let enabled_svcs: usize = self
+                                .cfg
+                                .companion_services
+                                .iter()
+                                .filter(|s| s.enabled && !s.name.trim().is_empty())
+                                .count();
+                            let total_svcs =
+                                enabled_svcs + usize::from(self.cfg.enable_mcpo_toggle);
+                            if total_svcs > 0 {
+                                let running_comp: usize = self
+                                    .cfg
+                                    .companion_services
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(ci, s)| {
+                                        s.enabled
+                                            && !s.name.trim().is_empty()
+                                            && *ci < procs.companion_running.len()
+                                            && procs.companion_running[*ci]
+                                    })
+                                    .count();
+                                let running_svcs = running_comp
+                                    + usize::from(self.cfg.enable_mcpo_toggle && procs.mcpo);
+                                let svc_resp = services_dropdown_button(
                                     ui,
                                     pal,
-                                    &lbl,
-                                    is_on,
-                                    emerald,
-                                    "Toggle companion service",
+                                    running_svcs,
+                                    total_svcs,
+                                    self.show_services_menu,
                                 )
-                                .clicked()
-                                {
-                                    let res = if is_on {
-                                        stop_companion_service(svc)
-                                    } else {
-                                        start_companion_service(svc)
-                                    };
-                                    match res {
-                                        Ok(()) => {
-                                            if ci < procs.companion_running.len() {
-                                                procs.companion_running[ci] = !is_on;
-                                            }
-                                            self.set_procs(procs);
-                                            self.status_msg = format!(
-                                                "{} {}...",
-                                                if is_on { "Stopping" } else { "Starting" },
-                                                svc.name
-                                            );
-                                        }
-                                        Err(e) => self.push_error(e),
+                                .on_hover_text(
+                                    "Open companion services menu (start/stop services cleanly without crowding the header).",
+                                );
+                                services_btn_rect = Some(svc_resp.rect);
+                                if svc_resp.clicked() {
+                                    self.show_services_menu = !self.show_services_menu;
+                                    if self.show_services_menu {
+                                        services_just_opened = true;
                                     }
                                 }
-                            }
-                            if self.cfg.enable_mcpo_toggle {
-                                let mcpo_lbl = format!("mcpo (:{})", self.cfg.mcpo_port);
-                                if status_dot_pill(
-                                    ui,
-                                    pal,
-                                    &mcpo_lbl,
-                                    procs.mcpo,
-                                    emerald,
-                                    "Toggle mcpo tool proxy",
-                                )
-                                .clicked()
-                                {
-                                    if procs.mcpo {
-                                        stop_tracked_mcpo();
-                                        procs.mcpo = false;
-                                        self.set_procs(procs);
-                                    } else if let Err(e) = launch_mcpo(&self.cfg) {
-                                        self.push_error(e);
-                                    } else {
-                                        procs.mcpo = true;
-                                        self.set_procs(procs);
-                                    }
-                                }
+                            } else {
+                                self.show_services_menu = false;
                             }
                         }
 
@@ -495,16 +479,90 @@ impl ControlCenterApp {
                     ui.set_min_width(h_in);
                     ui.set_max_width(h_in);
 
+                    // Compute responsive single-row telemetry density (Bars default -> auto NumbersOnly when tight)
+                    let mut bars_needed_w = 78.0_f32; // Tools button + margins
+                    if let Some(gpu) = &tele.gpu_vram {
+                        bars_needed_w += 162.0;
+                        if gpu.shared_used_mib.is_some() {
+                            bars_needed_w += 140.0;
+                        }
+                        bars_needed_w += gpu.extra_active_gpus().len() as f32 * 128.0;
+                    } else {
+                        bars_needed_w += 118.0;
+                    }
+                    if procs.llama {
+                        bars_needed_w += 96.0;
+                    }
+                    #[cfg(feature = "plus")]
+                    {
+                        if self.cfg.secondary_node.role == crate::config::NodeRole::Primary
+                            && !self.cfg.secondary_node.host.trim().is_empty()
+                        {
+                            if let Some(rem) = self.current_remote_status() {
+                                if rem.vram_total_mib > 0 || rem.vram_used_mib > 0 {
+                                    bars_needed_w += 188.0;
+                                    if rem.shared_used_mib.is_some() {
+                                        bars_needed_w += 140.0;
+                                    }
+                                    if rem.mode == crate::config::SecondaryMode::Peer {
+                                        bars_needed_w += 96.0;
+                                    }
+                                }
+                                bars_needed_w += 275.0;
+                                if rem.mode == crate::config::SecondaryMode::Peer
+                                    && !rem.available_aliases.is_empty()
+                                {
+                                    bars_needed_w += 105.0;
+                                }
+                                if self.lan_reload_pending && procs.llama {
+                                    bars_needed_w += 92.0;
+                                }
+                            } else {
+                                bars_needed_w += 145.0;
+                            }
+                        } else if self.cfg.secondary_node.role == crate::config::NodeRole::Secondary
+                        {
+                            bars_needed_w += 210.0;
+                        } else if self.cfg.secondary_node.rpc_endpoint().is_some() {
+                            bars_needed_w += 135.0;
+                        }
+                    }
+                    #[cfg(not(feature = "plus"))]
+                    if self.cfg.secondary_node.rpc_endpoint().is_some() {
+                        bars_needed_w += 135.0;
+                    }
+                    let full_needed_w = if self.cfg.show_vram_sparkline {
+                        bars_needed_w + 36.0
+                    } else {
+                        bars_needed_w
+                    };
+                    self.telemetry_density = resolve_telemetry_density(
+                        h_in,
+                        self.telemetry_density,
+                        bars_needed_w,
+                        full_needed_w,
+                        self.cfg.show_vram_sparkline,
+                    );
+                    let density = self.telemetry_density;
+                    let allow_spark = density == TelemetryDensity::Full && self.cfg.show_vram_sparkline;
+
                     ui.horizontal_wrapped(|ui| {
-                        // LOCAL GPU TELEMETRY METERS
+                        // PRIMARY CLUSTER: LOCAL GPU TELEMETRY + PRIMARY PP/TG
                         if let Some(gpu) = &tele.gpu_vram {
                             let extra_gpus = gpu.extra_active_gpus();
-                            let vram_prefix = if extra_gpus.is_empty() { "VRAM" } else { "GPU0" };
+                            let vram_prefix = if extra_gpus.is_empty() {
+                                "Total VRAM"
+                            } else {
+                                "GPU0 Total"
+                            };
                             let vram_val = if gpu.total_mib > 0 {
                                 format!("{:.1}/{:.1} GB", gpu.used_gb(), gpu.total_gb())
                             } else {
                                 format!("{:.1} GB", gpu.used_gb())
                             };
+                            let llm_val = format!("{:.1} GB", gpu.llm_gb());
+                            let llm_compact = format!("{:.1}G", gpu.llm_gb());
+                            let os_other_mib = gpu.pooled_used_mib().saturating_sub(gpu.llm_vram_mib);
                             let mut tip = if gpu.devices.len() > 1 {
                                 let mut lines = Vec::new();
                                 for d in &gpu.devices {
@@ -519,19 +577,35 @@ impl ControlCenterApp {
                                     ));
                                 }
                                 lines.push(format!(
-                                    "Pooled Local VRAM: {:.1} / {:.1} GB",
+                                    "Total VRAM: {:.1} / {:.1} GB",
                                     gpu.pooled_used_mib() as f64 / 1024.0,
                                     gpu.pooled_total_mib() as f64 / 1024.0
                                 ));
                                 lines.join("\n")
                             } else if gpu.total_mib > 0 {
                                 format!(
-                                    "{} — Dedicated: {} / {} MiB",
-                                    gpu.name, gpu.used_mib, gpu.total_mib
+                                    "{}\nTotal VRAM: {} / {} MiB ({:.1} / {:.1} GB)",
+                                    gpu.name,
+                                    gpu.used_mib,
+                                    gpu.total_mib,
+                                    gpu.used_gb(),
+                                    gpu.total_gb()
                                 )
                             } else {
-                                format!("{} — Dedicated: {} MiB", gpu.name, gpu.used_mib)
+                                format!(
+                                    "{}\nTotal VRAM: {} MiB ({:.1} GB)",
+                                    gpu.name,
+                                    gpu.used_mib,
+                                    gpu.used_gb()
+                                )
                             };
+                            tip.push_str(&format!(
+                                "\nLLM: {} MiB ({:.1} GB)\nOS / Other: {} MiB ({:.1} GB)",
+                                gpu.llm_vram_mib,
+                                gpu.llm_gb(),
+                                os_other_mib,
+                                os_other_mib as f64 / 1024.0
+                            ));
                             if let Some(su) = gpu.shared_used_mib {
                                 if let Some(st) = gpu.shared_total_mib.filter(|&v| v > 0) {
                                     tip.push_str(&format!("\nShared GPU: {su} / {st} MiB"));
@@ -545,65 +619,125 @@ impl ControlCenterApp {
                                 tip.push_str(&format!("\nSystem RAM: {ru:.1} / {rt:.1} GB"));
                             }
 
-                            let vram_hist = if self.cfg.show_vram_sparkline {
-                                Some(self.vram_history.as_slice())
+                            if density == TelemetryDensity::NumbersOnly {
+                                let compact_vram = if gpu.total_mib > 0 {
+                                    format!("{:.1}/{:.1}G", gpu.used_gb(), gpu.total_gb())
+                                } else {
+                                    format!("{:.1}G", gpu.used_gb())
+                                };
+                                let compact_shd = gpu.shared_used_mib.map(|_| {
+                                    let sh_used_gb = gpu.shared_used_gb().unwrap_or(0.0);
+                                    if let Some(sh_tot_gb) =
+                                        gpu.shared_total_gb().filter(|&g| g > 0.0)
+                                    {
+                                        format!("{sh_used_gb:.1}/{sh_tot_gb:.1}G")
+                                    } else {
+                                        format!("{sh_used_gb:.1}G")
+                                    }
+                                });
+                                telemetry_numbers_stack(
+                                    ui,
+                                    pal,
+                                    vram_prefix,
+                                    &compact_vram,
+                                    gpu.usage_ratio() as f32,
+                                    Some("LLM"),
+                                    Some(&llm_compact),
+                                    Some(gpu.llm_vram_mib),
+                                    compact_shd.as_ref().map(|_| "Shd"),
+                                    compact_shd.as_deref(),
+                                    gpu.shared_used_mib,
+                                    130.0,
+                                    &tip,
+                                );
+                                for d in extra_gpus {
+                                    let d_lbl = format!("G{}", d.index);
+                                    let d_val = if d.total_mib > 0 {
+                                        format!("{:.1}/{:.1}G", d.used_gb(), d.total_gb())
+                                    } else {
+                                        format!("{:.1}G", d.used_gb())
+                                    };
+                                    telemetry_numbers_stack(
+                                        ui,
+                                        pal,
+                                        &d_lbl,
+                                        &d_val,
+                                        d.usage_ratio() as f32,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                        86.0,
+                                        &tip,
+                                    );
+                                }
                             } else {
-                                None
-                            };
-                            telemetry_meter(
-                                ui,
-                                pal,
-                                vram_prefix,
-                                &vram_val,
-                                gpu.usage_ratio() as f32,
-                                138.0,
-                                vram_hist,
-                                &tip,
-                            );
-
-                            if let Some(sh_used_mib) = gpu.shared_used_mib {
-                                let sh_used_gb = gpu.shared_used_gb().unwrap_or(0.0);
-                                let sh_val = if let Some(sh_tot_gb) =
-                                    gpu.shared_total_gb().filter(|&g| g > 0.0)
-                                {
-                                    format!("{sh_used_gb:.1}/{sh_tot_gb:.1} GB")
-                                } else {
-                                    format!("{sh_used_gb:.1} GB")
-                                };
-                                let sh_ratio = if let Some(st) =
-                                    gpu.shared_total_mib.filter(|&v| v > 0)
-                                {
-                                    (sh_used_mib as f32 / st as f32).clamp(0.0, 1.0)
-                                } else {
-                                    (sh_used_mib as f32 / 4096.0).clamp(0.0, 1.0)
-                                };
-                                let sh_hist = if self.cfg.show_vram_sparkline {
-                                    Some(self.shared_history.as_slice())
+                                let vram_hist = if allow_spark {
+                                    Some(self.vram_history.as_slice())
                                 } else {
                                     None
                                 };
-                                telemetry_meter(
-                                    ui, pal, "Shared", &sh_val, sh_ratio, 134.0, sh_hist, &tip,
-                                );
-                            }
-
-                            for d in extra_gpus {
-                                let d_lbl = format!("GPU{}", d.index);
-                                let d_val = if d.total_mib > 0 {
-                                    format!("{:.1}/{:.1} GB", d.used_gb(), d.total_gb())
-                                } else {
-                                    format!("{:.1} GB", d.used_gb())
-                                };
-                                telemetry_meter(
+                                dual_vram_meter(
                                     ui,
                                     pal,
-                                    &d_lbl,
-                                    &d_val,
-                                    d.usage_ratio() as f32,
-                                    122.0,
-                                    None,
+                                    vram_prefix,
+                                    &vram_val,
+                                    gpu.usage_ratio() as f32,
+                                    "LLM",
+                                    &llm_val,
+                                    gpu.llm_usage_ratio() as f32,
+                                    gpu.llm_vram_mib,
+                                    156.0,
+                                    vram_hist,
                                     &tip,
                                 );
+
+                                if let Some(sh_used_mib) = gpu.shared_used_mib {
+                                    let sh_used_gb = gpu.shared_used_gb().unwrap_or(0.0);
+                                    let sh_val = if let Some(sh_tot_gb) =
+                                        gpu.shared_total_gb().filter(|&g| g > 0.0)
+                                    {
+                                        format!("{sh_used_gb:.1}/{sh_tot_gb:.1} GB")
+                                    } else {
+                                        format!("{sh_used_gb:.1} GB")
+                                    };
+                                    let sh_ratio = if let Some(st) =
+                                        gpu.shared_total_mib.filter(|&v| v > 0)
+                                    {
+                                        (sh_used_mib as f32 / st as f32).clamp(0.0, 1.0)
+                                    } else {
+                                        (sh_used_mib as f32 / 4096.0).clamp(0.0, 1.0)
+                                    };
+                                    let sh_hist = if allow_spark {
+                                        Some(self.shared_history.as_slice())
+                                    } else {
+                                        None
+                                    };
+                                    telemetry_meter(
+                                        ui, pal, "Shared", &sh_val, sh_ratio, 134.0, sh_hist, &tip,
+                                    );
+                                }
+
+                                for d in extra_gpus {
+                                    let d_lbl = format!("GPU{}", d.index);
+                                    let d_val = if d.total_mib > 0 {
+                                        format!("{:.1}/{:.1} GB", d.used_gb(), d.total_gb())
+                                    } else {
+                                        format!("{:.1} GB", d.used_gb())
+                                    };
+                                    telemetry_meter(
+                                        ui,
+                                        pal,
+                                        &d_lbl,
+                                        &d_val,
+                                        d.usage_ratio() as f32,
+                                        122.0,
+                                        None,
+                                        &tip,
+                                    );
+                                }
                             }
                         } else {
                             ui.add(
@@ -616,31 +750,16 @@ impl ControlCenterApp {
                             );
                         }
 
-                        #[cfg(feature = "plus")]
-                        self.render_primary_remote_telemetry(ui, pal);
-
-                        if procs.llama && tele.swap_reachable {
-                            ui.separator();
-                            if tele.running_models.is_empty() {
-                                ghost_badge(ui, pal, pal.muted, "Swap: Idle");
-                            } else {
-                                let names: Vec<&str> = tele
-                                    .running_models
-                                    .iter()
-                                    .map(|m| m.model.as_str())
-                                    .collect();
-                                let active_lbl = format!("Active: {}  [Soft Unload]", names.join(", "));
-                                if ui
-                                    .add(strip_button(pal, active_lbl, true, pal.accent))
-                                    .on_hover_text(
-                                        "Live model loaded by llama-swap. Click to Soft Unload VRAM without stopping the router.",
-                                    )
-                                    .clicked()
-                                {
-                                    self.trigger_soft_unload("");
-                                }
-                            }
+                        // PRIMARY PP / TG IMMEDIATELY BESIDE PRIMARY VRAM/SHARED
+                        if procs.llama {
+                            let local_speed = crate::runtime::backend_speed_snapshot();
+                            speed_telemetry_stack(ui, pal, &local_speed, "Primary");
                         }
+
+                        // SECONDARY CLUSTER: SECONDARY VRAM/SHARED + SECONDARY PEER PP/TG
+                        #[cfg(feature = "plus")]
+                        self.render_primary_remote_telemetry(ui, pal, density);
+
 
                         // SECONDARY NODE / LIVE RPC STATUS
                         #[cfg(feature = "plus")]
@@ -719,6 +838,146 @@ impl ControlCenterApp {
                 });
             },
         );
+
+        // SERVICES POPOVER OVERLAY (COMPANION SERVICES & MCPO)
+        #[cfg(feature = "plus")]
+        if self.show_services_menu
+            && let Some(anchor) = services_btn_rect
+        {
+            let pos = egui::pos2(anchor.left().max(8.0), anchor.bottom() + 4.0);
+            let area_resp = egui::Area::new(
+                egui::Id::from(egui::ViewportId::ROOT).with("cc_header_services_popover"),
+            )
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(pal.card_bg)
+                    .stroke(egui::Stroke::new(1.0, pal.card_border))
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(215.0);
+                        ui.spacing_mut().item_spacing.y = 5.0;
+
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("COMPANION SERVICES")
+                                    .size(9.5)
+                                    .family(semibold_family())
+                                    .color(pal.muted),
+                            )
+                            .selectable(false),
+                        );
+
+                        let comp_snap = self.cfg.companion_services.clone();
+                        for (ci, svc) in comp_snap.iter().enumerate() {
+                            if !svc.enabled || svc.name.trim().is_empty() {
+                                continue;
+                            }
+                            let is_on = ci < procs.companion_running.len()
+                                && procs.companion_running[ci];
+                            let tag = if svc.check_port > 0 {
+                                format!(" (:{})", svc.check_port)
+                            } else if !svc.check_process.trim().is_empty() {
+                                format!(" [{}]", svc.check_process.trim())
+                            } else {
+                                String::new()
+                            };
+                            let lbl = format!("{}{tag}", svc.name);
+                            let tip = if is_on {
+                                format!("Click to stop {}", svc.name)
+                            } else {
+                                format!("Click to start {}", svc.name)
+                            };
+                            ui.horizontal(|ui| {
+                                if status_dot_pill(ui, pal, &lbl, is_on, emerald, &tip).clicked() {
+                                    let res = if is_on {
+                                        stop_companion_service(svc)
+                                    } else {
+                                        start_companion_service(svc)
+                                    };
+                                    match res {
+                                        Ok(()) => {
+                                            if ci < procs.companion_running.len() {
+                                                procs.companion_running[ci] = !is_on;
+                                            }
+                                            self.set_procs(procs);
+                                            self.status_msg = format!(
+                                                "{} {}...",
+                                                if is_on { "Stopping" } else { "Starting" },
+                                                svc.name
+                                            );
+                                        }
+                                        Err(e) => self.push_error(e),
+                                    }
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(if is_on { "ON" } else { "OFF" })
+                                                    .size(9.5)
+                                                    .family(semibold_family())
+                                                    .color(if is_on { emerald } else { pal.muted }),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    },
+                                );
+                            });
+                        }
+
+                        if self.cfg.enable_mcpo_toggle {
+                            let mcpo_lbl = format!("mcpo (:{})", self.cfg.mcpo_port);
+                            ui.horizontal(|ui| {
+                                if status_dot_pill(
+                                    ui,
+                                    pal,
+                                    &mcpo_lbl,
+                                    procs.mcpo,
+                                    emerald,
+                                    "Toggle mcpo tool proxy",
+                                )
+                                .clicked()
+                                {
+                                    if procs.mcpo {
+                                        stop_tracked_mcpo();
+                                        procs.mcpo = false;
+                                        self.set_procs(procs);
+                                    } else if let Err(e) = launch_mcpo(&self.cfg) {
+                                        self.push_error(e);
+                                    } else {
+                                        procs.mcpo = true;
+                                        self.set_procs(procs);
+                                    }
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(if procs.mcpo { "ON" } else { "OFF" })
+                                                    .size(9.5)
+                                                    .family(semibold_family())
+                                                    .color(if procs.mcpo { emerald } else { pal.muted }),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    },
+                                );
+                            });
+                        }
+                    });
+            });
+
+            let esc = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+            if esc || (!services_just_opened && area_resp.response.clicked_elsewhere()) {
+                self.show_services_menu = false;
+            }
+        }
 
         // TOOLS POPOVER OVERLAY
         if self.show_tools_menu

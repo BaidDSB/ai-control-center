@@ -2,6 +2,22 @@
 
 All notable changes to **AI Control Center** are documented here.
 
+## [v1.9.0] - 2026-12-12
+
+### Added
+- **Global Auto-Unload Timer (`MM:SS`):** Bumps default idle unload from 5 minutes to **10:00 (`600s`)** with a compact **Auto-Unload** card in the Hamburger menu (`Idle Dismount` switch + exact `Min : Sec` inputs + `Save Timer`). Live-syncs `ttl:` into `llama-swap.yaml` via `-watch-config` and enforces an idle watchdog on direct single-profile launches.
+- **Real-Time `PP / TG` Telemetry Across All Engines:** Combines a zero-overhead universal console stream parser (`llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, `Maya`) with an active-only `500 ms` `/slots` mid-stream poller (0% idle CPU, auto-disables on `404`/`405`). Displays Primary `PP / TG` beside Primary VRAM/Shared (locked to last turn's speeds between turns), pairs Peer-mode Secondary `PP / TG` beside Secondary VRAM/Shared (`Plus`, extended backward-compatible `/status` payload), and adds a pinned live speed strip inside the Engine Console window.
+- **Dual `Total VRAM` + `LLM` Telemetry (Primary & Secondary, Windows + Linux):** Tracks exact dedicated VRAM consumed by the managed LLM engine/RPC process tree (`GPU Process Memory` via Windows PDH; `nvidia-smi --query-compute-apps` / DRM `fdinfo` on Linux) alongside `Total VRAM` as two same-scale stacked bars (and stacked monospace numbers in compact mode), plus an `OS / Other` breakdown in tooltips.
+- **Responsive Single-Row Telemetry Header (`Bars -> Numbers`):** Automatically steps Strip 2 from full bars/sparklines down to compact stacked monospace numbers with a `24 px` hysteresis buffer as horizontal space narrows, restoring bars automatically when space opens up.
+- **Compact `Services (N/M)` Header Popover & Process Detection (`Plus`):** Consolidates enabled Companion Services and `mcpo` into a single status-dot dropdown pill on Strip 1 to keep the header single-row, and adds an optional zero-spawn executable-name probe (`check_process`) for services that do not expose a local TCP port.
+- **One-Click Sync to OpenCode (`$OPENCODE_CONFIG`):** Adds zero-dependency order-preserving JSON **`Sync OpenCode`** and **`Unsync`** actions on the Routing Sets bar (plus an optional path override in `Setup -> Paths & Folders`). Syncs directly from `StackConfig` in exact UI order while preserving `$schema`, unrelated providers, and existing `apiKey` / per-model overrides.
+
+### Changed
+- Gated Secondary LAN RPC auto-wake and lock strictly to `llama_cpp` and `ik_llama` profiles with `use_rpc` enabled (non-RPC engines like RustingStrata, PolyStrata, Strata, Basalt, and Maya never wake or lock Secondary).
+- Moved the live `llama-swap` active model pill out of Strip 2 into the Launch & Routing bar (and removed the redundant idle badge) to free horizontal telemetry space.
+- Omitted unused `[[engines.*.presets]]` arrays when serializing `engine_schemas.toml` (deserialization stays backward-compatible).
+- Expanded `tests/v1_7_contract_suite.rs` with `v1.9.0` contract tests covering global auto-unload TTLs, live speed tracking, OpenCode sync/unsync, and Peer speed telemetry.
+
 ## [v1.8.0] - 2026-12-11
 
 ### Added

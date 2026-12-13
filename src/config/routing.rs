@@ -253,11 +253,7 @@ impl StackConfig {
             let (cmd, env_vars, schema_default_ep) =
                 self.build_swap_cmd_and_env_for_profile(eff_prof, resolved_rpc.as_deref());
             models_block.push_str(&format!("  \"{}\":\n", key));
-            let ttl = if eff_prof.ttl_seconds > 0 {
-                eff_prof.ttl_seconds
-            } else {
-                prof.ttl_seconds
-            };
+            let ttl = self.effective_auto_unload_seconds();
             if ttl > 0 {
                 models_block.push_str(&format!("    ttl: {}\n", ttl));
             }
@@ -540,5 +536,35 @@ impl StackConfig {
             schema.default_check_endpoint
         };
         (parts.join(" "), env_vars, default_ep)
+    }
+}
+
+#[cfg(test)]
+mod auto_unload_tests {
+    use super::*;
+
+    #[test]
+    fn global_auto_unload_defaults_to_ten_minutes_and_controls_swap_ttl() {
+        let mut cfg = StackConfig::default();
+        assert!(cfg.auto_unload_enabled);
+        assert_eq!(cfg.auto_unload_seconds, 600);
+        assert_eq!(cfg.effective_auto_unload_seconds(), 600);
+
+        // Legacy profile with 5-minute TTL still obeys global 10:00 timer
+        cfg.groups[0].profiles[0].ttl_seconds = 300;
+        let set = cfg.routing_sets[0].clone();
+        let yaml_default = cfg.build_routing_set_yaml(&set);
+        assert!(yaml_default.contains("    ttl: 600\n"));
+
+        // Exact MM:SS update (7m 35s = 455s)
+        cfg.auto_unload_seconds = 455;
+        let yaml_custom = cfg.build_routing_set_yaml(&set);
+        assert!(yaml_custom.contains("    ttl: 455\n"));
+
+        // Disabled omits ttl completely
+        cfg.auto_unload_enabled = false;
+        assert_eq!(cfg.effective_auto_unload_seconds(), 0);
+        let yaml_off = cfg.build_routing_set_yaml(&set);
+        assert!(!yaml_off.contains("    ttl:"));
     }
 }

@@ -88,6 +88,8 @@ pub(crate) fn render_routing_sets_card(
                 ui.set_max_width(inner_w);
                 let hdr_col = if edit_mode { pal.edit_hl } else { pal.muted };
 
+                let mut sync_opencode_req = false;
+                let mut remove_opencode_req = false;
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::Label::new(
@@ -101,6 +103,49 @@ pub(crate) fn render_routing_sets_card(
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(s) = cfg.routing_sets.get(cfg.selected_set_idx) {
+                            if ui
+                                .small_button("Unsync")
+                                .on_hover_text(format!(
+                                    "Remove provider '{}' from OpenCode config (opencode.json).",
+                                    crate::config::opencode_provider_key(s)
+                                ))
+                                .clicked()
+                            {
+                                remove_opencode_req = true;
+                            }
+                            let sync_btn = if pal.is_oled {
+                                egui::Button::new(
+                                    egui::RichText::new("Sync OpenCode")
+                                        .size(10.5)
+                                        .family(semibold_family())
+                                        .color(pal.accent),
+                                )
+                                .fill(egui::Color32::BLACK)
+                                .stroke(egui::Stroke::new(1.0, pal.accent))
+                                .corner_radius(egui::CornerRadius::same(5))
+                            } else {
+                                egui::Button::new(
+                                    egui::RichText::new("Sync OpenCode")
+                                        .size(10.5)
+                                        .family(semibold_family())
+                                        .color(pal.btn_idle_text),
+                                )
+                                .fill(pal.btn_idle)
+                                .corner_radius(egui::CornerRadius::same(5))
+                            };
+                            if ui
+                                .add(sync_btn)
+                                .on_hover_text(format!(
+                                    "Write '{}' ({} model(s), exact UI order) directly into $OPENCODE_CONFIG without launching.",
+                                    s.name,
+                                    s.profile_ids.len()
+                                ))
+                                .clicked()
+                            {
+                                sync_opencode_req = true;
+                            }
+
+                            ui.separator();
                             let mtag = if s.mode == "llama_ini" {
                                 "models.ini"
                             } else {
@@ -125,6 +170,49 @@ pub(crate) fn render_routing_sets_card(
                         }
                     });
                 });
+
+                if sync_opencode_req
+                    && let Some(active_set) = cfg.routing_sets.get(cfg.selected_set_idx).cloned()
+                {
+                    match crate::config::sync_routing_set_to_opencode(cfg, &active_set) {
+                        Ok(res) => {
+                            let fname = res
+                                .config_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("opencode.json");
+                            *status_msg = format!(
+                                "Synced '{}' ({} models -> provider '{}') to {fname}.",
+                                active_set.name, res.model_count, res.provider_key
+                            );
+                        }
+                        Err(e) => {
+                            *status_msg = format!("OpenCode sync failed: {e}");
+                        }
+                    }
+                }
+                if remove_opencode_req
+                    && let Some(active_set) = cfg.routing_sets.get(cfg.selected_set_idx).cloned()
+                {
+                    match crate::config::remove_routing_set_from_opencode(cfg, &active_set) {
+                        Ok(res) => {
+                            if res.was_removed {
+                                *status_msg = format!(
+                                    "Removed provider '{}' from OpenCode config.",
+                                    res.provider_key
+                                );
+                            } else {
+                                *status_msg = format!(
+                                    "Provider '{}' was not present in OpenCode config.",
+                                    res.provider_key
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            *status_msg = format!("OpenCode unsync failed: {e}");
+                        }
+                    }
+                }
 
                 ui.add_space(4.0);
 

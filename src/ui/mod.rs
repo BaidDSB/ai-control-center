@@ -20,7 +20,7 @@ use drawer::{render_right_drawer, CodePreviewScope, RightDrawerTab};
 use eframe::egui;
 use fonts::semibold_family;
 use inspector::{render_advanced_inspector, render_schema_spec_inspector, render_spec_inspector};
-use nav::{render_hamburger_drawer, AppView, NavRailInput};
+use nav::{format_mm_ss, render_hamburger_drawer, AppView, AutoUnloadDraft, NavRailInput};
 use setup::{render_engines_setup, render_lan_nodes_setup, render_paths_setup};
 use widgets::{
     elevated_card, fluent_setting_row, ghost_badge, push_telemetry_sample, segmented_toggle,
@@ -28,7 +28,7 @@ use widgets::{
 
 use runtime::{
     active_backend_info, init_running_state, launch_routing_set_detailed,
-    launch_single_profile_detailed, poll_tracked_processes, stop_tracked_backend,
+    launch_single_profile_detailed, poll_tracked_processes_with_probes, stop_tracked_backend,
     sync_live_llama_swap_yaml_with_overrides, ConsoleBuffer, ProcStatus, SharedConsole, SharedErrors,
 };
 use sidebar::{render_model_groups_accordion, render_routing_sets_card, SidebarDrafts};
@@ -101,13 +101,17 @@ struct ControlCenterApp {
 
     loaded_label: Option<String>,
     shared_status: Arc<Mutex<ProcStatus>>,
-    shared_comp_ports: Arc<Mutex<Vec<u16>>>,
+    shared_comp_ports: Arc<Mutex<Vec<crate::runtime::CompanionProbe>>>,
     shared_telemetry: Arc<Mutex<crate::runtime::TelemetrySnapshot>>,
     shared_api_target: Arc<Mutex<(String, u16)>>,
     shared_rpc_target: Arc<Mutex<Option<String>>>,
     rpc_checking: Arc<AtomicBool>,
     shared_probe_note: Arc<Mutex<Option<String>>>,
     active_rpc_session: Option<ActiveRpcSession>,
+    #[cfg(feature = "plus")]
+    rpc_session_initial_uses_rpc: bool,
+    #[cfg(feature = "plus")]
+    rpc_preload_grace_until: Option<std::time::Instant>,
     rpc_console_cursor: u64,
     llama_console: SharedConsole,
     owu_console: SharedConsole,
@@ -117,9 +121,13 @@ struct ControlCenterApp {
 
     active_view: AppView,
     nav_expanded: bool,
+    auto_unload_draft: AutoUnloadDraft,
+    backend_last_activity: Option<std::time::Instant>,
+    idle_console_cursor: u64,
     show_error_log: bool,
     show_plain_hints: bool,
     last_tele_seq: u64,
+    telemetry_density: widgets::TelemetryDensity,
     vram_history: Vec<f32>,
     shared_history: Vec<f32>,
     #[cfg(feature = "plus")]
@@ -127,6 +135,8 @@ struct ControlCenterApp {
     #[cfg(feature = "plus")]
     remote_shared_history: Vec<f32>,
     show_tools_menu: bool,
+    #[cfg(feature = "plus")]
+    show_services_menu: bool,
     right_drawer: Option<RightDrawerTab>,
     code_scope: CodePreviewScope,
     live_code_select_mode: bool,
@@ -196,12 +206,15 @@ impl ControlCenterApp {
         let scanned_mtp = scan_gguf_models(cfg.effective_mtp_dir());
         let help_map = Self::load_help_with_fallback(&cfg.help_md_path, patch.embedded_help_md);
         let _ = init_running_state();
-     let init_comp_ports: Vec<u16> = cfg
+     let init_comp_ports: Vec<crate::runtime::CompanionProbe> = cfg
          .companion_services
          .iter()
-         .map(|s| s.check_port)
+         .map(|s| crate::runtime::CompanionProbe {
+             port: s.check_port,
+             process_name: s.check_process.clone(),
+         })
          .collect();
-     let initial = poll_tracked_processes(&init_comp_ports);
+     let initial = poll_tracked_processes_with_probes(&init_comp_ports);
      let loaded_label = if initial.llama {
          active_backend_info()
              .map(|t| t.label)
@@ -261,13 +274,59 @@ impl ControlCenterApp {
      thread::spawn(move || {
          let mut seq: u64 = 0;
          let mut last_probed_rpc: Option<String> = init_rpc_ep_for_bg;
+         let mut slots_unsupported_key: Option<String> = None;
+         let mut last_slot_active = false;
+         let mut last_api_host = String::from("127.0.0.1");
+         let mut last_api_port = 8080u16;
+         let mut last_swap_active_model: Option<String> = None;
+         let mut last_backend_on = false;
+         let mut sub_ticks: u8 = 0;
          #[cfg(feature = "plus")]
          let mut lan_misses: u8 = 0;
          loop {
-             thread::sleep(Duration::from_millis(2500));
+             let fast_mode = last_backend_on
+                 && (last_slot_active || crate::runtime::is_backend_speed_active());
+             if fast_mode && sub_ticks < 4 {
+                 thread::sleep(Duration::from_millis(500));
+                 sub_ticks += 1;
+                 let slot_key = last_swap_active_model
+                     .clone()
+                     .unwrap_or_else(|| format!("direct:{last_api_port}"));
+                 if slots_unsupported_key.as_deref() != Some(slot_key.as_str()) {
+                     match crate::runtime::poll_llama_slots(
+                         &last_api_host,
+                         last_api_port,
+                         last_swap_active_model.as_deref(),
+                     ) {
+                         crate::runtime::SlotsPollResult::Ok(slots) => {
+                             last_slot_active = slots.iter().any(|s| s.is_processing);
+                             if crate::runtime::update_backend_speed_from_slots(&slots) {
+                                 bg_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                 bg_ctx.request_repaint_of(llama_vp_id());
+                             }
+                         }
+                         crate::runtime::SlotsPollResult::Unsupported => {
+                             slots_unsupported_key = Some(slot_key);
+                             last_slot_active = false;
+                         }
+                         crate::runtime::SlotsPollResult::Unreachable => {
+                             last_slot_active = false;
+                         }
+                     }
+                 }
+                 continue;
+             }
+
+             if !fast_mode {
+                 thread::sleep(Duration::from_millis(2500));
+             } else {
+                 thread::sleep(Duration::from_millis(500));
+             }
+             sub_ticks = 0;
              seq = seq.wrapping_add(1);
-             let ports = bg_ports.lock().map(|g| g.clone()).unwrap_or_default();
-             let latest = poll_tracked_processes(&ports);
+             let probes = bg_ports.lock().map(|g| g.clone()).unwrap_or_default();
+             let latest = poll_tracked_processes_with_probes(&probes);
+             last_backend_on = latest.llama;
              if let Ok(mut guard) = bg_status.lock() {
                  *guard = latest;
              }
@@ -275,6 +334,8 @@ impl ControlCenterApp {
                  .lock()
                  .map(|g| g.clone())
                  .unwrap_or_else(|_| ("127.0.0.1".to_string(), 8080));
+             last_api_host = api_host.clone();
+             last_api_port = api_port;
              let rpc_ep = bg_rpc.lock().map(|g| g.clone()).unwrap_or(None);
              // Never periodically TCP-probe ggml-rpc-server (it logs/interrupts single-client RPC sessions).
              // Only auto-probe once when idle and the configured endpoint itself changes.
@@ -291,6 +352,58 @@ impl ControlCenterApp {
                  probe_now,
              );
              snap.poll_seq = seq;
+
+             // Sync active model name & optional /slots mid-stream polling (only when backend is running)
+             if !latest.llama {
+                 if last_slot_active || last_swap_active_model.is_some() {
+                     crate::runtime::reset_backend_speed();
+                 }
+                 last_slot_active = false;
+                 last_swap_active_model = None;
+                 slots_unsupported_key = None;
+             } else {
+                 let swap_model = if snap.swap_reachable {
+                     snap.running_models.first().map(|m| m.model.clone())
+                 } else {
+                     None
+                 };
+                 if snap.swap_reachable {
+                     crate::runtime::set_backend_speed_model(
+                         swap_model.as_deref().unwrap_or(""),
+                     );
+                 }
+                 last_swap_active_model = swap_model.clone();
+                 let should_poll_slots = !snap.swap_reachable || swap_model.is_some();
+                 if should_poll_slots {
+                     let slot_key = swap_model
+                         .clone()
+                         .unwrap_or_else(|| format!("direct:{api_port}"));
+                     if slots_unsupported_key.as_deref() != Some(slot_key.as_str()) {
+                         match crate::runtime::poll_llama_slots(
+                             &api_host,
+                             api_port,
+                             swap_model.as_deref(),
+                         ) {
+                             crate::runtime::SlotsPollResult::Ok(slots) => {
+                                 last_slot_active = slots.iter().any(|s| s.is_processing);
+                                 if crate::runtime::update_backend_speed_from_slots(&slots) {
+                                     bg_ctx.request_repaint_of(llama_vp_id());
+                                 }
+                             }
+                             crate::runtime::SlotsPollResult::Unsupported => {
+                                 slots_unsupported_key = Some(slot_key);
+                                 last_slot_active = false;
+                             }
+                             crate::runtime::SlotsPollResult::Unreachable => {
+                                 last_slot_active = false;
+                             }
+                         }
+                     }
+                 } else {
+                     last_slot_active = false;
+                 }
+             }
+
              if let Ok(mut guard) = bg_tele.lock() {
                  if probe_now.is_none() {
                      if rpc_ep.is_none() {
@@ -372,6 +485,13 @@ impl ControlCenterApp {
          patch.effective_version()
      );
      let tray = TrayController::start(ctx.clone(), tray_tip);
+     let auto_unload_draft =
+         AutoUnloadDraft::from_config(cfg.auto_unload_enabled, cfg.auto_unload_seconds);
+     let backend_last_activity = if initial.llama {
+         Some(std::time::Instant::now())
+     } else {
+         None
+     };
      Self {
          patch,
          cfg,
@@ -392,6 +512,10 @@ impl ControlCenterApp {
          rpc_checking,
          shared_probe_note,
          active_rpc_session: None,
+         #[cfg(feature = "plus")]
+         rpc_session_initial_uses_rpc: false,
+         #[cfg(feature = "plus")]
+         rpc_preload_grace_until: None,
          rpc_console_cursor: 0,
          llama_console: Arc::new(Mutex::new(ConsoleBuffer::default())),
          owu_console: Arc::new(Mutex::new(ConsoleBuffer::default())),
@@ -400,9 +524,13 @@ impl ControlCenterApp {
          error_logs: Arc::new(Mutex::new(Vec::new())),
          active_view: AppView::Dashboard,
          nav_expanded: false,
+         auto_unload_draft,
+         backend_last_activity,
+         idle_console_cursor: 0,
          show_error_log: false,
          show_plain_hints: true,
          last_tele_seq: 0,
+         telemetry_density: widgets::TelemetryDensity::Full,
          vram_history: Vec::with_capacity(24),
          shared_history: Vec::with_capacity(24),
          #[cfg(feature = "plus")]
@@ -410,6 +538,8 @@ impl ControlCenterApp {
          #[cfg(feature = "plus")]
          remote_shared_history: Vec::with_capacity(24),
          show_tools_menu: false,
+         #[cfg(feature = "plus")]
+         show_services_menu: false,
          right_drawer: None,
          code_scope: CodePreviewScope::RoutingSet,
          live_code_select_mode: false,
@@ -451,7 +581,10 @@ impl ControlCenterApp {
              .cfg
              .companion_services
              .iter()
-             .map(|s| s.check_port)
+             .map(|s| crate::runtime::CompanionProbe {
+                 port: s.check_port,
+                 process_name: s.check_process.clone(),
+             })
              .collect();
      }
      if let Ok(mut g) = self.shared_api_target.lock() {
@@ -557,6 +690,7 @@ impl ControlCenterApp {
             ctx.request_repaint_of(owu_vp_id());
         }
         self.loaded_label = None;
+        self.backend_last_activity = None;
         #[cfg(feature = "plus")]
         {
             self.lan_session_saw_remote_rpc = false;
@@ -577,6 +711,11 @@ impl ControlCenterApp {
 
     pub(super) fn clear_active_rpc_session(&mut self) {
         self.active_rpc_session = None;
+        #[cfg(feature = "plus")]
+        {
+            self.rpc_session_initial_uses_rpc = false;
+            self.rpc_preload_grace_until = None;
+        }
         self.rpc_console_cursor = self
             .llama_console
             .lock()
@@ -596,6 +735,15 @@ impl ControlCenterApp {
         profile: &crate::config::ModelProfile,
         rpc_endpoint: Option<&str>,
     ) {
+        if !self.cfg.profile_needs_rpc(profile) {
+            self.clear_active_rpc_session();
+            return;
+        }
+        #[cfg(feature = "plus")]
+        {
+            self.rpc_session_initial_uses_rpc = rpc_endpoint.is_some();
+            self.rpc_preload_grace_until = None;
+        }
         self.rpc_console_cursor = self
             .llama_console
             .lock()
@@ -631,13 +779,27 @@ impl ControlCenterApp {
             .lock()
             .map(|c| c.total_lines)
             .unwrap_or(0);
+        #[cfg(feature = "plus")]
+        {
+            let init_pid = self.active_session_initial_pid(&set.id).map(str::to_string);
+            let init_uses_rpc = set
+                .effective_initial_pid(init_pid.as_deref())
+                .and_then(|pid| self.cfg.find_profile(pid))
+                .is_some_and(|p| self.cfg.profile_needs_rpc(p));
+            self.rpc_session_initial_uses_rpc = init_uses_rpc && rpc_endpoint.is_some();
+            self.rpc_preload_grace_until = if self.rpc_session_initial_uses_rpc {
+                Some(std::time::Instant::now() + Duration::from_secs(12))
+            } else {
+                None
+            };
+        }
         if let Some(ep) = rpc_endpoint {
             self.set_cached_rpc_online(Some(ep.to_string()), Some(true));
             let mut has_strict = false;
             let mut has_paired = false;
             for pid in &set.profile_ids {
                 if let Some(p) = self.cfg.find_profile(pid)
-                    && p.single.use_rpc
+                    && self.cfg.profile_needs_rpc(p)
                 {
                     match self.cfg.effective_rpc_policy(&p.single) {
                         crate::config::ProfileRpcPolicy::Strict => has_strict = true,
@@ -913,9 +1075,62 @@ impl ControlCenterApp {
         }
     }
 
+    fn handle_direct_auto_unload(&mut self, procs: &mut ProcStatus) -> Option<u32> {
+        if !procs.llama {
+            self.backend_last_activity = None;
+            return None;
+        }
+        let cur_lines = self
+            .llama_console
+            .lock()
+            .map(|c| c.total_lines)
+            .unwrap_or(self.idle_console_cursor);
+        let now = std::time::Instant::now();
+        if self.backend_last_activity.is_none() || cur_lines != self.idle_console_cursor {
+            self.idle_console_cursor = cur_lines;
+            self.backend_last_activity = Some(now);
+        }
+
+        // llama-swap natively enforces per-model `ttl:` while keeping the router alive.
+        let is_llama_swap = active_backend_info()
+            .map(|info| info.routing_mode == "llama_swap")
+            .unwrap_or(false);
+        if is_llama_swap || self.cfg.use_external_cmd_windows {
+            return None;
+        }
+
+        let limit_secs = self.cfg.effective_auto_unload_seconds();
+        if limit_secs == 0 {
+            return None;
+        }
+
+        let elapsed = self
+            .backend_last_activity
+            .map(|t| now.saturating_duration_since(t).as_secs())
+            .unwrap_or(0);
+        if elapsed >= u64::from(limit_secs) {
+            stop_tracked_backend();
+            self.loaded_label = None;
+            self.clear_active_rpc_session();
+            self.backend_last_activity = None;
+            procs.llama = false;
+            self.set_procs(*procs);
+            self.status_msg = format!(
+                "Auto-unloaded engine after {} idle.",
+                format_mm_ss(limit_secs)
+            );
+            return None;
+        }
+        Some(limit_secs.saturating_sub(elapsed as u32))
+    }
+
     pub(super) fn trigger_soft_unload(&mut self, source_tag: &str) {
         match runtime::soft_unload_llama_swap(&self.cfg.server_host, self.cfg.server_port) {
             Ok(()) => {
+                #[cfg(feature = "plus")]
+                {
+                    self.rpc_preload_grace_until = None;
+                }
                 if let Ok(mut g) = self.shared_telemetry.lock() {
                     g.running_models.clear();
                 }
@@ -1084,6 +1299,7 @@ impl eframe::App for ControlCenterApp {
             self.loaded_label = None;
         }
         self.handle_mid_session_rpc_monitor(ui.ctx(), &mut procs);
+        let direct_idle_rem = self.handle_direct_auto_unload(&mut procs);
 
         #[cfg(feature = "plus")]
         self.sync_lan_orchestration(ui.ctx(), &mut procs);
@@ -1218,8 +1434,11 @@ impl eframe::App for ControlCenterApp {
             edit_mode,
             show_plain_hints: self.show_plain_hints,
             right_drawer: self.right_drawer,
+            auto_unload_enabled: self.cfg.auto_unload_enabled,
+            auto_unload_seconds: self.cfg.auto_unload_seconds,
+            auto_unload_remaining_secs: direct_idle_rem,
         };
-        let nav_act = render_hamburger_drawer(ui, pal, &nav_in);
+        let nav_act = render_hamburger_drawer(ui, pal, &nav_in, &mut self.auto_unload_draft);
         if nav_act.close_menu {
             self.nav_expanded = false;
         }
@@ -1251,6 +1470,20 @@ impl eframe::App for ControlCenterApp {
             } else {
                 Some(RightDrawerTab::Help)
             };
+        }
+        if let Some((enabled, secs)) = nav_act.save_auto_unload {
+            self.cfg.auto_unload_enabled = enabled;
+            self.cfg.auto_unload_seconds = secs;
+            self.auto_unload_draft = AutoUnloadDraft::from_config(enabled, secs);
+            if procs.llama {
+                self.backend_last_activity = Some(std::time::Instant::now());
+            }
+            let note = if enabled && secs > 0 {
+                format!("Auto-Unload enabled: {}.", format_mm_ss(secs))
+            } else {
+                "Auto-Unload disabled.".to_string()
+            };
+            self.save_now(&note);
         }
         // MAIN CENTRAL PANEL (100% width when Hamburger Menu is closed)
         egui::CentralPanel::default().show(ui, |ui| {                        // SPLIT 2-STRIP HEADER (CONTROLS STRIP + TELEMETRY/NODE/TOOLS STRIP)
@@ -1626,6 +1859,7 @@ impl eframe::App for ControlCenterApp {
                                                 {
                                                     stop_tracked_backend();
                                                     self.loaded_label = None;
+                                                    self.backend_last_activity = None;
                                                     self.clear_active_rpc_session();
                                                     procs.llama = false;
                                                     self.set_procs(procs);
@@ -1633,27 +1867,83 @@ impl eframe::App for ControlCenterApp {
                                                         "Engine unloaded. VRAM freed!".to_string();
                                                 }
 
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        let (vram_txt, vram_col) = if procs.llama {
-                                                            let name = self
-                                                                .loaded_label
-                                                                .as_deref()
-                                                                .unwrap_or("Active Engine");
-                                                            (format!("LOADED: {name}"), loaded_col)
+                                                if procs.llama {
+                                                    ui.add_space(4.0);
+                                                    ui.separator();
+                                                    ui.add_space(2.0);
+                                                    if tele_now.swap_reachable {
+                                                        if tele_now.running_models.is_empty() {
+                                                            ghost_badge(
+                                                                ui,
+                                                                pal,
+                                                                pal.muted,
+                                                                "Swap: Idle",
+                                                            );
                                                         } else {
-                                                            (
-                                                                "UNLOADED — 0 MB VRAM Used"
-                                                                    .to_string(),
-                                                                unloaded_col,
-                                                            )
-                                                        };
-                                                        ghost_badge(ui, pal, vram_col, &vram_txt);
-                                                    },
-                                                );
+                                                            let names: Vec<&str> = tele_now
+                                                                .running_models
+                                                                .iter()
+                                                                .map(|m| m.model.as_str())
+                                                                .collect();
+                                                            let joined = names.join(", ");
+                                                            let badge_lbl =
+                                                                format!("Live: {joined}");
+                                                            let live_btn = if pal.is_oled {
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(&badge_lbl)
+                                                                        .size(11.0)
+                                                                        .family(semibold_family())
+                                                                        .color(loaded_col),
+                                                                )
+                                                                .fill(egui::Color32::BLACK)
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.1,
+                                                                    loaded_col,
+                                                                ))
+                                                                .corner_radius(
+                                                                    egui::CornerRadius::same(7),
+                                                                )
+                                                                .min_size(egui::vec2(0.0, 24.0))
+                                                            } else {
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(&badge_lbl)
+                                                                        .size(11.0)
+                                                                        .family(semibold_family())
+                                                                        .color(loaded_col),
+                                                                )
+                                                                .fill(
+                                                                    loaded_col.gamma_multiply(0.14),
+                                                                )
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.0,
+                                                                    loaded_col.gamma_multiply(0.55),
+                                                                ))
+                                                                .corner_radius(
+                                                                    egui::CornerRadius::same(7),
+                                                                )
+                                                                .min_size(egui::vec2(0.0, 24.0))
+                                                            };
+                                                            if ui
+                                                                .add(live_btn)
+                                                                .on_hover_text(format!(
+                                                                    "Live model loaded by llama-swap: {joined}\nClick to Soft Unload VRAM without stopping the router."
+                                                                ))
+                                                                .clicked()
+                                                            {
+                                                                self.trigger_soft_unload("");
+                                                            }
+                                                        }
+                                                    } else if let Some(lbl) =
+                                                        self.loaded_label.as_deref()
+                                                    {
+                                                        ghost_badge(
+                                                            ui,
+                                                            pal,
+                                                            loaded_col,
+                                                            &format!("Live: {lbl}"),
+                                                        );
+                                                    }
+                                                }
                                             });
 
                                             ui.add_space(3.0);
@@ -2310,7 +2600,7 @@ impl eframe::App for ControlCenterApp {
                                                                                         .suffix(" s"),
                                                                                     )
                                                                                     .on_hover_text(
-                                                                                        "Auto-unload seconds in llama-swap (0 = never unload).",
+                                                                                        "Legacy per-profile TTL (global Auto-Unload in the Hamburger menu now controls llama-swap & direct dismount).",
                                                                                     );
                                                                                     ui.label(
                                                                                         "Health:",
@@ -3074,6 +3364,10 @@ impl eframe::App for ControlCenterApp {
                                 }
                                 if revert_requested {
                                     self.cfg = self.saved_cfg.clone();
+                                    self.auto_unload_draft = AutoUnloadDraft::from_config(
+                                        self.cfg.auto_unload_enabled,
+                                        self.cfg.auto_unload_seconds,
+                                    );
                                     self.sync_backend_exes();
                                     self.status_msg = "Reverted all unsaved changes.".to_string();
                                 } else if let Some(note) =
@@ -3791,6 +4085,41 @@ impl ControlCenterApp {
         }
     }
 
+    fn should_lock_secondary_rpc(&self, procs: &ProcStatus) -> bool {
+        if !procs.llama || self.active_rpc_session.is_none() {
+            return false;
+        }
+        let tele = self.current_telemetry();
+        if tele.swap_reachable {
+            if !tele.running_models.is_empty() {
+                let running_set_id = active_backend_info()
+                    .map(|info| info.routing_set_id)
+                    .filter(|id| !id.is_empty());
+                let active_set = running_set_id
+                    .as_deref()
+                    .and_then(|sid| self.cfg.routing_sets.iter().find(|s| s.id == sid))
+                    .or_else(|| self.cfg.routing_sets.get(self.cfg.selected_set_idx));
+                if let Some(set) = active_set {
+                    return tele.running_models.iter().any(|rm| {
+                        set.profile_ids.iter().any(|pid| {
+                            self.cfg.find_profile(pid).is_some_and(|p| {
+                                self.cfg.profile_needs_rpc(p)
+                                    && (p.swap_model_id().eq_ignore_ascii_case(&rm.model)
+                                        || p.single.alias.trim().eq_ignore_ascii_case(&rm.model))
+                            })
+                        })
+                    });
+                }
+                return false;
+            }
+            return self.rpc_session_initial_uses_rpc
+                && self
+                    .rpc_preload_grace_until
+                    .is_some_and(|until| std::time::Instant::now() < until);
+        }
+        self.rpc_session_initial_uses_rpc
+    }
+
     fn sync_lan_orchestration(&mut self, ctx: &egui::Context, procs: &mut ProcStatus) {
         let role = self.cfg.secondary_node.role;
 
@@ -3799,7 +4128,7 @@ impl ControlCenterApp {
             let host = self.cfg.secondary_node.host.trim().to_string();
             let port = self.cfg.secondary_node.control_port;
             let token = self.cfg.secondary_node.node_auth_token.trim().to_string();
-            let want_lock = self.has_active_rpc_session();
+            let want_lock = self.should_lock_secondary_rpc(procs);
             let desired = if !host.is_empty() && port > 0 && !token.is_empty() {
                 Some(PrimaryLanTarget {
                     host: host.clone(),
@@ -3940,9 +4269,26 @@ impl ControlCenterApp {
                     .collect();
                 st.status.available_aliases = available_aliases;
                 st.status.loaded_model_alias = loaded_alias;
+                if active_mode == crate::config::SecondaryMode::Peer {
+                    let sp = crate::runtime::backend_speed_snapshot();
+                    st.status.gen_state = sp.phase.as_str().to_string();
+                    st.status.pp_tok_x10 = sp
+                        .pp_tok_s
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .map(|v| (v * 10.0).round() as u32);
+                    st.status.tg_tok_x10 = sp
+                        .tg_tok_s
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .map(|v| (v * 10.0).round() as u32);
+                } else {
+                    st.status.gen_state.clear();
+                    st.status.pp_tok_x10 = None;
+                    st.status.tg_tok_x10 = None;
+                }
                 if let Some(ref gpu) = tele.gpu_vram {
                     st.status.vram_used_mib = gpu.pooled_used_mib();
                     st.status.vram_total_mib = gpu.pooled_total_mib();
+                    st.status.llm_vram_mib = gpu.llm_vram_mib;
                     st.status.shared_used_mib = gpu.shared_used_mib;
                     st.status.shared_total_mib = gpu.shared_total_mib;
                     st.status.gpu_name = gpu.name.clone();
@@ -4139,7 +4485,7 @@ impl ControlCenterApp {
         &mut self,
         prof: &crate::config::ModelProfile,
     ) -> (Option<bool>, bool) {
-        if !prof.single.use_rpc {
+        if !self.cfg.profile_needs_rpc(prof) {
             return (None, false);
         }
         let wanted = self.cfg.rpc_backend_for_profile(prof);
@@ -4151,16 +4497,12 @@ impl ControlCenterApp {
         set: &crate::config::RoutingSet,
         init_pid: Option<&str>,
     ) -> (Option<bool>, bool) {
-        let target_prof = init_pid
-            .and_then(|pid| self.cfg.find_profile(pid))
-            .filter(|p| p.single.use_rpc)
-            .or_else(|| {
-                set.profile_ids
-                    .iter()
-                    .filter_map(|pid| self.cfg.find_profile(pid))
-                    .find(|p| p.single.use_rpc)
-            });
-        if let Some(p) = target_prof {
+        let eff_init = set
+            .effective_initial_pid(init_pid)
+            .and_then(|pid| self.cfg.find_profile(pid));
+        if let Some(p) = eff_init
+            && self.cfg.profile_needs_rpc(p)
+        {
             let wanted = self.cfg.rpc_backend_for_profile(p);
             self.ensure_secondary_rpc_ready(wanted)
         } else {

@@ -32,6 +32,8 @@ pub struct CompanionService {
     #[serde(default)]
     pub check_port: u16,
     #[serde(default)]
+    pub check_process: String,
+    #[serde(default)]
     pub url: String,
     #[serde(default = "default_svc_enabled")]
     pub enabled: bool,
@@ -61,6 +63,7 @@ pub(super) fn default_verbosity() -> i32 { -1 }
 pub(super) fn default_llama_exe() -> String { crate::platform::default_exe_name("llama-server") }
 pub(super) fn default_accent() -> [u8; 3] { [59, 130, 246] }
 pub(super) fn default_ttl() -> u32 { 600 }
+pub(super) fn default_auto_unload_enabled() -> bool { true }
 pub(super) fn default_host() -> String { "127.0.0.1".to_string() }
 pub(super) fn default_port() -> u16 { 8080 }
 pub(super) fn default_set_mode() -> String { "llama_swap".to_string() }
@@ -117,6 +120,8 @@ pub struct StackConfig {
     pub mmproj_dir: String,
     #[serde(default)]
     pub mtp_dir: String,
+    #[serde(default)]
+    pub opencode_config_path: String,
     pub owu_scripts_dir: String,
     pub update_owu_bat: String,
     pub update_python_bat: String,
@@ -146,6 +151,10 @@ pub struct StackConfig {
     pub use_external_cmd_windows: bool,
     #[serde(default)]
     pub minimize_to_tray: bool,
+    #[serde(default = "default_auto_unload_enabled")]
+    pub auto_unload_enabled: bool,
+    #[serde(default = "default_ttl")]
+    pub auto_unload_seconds: u32,
     #[serde(default)]
     pub selected_set_idx: usize,
     #[serde(default)]
@@ -160,6 +169,14 @@ pub struct StackConfig {
 
 
 impl StackConfig {
+    pub fn effective_auto_unload_seconds(&self) -> u32 {
+        if self.auto_unload_enabled {
+            self.auto_unload_seconds
+        } else {
+            0
+        }
+    }
+
     pub fn effective_mmproj_dir(&self) -> &str {
         let d = self.mmproj_dir.trim();
         if d.is_empty() {
@@ -431,6 +448,17 @@ impl StackConfig {
             }
         }
         (prof, configured_ep, false)
+    }
+
+    /// True only when RPC is enabled on the profile AND its engine schema supports LAN RPC
+    /// (`llama_cpp` or `ik_llama`). Engines without RPC support (RustingStrata, PolyStrata,
+    /// Strata, Basalt, Maya, etc.) always return false.
+    pub fn profile_needs_rpc(&self, prof: &ModelProfile) -> bool {
+        if !prof.single.use_rpc {
+            return false;
+        }
+        let (schema, _) = self.resolve_profile_engine_schema_and_probe(prof);
+        schema.supports_rpc && matches!(schema.schema_id, "llama_cpp" | "ik_llama")
     }
 
     pub fn rpc_backend_for_profile(&self, prof: &ModelProfile) -> RpcBackendKind {

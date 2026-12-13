@@ -174,7 +174,7 @@ pub struct LiveEngineSchema {
     pub parallel_flag: Option<String>,
     pub default_check_endpoint: String,
     pub model_format: EngineModelFormat,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing)]
     pub presets: Vec<LiveEnginePreset>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<LiveEngineSection>,
@@ -1074,7 +1074,7 @@ mod tests {
         assert!(ik.find_option_by_flag("-mla").is_some());
 
         let poly = parsed.engines.get("polystrata").expect("polystrata engine");
-        assert!(!poly.presets.is_empty());
+        assert!(poly.presets.is_empty());
         let kv_opt = poly.find_option_by_flag("--kv").expect("polystrata --kv");
         assert!(kv_opt.options.contains(&"q8_0".to_string()));
         assert!(kv_opt.options.contains(&"q4_0".to_string()));
@@ -1106,7 +1106,7 @@ mod tests {
         let strata = parsed.engines.get("strata").expect("strata engine");
         assert_eq!(strata.ctx_flag, "--max-context");
         assert_eq!(strata.default_check_endpoint, "/health");
-        assert!(!strata.presets.is_empty());
+        assert!(strata.presets.is_empty());
         for flag in [
             "--config",
             "--pack",
@@ -1172,7 +1172,7 @@ mod tests {
         );
 
         let basalt = parsed.engines.get("basalt").expect("basalt engine");
-        assert!(!basalt.presets.is_empty());
+        assert!(basalt.presets.is_empty());
         assert_eq!(basalt.sections.len(), 4);
         assert!(basalt.find_option_by_flag("--ram-reserve-mib").is_some());
         assert!(basalt.find_option_by_flag("--prefill-cpu-share").is_some());
@@ -1182,7 +1182,7 @@ mod tests {
 
         let maya = parsed.engines.get("maya").expect("maya engine");
         assert_eq!(maya.ctx_flag, "--max-context");
-        assert!(!maya.presets.is_empty());
+        assert!(maya.presets.is_empty());
         assert_eq!(maya.sections.len(), 2);
         assert!(maya.find_option_by_flag("--kv").is_some());
         assert!(maya.find_option_by_flag("--ple-io").is_some());
