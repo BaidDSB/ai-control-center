@@ -74,6 +74,14 @@ files = ["src/platform/clipboard.rs", "src/platform/shell.rs"]
 task = "Edit public AppPatch contract for Tier-3 Personal"
 files = ["src/lib.rs", "src/plan/types.rs"]
 
+[[change_routes]]
+task = "Edit GPU VRAM/LLM/Shared telemetry, live PP/TG speed, or llama-swap HTTP helpers"
+files = ["src/runtime/gpu_types.rs", "src/runtime/gpu_win.rs", "src/runtime/gpu_linux.rs", "src/runtime/speed.rs", "src/runtime/swap_api.rs"]
+
+[[change_routes]]
+task = "Edit running_state.toml PID tracking, console buffers, or RPC disconnect line detection"
+files = ["src/runtime/state_file.rs", "src/runtime/console_buf.rs"]
+
 [[files]]
 path = "src/lib.rs"
 role = "Public crate root, module exports, and Tier-3 Personal AppPatch contract"
@@ -221,3 +229,39 @@ role = "llama-swap.yaml generator with global TTL, startup preload, dedup, group
 [[files]]
 path = "src/plan/router_ini.rs"
 role = "Native llama.cpp models.ini preset generator with session 1st ordering"
+
+[[files]]
+path = "src/runtime/mod.rs"
+role = "Runtime telemetry, console, speed, HTTP, and PID state exports"
+
+[[files]]
+path = "src/runtime/console_buf.rs"
+role = "Ring-buffered log stream, ANSI stripper, critical error & RPC disconnect detectors"
+
+[[files]]
+path = "src/runtime/speed.rs"
+role = "Live PP/TG speed parser and turn-locking SpeedTracker"
+
+[[files]]
+path = "src/runtime/state_file.rs"
+role = "running_state.toml PID tracker, descendant PID tree walker, and Companion polling"
+
+[[files]]
+path = "src/runtime/http_local.rs"
+role = "Zero-dependency local HTTP/1.1 client, chunked decoder, and JSON value extractors"
+
+[[files]]
+path = "src/runtime/swap_api.rs"
+role = "llama-swap /running, Soft Unload, /upstream preload, and /slots speed helpers"
+
+[[files]]
+path = "src/runtime/gpu_types.rs"
+role = "Cross-platform GPU/RAM telemetry structs, multi-GPU/apps CSV parsers, and probe entry"
+
+[[files]]
+path = "src/runtime/gpu_win.rs"
+role = "Windows PDH WDDM Shared GPU + per-process LLM Dedicated VRAM + GlobalMemoryStatusEx FFI"
+
+[[files]]
+path = "src/runtime/gpu_linux.rs"
+role = "Linux /proc/meminfo, DRM sysfs fallback, and /proc/<pid>/fdinfo LLM VRAM prober"
