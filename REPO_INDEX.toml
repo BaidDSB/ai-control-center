@@ -82,6 +82,18 @@ files = ["src/runtime/gpu_types.rs", "src/runtime/gpu_win.rs", "src/runtime/gpu_
 task = "Edit running_state.toml PID tracking, console buffers, or RPC disconnect line detection"
 files = ["src/runtime/state_file.rs", "src/runtime/console_buf.rs"]
 
+[[change_routes]]
+task = "Edit process launching, port guards, live YAML sync, or Secondary RPC worker spawning"
+files = ["src/runtime/launcher.rs", "src/runtime/spawn.rs", "src/runtime/rpc_worker.rs", "src/runtime/probe.rs"]
+
+[[change_routes]]
+task = "Edit Plus Primary <-> Secondary HTTP/JSON protocol, Bearer auth, or 423 RPC locking"
+files = ["src/runtime/node_types.rs", "src/runtime/node_server.rs", "src/runtime/node_client.rs", "src/workers/lan.rs"]
+
+[[change_routes]]
+task = "Edit background mpsc workers (Telemetry, ProcessSupervisor, ProbeWorker, LanWorker)"
+files = ["src/workers/types.rs", "src/workers/telemetry.rs", "src/workers/process.rs", "src/workers/probe.rs", "src/workers/lan.rs"]
+
 [[files]]
 path = "src/lib.rs"
 role = "Public crate root, module exports, and Tier-3 Personal AppPatch contract"
@@ -265,3 +277,55 @@ role = "Windows PDH WDDM Shared GPU + per-process LLM Dedicated VRAM + GlobalMem
 [[files]]
 path = "src/runtime/gpu_linux.rs"
 role = "Linux /proc/meminfo, DRM sysfs fallback, and /proc/<pid>/fdinfo LLM VRAM prober"
+
+[[files]]
+path = "src/runtime/probe.rs"
+role = "Engine binary --help / serve --help / --version CLI flag prober"
+
+[[files]]
+path = "src/runtime/rpc_worker.rs"
+role = "On-demand 400 ms RPC reachability probe and Secondary RPC worker launcher"
+
+[[files]]
+path = "src/runtime/launcher.rs"
+role = "Single profile and Routing Set launcher plus live llama-swap.yaml sync"
+
+[[files]]
+path = "src/runtime/spawn.rs"
+role = "Managed process spawning, pipe streaming, port guards, frontend/mcpo/companions & stoppers"
+
+[[files]]
+path = "src/runtime/node_types.rs"
+role = "Plus LAN NodeStatusPayload JSON, NodeControlAction, NodeLockState, DualPortDiag"
+
+[[files]]
+path = "src/runtime/node_server.rs"
+role = "Plus Secondary Bearer-authenticated HTTP control server with 423 lock & wake callback"
+
+[[files]]
+path = "src/runtime/node_client.rs"
+role = "Plus Primary HTTP client helpers and Dual-Port (Ctrl + RPC) diagnostics"
+
+[[files]]
+path = "src/workers/mod.rs"
+role = "Four typed mpsc background worker exports"
+
+[[files]]
+path = "src/workers/types.rs"
+role = "Typed mpsc commands and events for Telemetry, Process, Probe, and Plus LAN workers"
+
+[[files]]
+path = "src/workers/telemetry.rs"
+role = "Worker 1: 2500 ms GPU Total/LLM/Shared VRAM, process health, and llama-swap poller"
+
+[[files]]
+path = "src/workers/process.rs"
+role = "Worker 2: Pipe line drainer, console buffers, live speed tracker, errors, and idle TTL"
+
+[[files]]
+path = "src/workers/probe.rs"
+role = "Worker 3: Async GGUF capability probe, model scanner, engine --help & RPC prober"
+
+[[files]]
+path = "src/workers/lan.rs"
+role = "Worker 4 (Plus): Primary /status poller, RPC lease heartbeat, and remote mode commands"

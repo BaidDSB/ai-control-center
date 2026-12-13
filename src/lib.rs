@@ -1,6 +1,6 @@
 //! MODULE: src/lib.rs
 //! OWNS: Public crate root, module exports, and Tier-3 Personal `AppPatch` contract.
-//! DEPENDS_ON: config, gguf, plan, platform, runtime, schema
+//! DEPENDS_ON: config, gguf, plan, platform, runtime, schema, workers
 //! INVARIANTS: Zero personal paths/IPs/hardware in public crate; version comes from CARGO_PKG_VERSION.
 //! TESTS: tests/arch_guards.rs
 
@@ -10,6 +10,7 @@ pub mod plan;
 pub mod platform;
 pub mod runtime;
 pub mod schema;
+pub mod workers;
 
 use config::AppConfig;
 use plan::LaunchAdapterFn;
