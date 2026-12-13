@@ -16,6 +16,8 @@ use std::collections::HashSet;
 
 pub(super) struct InspectorMeta {
     pub models_dir: String,
+    pub mmproj_dir: String,
+    pub mtp_dir: String,
     pub families: Vec<(String, String)>,
     pub versions: Vec<(String, String)>,
     pub local_twins: Vec<(String, String)>,
@@ -41,12 +43,7 @@ pub(super) fn build_meta(
     let versions = state
         .cfg
         .find_engine_family(&prof.engine_family_id)
-        .map(|f| {
-            f.versions
-                .iter()
-                .map(|v| (v.id.clone(), v.label.clone()))
-                .collect()
-        })
+        .map(|f| f.versions.iter().map(|v| (v.id.clone(), v.label.clone())).collect())
         .unwrap_or_default();
     let local_twins = state
         .cfg
@@ -56,14 +53,15 @@ pub(super) fn build_meta(
         .filter(|p| p.id != prof.id && !state.cfg.profile_needs_rpc(p))
         .map(|p| (p.id.clone(), p.name.clone()))
         .collect();
-    let scanned_models = state.scanned_models.get("gguf").cloned().unwrap_or_default();
 
     InspectorMeta {
         models_dir: state.cfg.paths.models_dir.clone(),
+        mmproj_dir: state.cfg.paths.mmproj_dir.clone(),
+        mtp_dir: state.cfg.paths.mtp_dir.clone(),
         families,
         versions,
         local_twins,
-        scanned_models,
+        scanned_models: state.scanned_models.get("gguf").cloned().unwrap_or_default(),
         scanned_mmproj: state.scanned_mmproj.clone(),
         scanned_mtp: state.scanned_mtp.clone(),
         probed_flags,
@@ -73,33 +71,19 @@ pub(super) fn build_meta(
 }
 
 pub(super) fn compute_profile_vram(prof: &ModelProfile, info: &GgufInfo) -> Option<VramEstimate> {
-    let ngl = prof.opt_str("ngl", "-1").parse::<i32>().unwrap_or(-1);
-    let all_moe_cpu = prof
-        .opt_str("all_moe_cpu", "false")
-        .eq_ignore_ascii_case("true");
-    let n_cpu_moe = prof.opt_str("n_cpu_moe", "0").parse::<u32>().unwrap_or(0);
-    let moe_cache_mib = prof
-        .opt_str("moe_cache_mib", "0")
-        .parse::<u32>()
-        .unwrap_or(0);
-    let n_cpu_ffn = prof.opt_str("n_cpu_ffn", "0").parse::<u32>().unwrap_or(0);
-    let no_kv_offload = prof
-        .opt_str("no_kv_offload", "false")
-        .eq_ignore_ascii_case("true");
     let kv_k = prof.opt_str("cache_type_k", prof.opt_str("kv_k", prof.opt_str("kv", "f16")));
     let kv_v = prof.opt_str("cache_type_v", prof.opt_str("kv_v", prof.opt_str("kv", "f16")));
-
     estimate_vram(
         info,
         &VramInput {
             ctx_size: prof.ctx_size,
             parallel_slots: prof.parallel_slots,
-            ngl,
-            all_moe_cpu,
-            n_cpu_moe,
-            moe_cache_mib,
-            n_cpu_ffn,
-            no_kv_offload,
+            ngl: prof.opt_str("ngl", "-1").parse::<i32>().unwrap_or(-1),
+            all_moe_cpu: prof.opt_str("all_moe_cpu", "false").eq_ignore_ascii_case("true"),
+            n_cpu_moe: prof.opt_str("n_cpu_moe", "0").parse::<u32>().unwrap_or(0),
+            moe_cache_mib: prof.opt_str("moe_cache_mib", "0").parse::<u32>().unwrap_or(0),
+            n_cpu_ffn: prof.opt_str("n_cpu_ffn", "0").parse::<u32>().unwrap_or(0),
+            no_kv_offload: prof.opt_str("no_kv_offload", "false").eq_ignore_ascii_case("true"),
             kv_k,
             kv_v,
         },
@@ -179,11 +163,7 @@ pub(super) fn draw_core_section(
         });
 
         property_row(ui, pal, "Context Size", "Token context window (-c).", "[VRAM]", |ui| {
-            ui.add(
-                egui::DragValue::new(&mut prof.ctx_size)
-                    .range(512..=1_048_576)
-                    .speed(512),
-            );
+            ui.add(egui::DragValue::new(&mut prof.ctx_size).range(512..=1_048_576).speed(512));
         });
 
         if schema.parallel_flag.is_some() {
@@ -191,47 +171,16 @@ pub(super) fn draw_core_section(
                 ui.add(egui::DragValue::new(&mut prof.parallel_slots).range(1..=16));
             });
         }
-
         if schema.mmproj_flag.is_some() {
-            property_row(ui, pal, "Vision (mmproj)", "Multimodal projector GGUF.", "[VRAM]", |ui| {
-                capsule_switch(ui, pal, &mut prof.use_mmproj);
-                if prof.use_mmproj {
-                    if ui.button("Auto").clicked()
-                        && let Some(m) = suggest_matching_aux_gguf(
-                            &prof.model_rel_path,
-                            &meta.scanned_mmproj,
-                            true,
-                        )
-                    {
-                        prof.mmproj_rel_path = m;
-                    }
-                    ui.add(egui::TextEdit::singleline(&mut prof.mmproj_rel_path).desired_width(155.0));
-                }
-            });
+            draw_aux_picker_row(ui, pal, prof, meta, true);
         }
-
         if schema.mtp_flag.is_some() {
-            property_row(ui, pal, "MTP / Draft", "External draft or MTP GGUF.", "[Speed]", |ui| {
-                capsule_switch(ui, pal, &mut prof.use_mtp_draft);
-                if prof.use_mtp_draft {
-                    if ui.button("Auto").clicked()
-                        && let Some(m) = suggest_matching_aux_gguf(
-                            &prof.model_rel_path,
-                            &meta.scanned_mtp,
-                            false,
-                        )
-                    {
-                        prof.mtp_draft_rel_path = m;
-                    }
-                    ui.add(egui::TextEdit::singleline(&mut prof.mtp_draft_rel_path).desired_width(155.0));
-                }
-            });
+            draw_aux_picker_row(ui, pal, prof, meta, false);
         }
 
         property_row(ui, pal, "Direct Port", "Port used when launched directly (outside swap).", "", |ui| {
             ui.add(egui::DragValue::new(&mut prof.port).range(1..=65535));
         });
-
         property_row(
             ui,
             pal,
@@ -242,6 +191,81 @@ pub(super) fn draw_core_section(
                 capsule_switch(ui, pal, &mut prof.disable_cuda_pinned);
             },
         );
+    });
+}
+
+fn draw_aux_picker_row(
+    ui: &mut Ui,
+    pal: &Palette,
+    prof: &mut ModelProfile,
+    meta: &InspectorMeta,
+    is_mmproj: bool,
+) {
+    let model_rel = prof.model_rel_path.as_str();
+    let (enabled, rel_path) = if is_mmproj {
+        (&mut prof.use_mmproj, &mut prof.mmproj_rel_path)
+    } else {
+        (&mut prof.use_mtp_draft, &mut prof.mtp_draft_rel_path)
+    };
+    let (id_salt, label, tooltip, hint_tag, placeholder, title, aux_dir, scanned) = if is_mmproj {
+        (
+            "prof_mmproj_scan",
+            "Vision (mmproj)",
+            "Multimodal projector GGUF.",
+            "[VRAM]",
+            "mmproj-*.gguf",
+            "Select mmproj GGUF",
+            meta.mmproj_dir.as_str(),
+            meta.scanned_mmproj.as_slice(),
+        )
+    } else {
+        (
+            "prof_mtp_scan",
+            "MTP / Draft",
+            "External draft or MTP GGUF.",
+            "[Speed]",
+            "draft / mtp gguf",
+            "Select MTP / Draft GGUF",
+            meta.mtp_dir.as_str(),
+            meta.scanned_mtp.as_slice(),
+        )
+    };
+
+    let start_dir = if aux_dir.trim().is_empty() {
+        meta.models_dir.as_str()
+    } else {
+        aux_dir
+    };
+
+    property_row(ui, pal, label, tooltip, hint_tag, |ui| {
+        if *enabled {
+            if ui.button("Pick...").clicked()
+                && let Some(p) = pick_model_file(title, Some(start_dir))
+            {
+                *rel_path = strip_aux_prefix(&p.to_string_lossy(), aux_dir, &meta.models_dir);
+            }
+            if !scanned.is_empty() {
+                if ui.button("Auto").clicked()
+                    && let Some(m) = suggest_matching_aux_gguf(model_rel, scanned, is_mmproj)
+                {
+                    *rel_path = m;
+                }
+                egui::ComboBox::from_id_salt(id_salt)
+                    .selected_text("List")
+                    .width(56.0)
+                    .show_ui(ui, |ui| {
+                        for cand in scanned {
+                            ui.selectable_value(rel_path, cand.clone(), cand);
+                        }
+                    });
+            }
+            ui.add(
+                egui::TextEdit::singleline(rel_path)
+                    .hint_text(placeholder)
+                    .desired_width(150.0),
+            );
+        }
+        capsule_switch(ui, pal, enabled);
     });
 }
 
@@ -287,37 +311,22 @@ pub(super) fn draw_rpc_section(
                 }
             });
             if prof.rpc_policy == Some(ProfileRpcPolicy::PairedFallback) {
-                property_row(
-                    ui,
-                    pal,
-                    "Local Twin Profile",
-                    "Fallback profile used when Secondary is offline.",
-                    "",
-                    |ui| {
-                        let cur = meta
-                            .local_twins
-                            .iter()
-                            .find(|(id, _)| id == &prof.paired_local_profile_id)
-                            .map(|(_, n)| n.as_str())
-                            .unwrap_or("None");
-                        egui::ComboBox::from_id_salt("paired_twin_combo")
-                            .selected_text(cur)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut prof.paired_local_profile_id,
-                                    String::new(),
-                                    "None",
-                                );
-                                for (id, name) in &meta.local_twins {
-                                    ui.selectable_value(
-                                        &mut prof.paired_local_profile_id,
-                                        id.clone(),
-                                        name,
-                                    );
-                                }
-                            });
-                    },
-                );
+                property_row(ui, pal, "Local Twin Profile", "Fallback profile used when Secondary is offline.", "", |ui| {
+                    let cur = meta
+                        .local_twins
+                        .iter()
+                        .find(|(id, _)| id == &prof.paired_local_profile_id)
+                        .map(|(_, n)| n.as_str())
+                        .unwrap_or("None");
+                    egui::ComboBox::from_id_salt("paired_twin_combo")
+                        .selected_text(cur)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut prof.paired_local_profile_id, String::new(), "None");
+                            for (id, name) in &meta.local_twins {
+                                ui.selectable_value(&mut prof.paired_local_profile_id, id.clone(), name);
+                            }
+                        });
+                });
             }
         }
     });

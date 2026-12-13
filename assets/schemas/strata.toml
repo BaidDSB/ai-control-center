@@ -13,6 +13,7 @@ port_style = "port_only"
 model_flag = "--model"
 positional_model = false
 ctx_flag = "--max-context"
+mmproj_flag = "--mmproj"
 parallel_flag = "--parallel"
 default_check_endpoint = "/health"
 model_format = "json_or_gguf"
@@ -1458,4 +1459,31 @@ hint_tag = "[RAM]"
 cli_flag = "--no-api-key"
 kind = "bool"
 default = "false"
+omit_default = true
+[[sections]]
+title = "Vision Encoder (strata-vision)"
+default_open = false
+
+[[sections.options]]
+key = "vision_device"
+label = "Vision Device"
+tooltip = "Run strata-vision encoder on GPU (faster, ~700 MiB VRAM) or CPU (0 MiB VRAM)."
+kind = "select"
+cli_flag = "--vision-device"
+default = "gpu"
+options = ["gpu", "cpu"]
+hint_tag = "[VRAM]"
+omit_default = true
+
+[[sections.options]]
+key = "vision_max_tokens"
+label = "Max Image Tokens"
+tooltip = "Maximum vision tokens per image written into the strata-vision JSON config (default 1024)."
+kind = "int"
+cli_flag = "--vision-max-tokens"
+default = "1024"
+min = 128.0
+max = 8192.0
+step = 128.0
+hint_tag = "[VRAM]"
 omit_default = true
