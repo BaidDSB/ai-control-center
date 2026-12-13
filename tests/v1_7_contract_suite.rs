@@ -666,6 +666,9 @@ fn v19_secondary_peer_speed_roundtrips_with_legacy_compat() {
 
     let payload = NodeStatusPayload {
         mode: SecondaryMode::Peer,
+        vram_used_mib: 3100,
+        vram_total_mib: 4096,
+        llm_vram_mib: 2650,
         gen_state: "generating".to_string(),
         pp_tok_x10: Some(2845),
         tg_tok_x10: Some(512),
@@ -678,4 +681,20 @@ fn v19_secondary_peer_speed_roundtrips_with_legacy_compat() {
     assert_eq!(sp.phase, InferencePhase::Generating);
     assert!((sp.pp_tok_s.unwrap() - 284.5).abs() < 0.1);
     assert!((sp.tg_tok_s.unwrap() - 51.2).abs() < 0.1);
+}
+
+#[test]
+fn v19_llm_vram_descendant_pid_tree_walks_nested_children() {
+    use ai_control_center::runtime::{collect_descendant_pids, parse_nvidia_smi_apps_csv};
+
+    // llama-swap (100) -> wrapper (200) -> llama-server (300); unrelated app (999)
+    let edges = vec![(100, 1), (200, 100), (300, 200), (999, 1)];
+    let tree = collect_descendant_pids(&[100], &edges);
+    assert!(tree.contains(&100));
+    assert!(tree.contains(&200));
+    assert!(tree.contains(&300));
+    assert!(!tree.contains(&999));
+
+    let csv = "300, 5400\n999, 750\n";
+    assert_eq!(parse_nvidia_smi_apps_csv(csv, &tree), 5400);
 }

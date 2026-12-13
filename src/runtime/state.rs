@@ -145,6 +145,143 @@ pub fn active_backend_info() -> Option<TrackedProc> {
     state_lock().lock().ok().and_then(|g| g.backend.clone())
 }
 
+pub fn collect_descendant_pids(
+    root_pids: &[u32],
+    pid_parent_pairs: &[(u32, u32)],
+) -> std::collections::HashSet<u32> {
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for &(pid, ppid) in pid_parent_pairs {
+        if pid > 0 && ppid > 0 && pid != ppid {
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    for &r in root_pids {
+        if r > 0 && visited.insert(r) {
+            queue.push_back(r);
+        }
+    }
+    while let Some(cur) = queue.pop_front() {
+        if let Some(kids) = children.get(&cur) {
+            for &kid in kids {
+                if visited.insert(kid) {
+                    queue.push_back(kid);
+                }
+            }
+        }
+    }
+    visited
+}
+
+#[cfg(windows)]
+fn snapshot_process_parent_pairs() -> Vec<(u32, u32)> {
+    use std::ffi::c_void;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE: *mut c_void = (-1isize) as *mut c_void;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    let mut pairs = Vec::new();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap.is_null() || snap == INVALID_HANDLE {
+        return pairs;
+    }
+    let mut entry = ProcessEntry32W {
+        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0u16; 260],
+    };
+    if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+        loop {
+            pairs.push((entry.th32_process_id, entry.th32_parent_process_id));
+            if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe {
+        CloseHandle(snap);
+    }
+    pairs
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot_process_parent_pairs() -> Vec<(u32, u32)> {
+    let mut pairs = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return pairs;
+    };
+    for ent in entries.flatten() {
+        let fname = ent.file_name();
+        let Some(s) = fname.to_str() else { continue };
+        let Ok(pid) = s.parse::<u32>() else { continue };
+        if let Ok(stat) = std::fs::read_to_string(ent.path().join("stat"))
+            && let Some(rparen) = stat.rfind(')')
+            && let Some(after) = stat.get(rparen + 2..)
+            && let Some(ppid_str) = after.split_whitespace().nth(1)
+            && let Ok(ppid) = ppid_str.parse::<u32>()
+        {
+            pairs.push((pid, ppid));
+        }
+    }
+    pairs
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn snapshot_process_parent_pairs() -> Vec<(u32, u32)> {
+    Vec::new()
+}
+
+/// Returns all live PIDs belonging to tracked LLM engines (backend + child engines + RPC worker).
+pub fn active_llm_process_tree_pids() -> std::collections::HashSet<u32> {
+    let roots: Vec<u32> = state_lock()
+        .lock()
+        .map(|g| {
+            let mut r = Vec::new();
+            if let Some(ref b) = g.backend {
+                r.push(b.pid);
+            }
+            if let Some(ref rpc) = g.rpc_server {
+                r.push(rpc.pid);
+            }
+            r
+        })
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return std::collections::HashSet::new();
+    }
+    let pairs = snapshot_process_parent_pairs();
+    collect_descendant_pids(&roots, &pairs)
+}
+
 pub(crate) fn record_tracked(slot: TrackedSlot, proc_info: TrackedProc) {
     if let Ok(mut guard) = state_lock().lock() {
         *guard.slot_mut(slot) = Some(proc_info);

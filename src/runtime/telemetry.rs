@@ -45,6 +45,7 @@ impl GpuDeviceInfo {
 pub struct GpuVramInfo {
     pub used_mib: u64,
     pub total_mib: u64,
+    pub llm_vram_mib: u64,
     pub shared_used_mib: Option<u64>,
     pub shared_total_mib: Option<u64>,
     pub sys_ram_used_mib: Option<u64>,
@@ -91,6 +92,19 @@ impl GpuVramInfo {
             0.0
         } else {
             (self.used_mib as f64 / self.total_mib as f64).clamp(0.0, 1.0)
+        }
+    }
+
+    pub fn llm_gb(&self) -> f64 {
+        self.llm_vram_mib as f64 / 1024.0
+    }
+
+    pub fn llm_usage_ratio(&self) -> f64 {
+        let cap = self.pooled_total_mib();
+        if cap == 0 {
+            0.0
+        } else {
+            (self.llm_vram_mib as f64 / cap as f64).clamp(0.0, 1.0)
         }
     }
 
@@ -581,6 +595,7 @@ pub fn parse_nvidia_smi_csv(stdout: &str) -> Option<GpuVramInfo> {
     Some(GpuVramInfo {
         used_mib: first.used_mib,
         total_mib: first.total_mib,
+        llm_vram_mib: 0,
         shared_used_mib: None,
         shared_total_mib: None,
         sys_ram_used_mib: None,
@@ -588,6 +603,61 @@ pub fn parse_nvidia_smi_csv(stdout: &str) -> Option<GpuVramInfo> {
         name: first.name,
         devices,
     })
+}
+
+pub fn parse_pdh_instance_pid(instance_name: &str) -> Option<u32> {
+    let rest = instance_name.strip_prefix("pid_")?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().ok()
+}
+
+pub fn parse_nvidia_smi_apps_csv(
+    stdout: &str,
+    target_pids: &std::collections::HashSet<u32>,
+) -> u64 {
+    if target_pids.is_empty() {
+        return 0;
+    }
+    let mut sum = 0u64;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split(',').map(str::trim);
+        let Some(pid_s) = parts.next() else { continue };
+        let Some(mem_s) = parts.next() else { continue };
+        if let (Ok(pid), Ok(mib)) = (pid_s.parse::<u32>(), mem_s.parse::<u64>())
+            && target_pids.contains(&pid)
+        {
+            sum = sum.saturating_add(mib);
+        }
+    }
+    sum
+}
+
+fn probe_nvidia_smi_apps_mib(target_pids: &std::collections::HashSet<u32>) -> Option<u64> {
+    if target_pids.is_empty() {
+        return Some(0);
+    }
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args([
+        "--query-compute-apps=pid,used_gpu_memory",
+        "--format=csv,noheader,nounits",
+    ])
+    .stdin(Stdio::null())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Some(parse_nvidia_smi_apps_csv(&stdout, target_pids))
 }
 
 pub fn select_gpu_adapter_sample(
@@ -657,7 +727,10 @@ fn probe_windows_system_ram_mib() -> Option<(u64, u64)> {
 }
 
 #[cfg(windows)]
-fn probe_windows_pdh_gpu_memory_mib(hint_dedicated_mib: Option<u64>) -> Option<(u64, u64)> {
+fn probe_windows_pdh_gpu_memory_mib(
+    hint_dedicated_mib: Option<u64>,
+    llm_pids: &std::collections::HashSet<u32>,
+) -> Option<(u64, u64, u64)> {
     use std::collections::HashMap;
     use std::ffi::c_void;
 
@@ -782,11 +855,15 @@ fn probe_windows_pdh_gpu_memory_mib(hint_dedicated_mib: Option<u64>) -> Option<(
 
     let ded_path = to_wide_nul(r"\GPU Adapter Memory(*)\Dedicated Usage");
     let shd_path = to_wide_nul(r"\GPU Adapter Memory(*)\Shared Usage");
+    let proc_ded_path = to_wide_nul(r"\GPU Process Memory(*)\Dedicated Usage");
     let mut ded_counter: PdhHCounter = std::ptr::null_mut();
     let mut shd_counter: PdhHCounter = std::ptr::null_mut();
+    let mut proc_ded_counter: PdhHCounter = std::ptr::null_mut();
 
     let has_ded = unsafe { PdhAddEnglishCounterW(query, ded_path.as_ptr(), 0, &mut ded_counter) } == 0;
     let has_shd = unsafe { PdhAddEnglishCounterW(query, shd_path.as_ptr(), 0, &mut shd_counter) } == 0;
+    let has_proc_ded = !llm_pids.is_empty()
+        && unsafe { PdhAddEnglishCounterW(query, proc_ded_path.as_ptr(), 0, &mut proc_ded_counter) } == 0;
     if !has_ded && !has_shd {
         return None;
     }
@@ -805,9 +882,18 @@ fn probe_windows_pdh_gpu_memory_mib(hint_dedicated_mib: Option<u64>) -> Option<(
             by_adapter.entry(name).or_default().1 = mib;
         }
     }
+    let mut llm_ded_mib = 0u64;
+    if has_proc_ded {
+        for (inst_name, mib) in read_counter_array(proc_ded_counter) {
+            if parse_pdh_instance_pid(&inst_name).is_some_and(|p| llm_pids.contains(&p)) {
+                llm_ded_mib = llm_ded_mib.saturating_add(mib);
+            }
+        }
+    }
 
     let samples: Vec<(u64, u64)> = by_adapter.into_values().collect();
-    select_gpu_adapter_sample(&samples, hint_dedicated_mib)
+    let (ded, shd) = select_gpu_adapter_sample(&samples, hint_dedicated_mib)?;
+    Some((ded, shd, llm_ded_mib))
 }
 
 #[cfg(target_os = "linux")]
@@ -855,6 +941,7 @@ fn probe_linux_drm_gpu() -> Option<GpuVramInfo> {
             return Some(GpuVramInfo {
                 used_mib: used_m,
                 total_mib: total_m,
+                llm_vram_mib: 0,
                 shared_used_mib: gtt_used,
                 shared_total_mib: gtt_total,
                 sys_ram_used_mib: None,
@@ -870,6 +957,56 @@ fn probe_linux_drm_gpu() -> Option<GpuVramInfo> {
         }
     }
     None
+}
+
+#[cfg(target_os = "linux")]
+fn probe_linux_drm_pids_vram_mib(target_pids: &std::collections::HashSet<u32>) -> u64 {
+    if target_pids.is_empty() {
+        return 0;
+    }
+    let mut seen_clients = std::collections::HashSet::new();
+    let mut total_kib = 0u64;
+    for &pid in target_pids {
+        let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fdinfo")) else {
+            continue;
+        };
+        for ent in entries.flatten() {
+            let Ok(text) = std::fs::read_to_string(ent.path()) else {
+                continue;
+            };
+            let mut client_id: Option<String> = None;
+            let mut vram_kib: Option<u64> = None;
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("drm-client-id:") {
+                    client_id = Some(rest.trim().to_string());
+                } else if let Some(rest) = line.strip_prefix("drm-memory-vram:") {
+                    let mut toks = rest.split_whitespace();
+                    if let Some(num) = toks.next().and_then(|n| n.parse::<u64>().ok()) {
+                        let unit = toks.next().unwrap_or("KiB");
+                        let kib = if unit.eq_ignore_ascii_case("MiB") {
+                            num.saturating_mul(1024)
+                        } else if unit.eq_ignore_ascii_case("GiB") {
+                            num.saturating_mul(1024 * 1024)
+                        } else if unit.eq_ignore_ascii_case("B") {
+                            num / 1024
+                        } else {
+                            num
+                        };
+                        vram_kib = Some(kib);
+                    }
+                }
+            }
+            if let Some(kib) = vram_kib {
+                let key = client_id
+                    .map(|cid| format!("{pid}:{cid}"))
+                    .unwrap_or_else(|| format!("{pid}:{}", ent.file_name().to_string_lossy()));
+                if seen_clients.insert(key) {
+                    total_kib = total_kib.saturating_add(kib);
+                }
+            }
+        }
+    }
+    total_kib / 1024
 }
 
 fn probe_nvidia_smi() -> Option<GpuVramInfo> {
@@ -895,23 +1032,30 @@ fn probe_nvidia_smi() -> Option<GpuVramInfo> {
 
 pub fn probe_local_gpu_vram() -> Option<GpuVramInfo> {
     let mut info = probe_nvidia_smi();
+    let llm_pids = super::state::active_llm_process_tree_pids();
 
     #[cfg(windows)]
     {
         let sys_ram = probe_windows_system_ram_mib();
         let hint_ded = info.as_ref().map(|g| g.used_mib);
-        let pdh = probe_windows_pdh_gpu_memory_mib(hint_ded);
+        let pdh = probe_windows_pdh_gpu_memory_mib(hint_ded, &llm_pids);
         let shared_cap_mib = sys_ram.map(|(_, total)| total / 2);
 
         match (&mut info, pdh) {
-            (Some(gpu), Some((_, shared_used))) => {
+            (Some(gpu), Some((_, shared_used, pdh_llm))) => {
                 gpu.shared_used_mib = Some(shared_used);
                 gpu.shared_total_mib = shared_cap_mib;
+                gpu.llm_vram_mib = if pdh_llm > 0 || llm_pids.is_empty() {
+                    pdh_llm
+                } else {
+                    probe_nvidia_smi_apps_mib(&llm_pids).unwrap_or(0)
+                };
             }
-            (None, Some((ded_used, shared_used))) => {
+            (None, Some((ded_used, shared_used, pdh_llm))) => {
                 info = Some(GpuVramInfo {
                     used_mib: ded_used,
                     total_mib: 0,
+                    llm_vram_mib: pdh_llm,
                     shared_used_mib: Some(shared_used),
                     shared_total_mib: shared_cap_mib,
                     sys_ram_used_mib: None,
@@ -925,6 +1069,9 @@ pub fn probe_local_gpu_vram() -> Option<GpuVramInfo> {
                     }],
                 });
             }
+            (Some(gpu), None) if !llm_pids.is_empty() => {
+                gpu.llm_vram_mib = probe_nvidia_smi_apps_mib(&llm_pids).unwrap_or(0);
+            }
             _ => {}
         }
 
@@ -936,13 +1083,32 @@ pub fn probe_local_gpu_vram() -> Option<GpuVramInfo> {
 
     #[cfg(target_os = "linux")]
     {
-        if info.is_none() {
+        let had_nvidia = info.is_some();
+        if !had_nvidia {
             info = probe_linux_drm_gpu();
+        }
+        if let Some(gpu) = &mut info
+            && !llm_pids.is_empty()
+        {
+            gpu.llm_vram_mib = if had_nvidia {
+                probe_nvidia_smi_apps_mib(&llm_pids)
+                    .filter(|&m| m > 0)
+                    .unwrap_or_else(|| probe_linux_drm_pids_vram_mib(&llm_pids))
+            } else {
+                probe_linux_drm_pids_vram_mib(&llm_pids)
+            };
         }
         if let (Some(gpu), Some((ram_used, ram_total))) = (&mut info, probe_linux_meminfo_mib()) {
             gpu.sys_ram_used_mib = Some(ram_used);
             gpu.sys_ram_total_mib = Some(ram_total);
         }
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    if let Some(gpu) = &mut info
+        && !llm_pids.is_empty()
+    {
+        gpu.llm_vram_mib = probe_nvidia_smi_apps_mib(&llm_pids).unwrap_or(0);
     }
 
     info
@@ -1018,5 +1184,18 @@ mod tests {
         assert!((slots[0].prompt_per_second.unwrap() - 318.4).abs() < 0.1);
         assert!((slots[0].predicted_per_second.unwrap() - 61.2).abs() < 0.1);
         assert_eq!(encode_url_path_segment("Qwen 4 35B --RustingStrata"), "Qwen%204%2035B%20--RustingStrata");
+    }
+
+    #[test]
+    fn parses_pdh_instance_pid_and_nvidia_compute_apps_csv() {
+        assert_eq!(
+            parse_pdh_instance_pid("pid_14820_luid_0x00000000_0x00010a3b_phys_0"),
+            Some(14820)
+        );
+        assert_eq!(parse_pdh_instance_pid("luid_0x00000000_phys_0"), None);
+
+        let pids: std::collections::HashSet<u32> = [2000, 2001].into_iter().collect();
+        let csv = "1050, 420\n2000, 5120\n2001, 256\n3000, [N/A]\n";
+        assert_eq!(parse_nvidia_smi_apps_csv(csv, &pids), 5376);
     }
 }

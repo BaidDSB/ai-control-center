@@ -193,6 +193,7 @@ mod tests {
             mode: crate::config::SecondaryMode::Peer,
             vram_used_mib: 2150,
             vram_total_mib: 4096,
+            llm_vram_mib: 1780,
             shared_used_mib: Some(128),
             shared_total_mib: None,
             gpu_name: "GPU \"Mobile\" \\ Test".to_string(),
@@ -214,6 +215,7 @@ mod tests {
         // Backward compatibility: older Secondary JSON without speed fields still parses cleanly
         let legacy_json = r#"{"mode":"standby","vram_used_mib":100,"vram_total_mib":4096,"shared_used_mib":null,"shared_total_mib":null,"gpu_name":"GPU","loaded_model_alias":"","available_aliases":[],"rpc_locked":false,"peer_port":8080,"rpc_port":50052}"#;
         let legacy = NodeStatusPayload::from_json(legacy_json).expect("legacy status json");
+        assert_eq!(legacy.llm_vram_mib, 0);
         assert_eq!(legacy.gen_state, "");
         assert_eq!(legacy.pp_tok_x10, None);
         assert_eq!(legacy.tg_tok_x10, None);

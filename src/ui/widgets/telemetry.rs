@@ -371,7 +371,201 @@ fn ratio_semantic_color(ratio: f32, is_light: bool) -> egui::Color32 {
     }
 }
 
-/// Space-saving 2-line tabular monospace stack used automatically when Strip 2 narrows.
+fn llm_vram_color(llm_mib: u64, is_light: bool, muted: egui::Color32) -> egui::Color32 {
+    if llm_mib == 0 {
+        muted
+    } else if is_light {
+        egui::Color32::from_rgb(8, 120, 145)
+    } else {
+        egui::Color32::from_rgb(34, 211, 238)
+    }
+}
+
+/// Dual-bar VRAM meter inside a single horizontal slot: Total VRAM bar on top, LLM bar right below on the same scale.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dual_vram_meter(
+    ui: &mut egui::Ui,
+    pal: UiPalette,
+    total_label: &str,
+    total_value: &str,
+    total_ratio: f32,
+    llm_label: &str,
+    llm_value: &str,
+    llm_ratio: f32,
+    llm_mib: u64,
+    width: f32,
+    history: Option<&[f32]>,
+    hover_text: &str,
+) {
+    let clamped_tot = total_ratio.clamp(0.0, 1.0);
+    let clamped_llm = llm_ratio.clamp(0.0, 1.0);
+    let tot_bar_col = if clamped_tot >= 0.90 {
+        egui::Color32::from_rgb(244, 63, 94)
+    } else if clamped_tot >= 0.72 {
+        egui::Color32::from_rgb(245, 158, 11)
+    } else {
+        egui::Color32::from_rgb(16, 185, 129)
+    };
+    let llm_bar_col = if pal.is_light {
+        egui::Color32::from_rgb(8, 145, 178)
+    } else {
+        egui::Color32::from_rgb(34, 211, 238)
+    };
+    let llm_txt_col = llm_vram_color(llm_mib, pal.is_light, pal.muted);
+    let has_spark = history.is_some_and(|h| h.len() >= 2);
+    let total_h = if has_spark { 40.0 } else { 36.0 };
+
+    let resp = ui
+        .allocate_ui_with_layout(
+            egui::vec2(width, total_h),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+
+                // Row 1: Total VRAM label + value
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(total_label).size(9.8).color(pal.muted))
+                            .selectable(false),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(total_value)
+                                    .size(9.8)
+                                    .monospace()
+                                    .color(pal.text),
+                            )
+                            .selectable(false),
+                        );
+                    });
+                });
+
+                // Bar 1: Total VRAM (or rolling sparkline when enabled)
+                let bar1_h = if has_spark { 8.0 } else { 4.5 };
+                let (rect1, _) =
+                    ui.allocate_exact_size(egui::vec2(width, bar1_h), egui::Sense::hover());
+                if ui.is_rect_visible(rect1) {
+                    if let Some(samples) = history
+                        && samples.len() >= 2
+                    {
+                        ui.painter()
+                            .rect_filled(rect1, egui::CornerRadius::same(3), pal.well_bg);
+                        ui.painter().rect_stroke(
+                            rect1,
+                            egui::CornerRadius::same(3),
+                            egui::Stroke::new(1.0, pal.item_border),
+                            egui::StrokeKind::Inside,
+                        );
+                        let n = (samples.len() - 1) as f32;
+                        let base_y = rect1.bottom() - 1.0;
+                        let pts: Vec<egui::Pos2> = samples
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, &v)| {
+                                let x =
+                                    rect1.left() + 1.5 + (idx as f32 / n) * (rect1.width() - 3.0);
+                                let y = base_y - v.clamp(0.0, 1.0) * (rect1.height() - 2.0);
+                                egui::pos2(x, y)
+                            })
+                            .collect();
+                        ui.painter()
+                            .add(egui::Shape::line(pts, egui::Stroke::new(1.3, tot_bar_col)));
+                    } else {
+                        let track_fill = if pal.is_oled {
+                            egui::Color32::BLACK
+                        } else {
+                            pal.well_bg
+                        };
+                        ui.painter()
+                            .rect_filled(rect1, egui::CornerRadius::same(2), track_fill);
+                        ui.painter().rect_stroke(
+                            rect1,
+                            egui::CornerRadius::same(2),
+                            egui::Stroke::new(0.8, pal.item_border),
+                            egui::StrokeKind::Inside,
+                        );
+                        let inner_w = (rect1.width() - 2.0).max(0.0);
+                        let fill_w = (inner_w * clamped_tot)
+                            .max(if clamped_tot > 0.01 { 3.0 } else { 0.0 });
+                        if fill_w > 0.0 {
+                            let fill_rect = egui::Rect::from_min_size(
+                                egui::pos2(rect1.left() + 1.0, rect1.top() + 0.8),
+                                egui::vec2(fill_w.min(inner_w), (rect1.height() - 1.6).max(2.0)),
+                            );
+                            ui.painter().rect_filled(
+                                fill_rect,
+                                egui::CornerRadius::same(2),
+                                tot_bar_col,
+                            );
+                        }
+                    }
+                }
+
+                // Row 2: LLM label + value
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(llm_label).size(9.5).color(pal.muted))
+                            .selectable(false),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(llm_value)
+                                    .size(9.5)
+                                    .monospace()
+                                    .color(llm_txt_col),
+                            )
+                            .selectable(false),
+                        );
+                    });
+                });
+
+                // Bar 2: LLM VRAM on exact same scale as Total VRAM
+                let (rect2, _) =
+                    ui.allocate_exact_size(egui::vec2(width, 4.5), egui::Sense::hover());
+                if ui.is_rect_visible(rect2) {
+                    let track_fill = if pal.is_oled {
+                        egui::Color32::BLACK
+                    } else {
+                        pal.well_bg
+                    };
+                    ui.painter()
+                        .rect_filled(rect2, egui::CornerRadius::same(2), track_fill);
+                    ui.painter().rect_stroke(
+                        rect2,
+                        egui::CornerRadius::same(2),
+                        egui::Stroke::new(0.8, pal.item_border),
+                        egui::StrokeKind::Inside,
+                    );
+                    let inner_w = (rect2.width() - 2.0).max(0.0);
+                    let fill_w = if llm_mib > 0 {
+                        (inner_w * clamped_llm).max(3.0)
+                    } else {
+                        0.0
+                    };
+                    if fill_w > 0.0 {
+                        let fill_rect = egui::Rect::from_min_size(
+                            egui::pos2(rect2.left() + 1.0, rect2.top() + 0.8),
+                            egui::vec2(fill_w.min(inner_w), (rect2.height() - 1.6).max(2.0)),
+                        );
+                        ui.painter().rect_filled(
+                            fill_rect,
+                            egui::CornerRadius::same(2),
+                            llm_bar_col,
+                        );
+                    }
+                }
+            },
+        )
+        .response;
+
+    if !hover_text.is_empty() {
+        resp.on_hover_text(hover_text);
+    }
+}
+
+/// Space-saving 2- or 3-line tabular monospace stack used automatically when Strip 2 narrows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn telemetry_numbers_stack(
     ui: &mut egui::Ui,
@@ -379,6 +573,9 @@ pub(crate) fn telemetry_numbers_stack(
     top_label: &str,
     top_value: &str,
     top_ratio: f32,
+    mid_label: Option<&str>,
+    mid_value: Option<&str>,
+    mid_llm_mib: Option<u64>,
     bot_label: Option<&str>,
     bot_value: Option<&str>,
     bot_shared_mib: Option<u64>,
@@ -386,6 +583,7 @@ pub(crate) fn telemetry_numbers_stack(
     hover_text: &str,
 ) {
     let top_col = ratio_semantic_color(top_ratio.clamp(0.0, 1.0), pal.is_light);
+    let mid_col = llm_vram_color(mid_llm_mib.unwrap_or(0), pal.is_light, pal.muted);
     let bot_col = match bot_shared_mib {
         Some(m) if m >= 1536 => {
             if pal.is_light {
@@ -404,22 +602,33 @@ pub(crate) fn telemetry_numbers_stack(
         _ => pal.muted,
     };
 
+    let row_cnt = 1
+        + usize::from(mid_label.is_some() && mid_value.is_some())
+        + usize::from(bot_label.is_some() && bot_value.is_some());
+    let (h, font_sz, gap_y) = if row_cnt >= 3 {
+        (36.0, 9.5, 0.0)
+    } else {
+        (28.0, 10.0, 1.0)
+    };
+
     let resp = ui
         .allocate_ui_with_layout(
-            egui::vec2(width, 28.0),
+            egui::vec2(width, h),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.spacing_mut().item_spacing.y = gap_y;
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::Label::new(egui::RichText::new(top_label).size(10.0).color(pal.muted))
-                            .selectable(false),
+                        egui::Label::new(
+                            egui::RichText::new(top_label).size(font_sz).color(pal.muted),
+                        )
+                        .selectable(false),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(top_value)
-                                    .size(10.0)
+                                    .size(font_sz)
                                     .monospace()
                                     .color(top_col),
                             )
@@ -427,17 +636,40 @@ pub(crate) fn telemetry_numbers_stack(
                         );
                     });
                 });
+                if let (Some(ml), Some(mv)) = (mid_label, mid_value) {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(ml).size(font_sz).color(pal.muted),
+                            )
+                            .selectable(false),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(mv)
+                                        .size(font_sz)
+                                        .monospace()
+                                        .color(mid_col),
+                                )
+                                .selectable(false),
+                            );
+                        });
+                    });
+                }
                 if let (Some(bl), Some(bv)) = (bot_label, bot_value) {
                     ui.horizontal(|ui| {
                         ui.add(
-                            egui::Label::new(egui::RichText::new(bl).size(10.0).color(pal.muted))
-                                .selectable(false),
+                            egui::Label::new(
+                                egui::RichText::new(bl).size(font_sz).color(pal.muted),
+                            )
+                            .selectable(false),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(bv)
-                                        .size(10.0)
+                                        .size(font_sz)
                                         .monospace()
                                         .color(bot_col),
                                 )

@@ -9,7 +9,7 @@ use super::console::{console_notifier, llama_vp_id, owu_vp_id};
 use super::fonts::semibold_family;
 use super::nav::hamburger_toggle_button;
 use super::theme::UiPalette;
-use super::widgets::{ghost_badge, resolve_telemetry_density, speed_telemetry_stack, status_dot_pill, telemetry_meter, telemetry_numbers_stack, TelemetryDensity};
+use super::widgets::{dual_vram_meter, ghost_badge, resolve_telemetry_density, speed_telemetry_stack, status_dot_pill, telemetry_meter, telemetry_numbers_stack, TelemetryDensity};
 use super::{effective_app_title, ControlCenterApp};
 #[cfg(feature = "plus")]
 use crate::runtime::{launch_mcpo, start_companion_service, stop_companion_service, stop_tracked_mcpo};
@@ -482,7 +482,7 @@ impl ControlCenterApp {
                     // Compute responsive single-row telemetry density (Bars default -> auto NumbersOnly when tight)
                     let mut bars_needed_w = 78.0_f32; // Tools button + margins
                     if let Some(gpu) = &tele.gpu_vram {
-                        bars_needed_w += 144.0;
+                        bars_needed_w += 162.0;
                         if gpu.shared_used_mib.is_some() {
                             bars_needed_w += 140.0;
                         }
@@ -503,7 +503,7 @@ impl ControlCenterApp {
                         {
                             if let Some(rem) = self.current_remote_status() {
                                 if rem.vram_total_mib > 0 || rem.vram_used_mib > 0 {
-                                    bars_needed_w += 164.0;
+                                    bars_needed_w += 188.0;
                                     if rem.shared_used_mib.is_some() {
                                         bars_needed_w += 140.0;
                                     }
@@ -553,12 +553,19 @@ impl ControlCenterApp {
                         // PRIMARY CLUSTER: LOCAL GPU TELEMETRY + PRIMARY PP/TG
                         if let Some(gpu) = &tele.gpu_vram {
                             let extra_gpus = gpu.extra_active_gpus();
-                            let vram_prefix = if extra_gpus.is_empty() { "VRAM" } else { "GPU0" };
+                            let vram_prefix = if extra_gpus.is_empty() {
+                                "Total VRAM"
+                            } else {
+                                "GPU0 Total"
+                            };
                             let vram_val = if gpu.total_mib > 0 {
                                 format!("{:.1}/{:.1} GB", gpu.used_gb(), gpu.total_gb())
                             } else {
                                 format!("{:.1} GB", gpu.used_gb())
                             };
+                            let llm_val = format!("{:.1} GB", gpu.llm_gb());
+                            let llm_compact = format!("{:.1}G", gpu.llm_gb());
+                            let os_other_mib = gpu.pooled_used_mib().saturating_sub(gpu.llm_vram_mib);
                             let mut tip = if gpu.devices.len() > 1 {
                                 let mut lines = Vec::new();
                                 for d in &gpu.devices {
@@ -573,19 +580,35 @@ impl ControlCenterApp {
                                     ));
                                 }
                                 lines.push(format!(
-                                    "Pooled Local VRAM: {:.1} / {:.1} GB",
+                                    "Total VRAM: {:.1} / {:.1} GB",
                                     gpu.pooled_used_mib() as f64 / 1024.0,
                                     gpu.pooled_total_mib() as f64 / 1024.0
                                 ));
                                 lines.join("\n")
                             } else if gpu.total_mib > 0 {
                                 format!(
-                                    "{} — Dedicated: {} / {} MiB",
-                                    gpu.name, gpu.used_mib, gpu.total_mib
+                                    "{}\nTotal VRAM: {} / {} MiB ({:.1} / {:.1} GB)",
+                                    gpu.name,
+                                    gpu.used_mib,
+                                    gpu.total_mib,
+                                    gpu.used_gb(),
+                                    gpu.total_gb()
                                 )
                             } else {
-                                format!("{} — Dedicated: {} MiB", gpu.name, gpu.used_mib)
+                                format!(
+                                    "{}\nTotal VRAM: {} MiB ({:.1} GB)",
+                                    gpu.name,
+                                    gpu.used_mib,
+                                    gpu.used_gb()
+                                )
                             };
+                            tip.push_str(&format!(
+                                "\nLLM: {} MiB ({:.1} GB)\nOS / Other: {} MiB ({:.1} GB)",
+                                gpu.llm_vram_mib,
+                                gpu.llm_gb(),
+                                os_other_mib,
+                                os_other_mib as f64 / 1024.0
+                            ));
                             if let Some(su) = gpu.shared_used_mib {
                                 if let Some(st) = gpu.shared_total_mib.filter(|&v| v > 0) {
                                     tip.push_str(&format!("\nShared GPU: {su} / {st} MiB"));
@@ -621,10 +644,13 @@ impl ControlCenterApp {
                                     vram_prefix,
                                     &compact_vram,
                                     gpu.usage_ratio() as f32,
+                                    Some("LLM"),
+                                    Some(&llm_compact),
+                                    Some(gpu.llm_vram_mib),
                                     compact_shd.as_ref().map(|_| "Shd"),
                                     compact_shd.as_deref(),
                                     gpu.shared_used_mib,
-                                    112.0,
+                                    130.0,
                                     &tip,
                                 );
                                 for d in extra_gpus {
@@ -643,6 +669,9 @@ impl ControlCenterApp {
                                         None,
                                         None,
                                         None,
+                                        None,
+                                        None,
+                                        None,
                                         86.0,
                                         &tip,
                                     );
@@ -653,13 +682,17 @@ impl ControlCenterApp {
                                 } else {
                                     None
                                 };
-                                telemetry_meter(
+                                dual_vram_meter(
                                     ui,
                                     pal,
                                     vram_prefix,
                                     &vram_val,
                                     gpu.usage_ratio() as f32,
-                                    138.0,
+                                    "LLM",
+                                    &llm_val,
+                                    gpu.llm_usage_ratio() as f32,
+                                    gpu.llm_vram_mib,
+                                    156.0,
                                     vram_hist,
                                     &tip,
                                 );

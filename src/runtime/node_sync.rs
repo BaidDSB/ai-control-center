@@ -18,6 +18,7 @@ pub struct NodeStatusPayload {
     pub mode: SecondaryMode,
     pub vram_used_mib: u64,
     pub vram_total_mib: u64,
+    pub llm_vram_mib: u64,
     pub shared_used_mib: Option<u64>,
     pub shared_total_mib: Option<u64>,
     pub gpu_name: String,
@@ -39,6 +40,7 @@ impl Default for NodeStatusPayload {
             mode: SecondaryMode::Standby,
             vram_used_mib: 0,
             vram_total_mib: 0,
+            llm_vram_mib: 0,
             shared_used_mib: None,
             shared_total_mib: None,
             gpu_name: String::new(),
@@ -90,7 +92,7 @@ impl NodeStatusPayload {
             .collect();
         format!(
             concat!(
-                "{{\"mode\":\"{}\",\"vram_used_mib\":{},\"vram_total_mib\":{},",
+                "{{\"mode\":\"{}\",\"vram_used_mib\":{},\"vram_total_mib\":{},\"llm_vram_mib\":{},",
                 "\"shared_used_mib\":{},\"shared_total_mib\":{},\"gpu_name\":\"{}\",",
                 "\"loaded_model_alias\":\"{}\",\"available_aliases\":[{}],",
                 "\"rpc_locked\":{},\"peer_port\":{},\"rpc_port\":{},",
@@ -100,6 +102,7 @@ impl NodeStatusPayload {
             self.mode.as_str(),
             self.vram_used_mib,
             self.vram_total_mib,
+            self.llm_vram_mib,
             opt_u64(self.shared_used_mib),
             opt_u64(self.shared_total_mib),
             json_escape(&self.gpu_name),
@@ -126,6 +129,7 @@ impl NodeStatusPayload {
             mode,
             vram_used_mib: extract_json_u64(raw, "vram_used_mib").unwrap_or(0),
             vram_total_mib: extract_json_u64(raw, "vram_total_mib").unwrap_or(0),
+            llm_vram_mib: extract_json_u64(raw, "llm_vram_mib").unwrap_or(0),
             shared_used_mib: extract_json_u64(raw, "shared_used_mib"),
             shared_total_mib: extract_json_u64(raw, "shared_total_mib"),
             gpu_name: extract_json_string(raw, "gpu_name").unwrap_or_default(),

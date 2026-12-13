@@ -4157,6 +4157,7 @@ impl ControlCenterApp {
                 if let Some(ref gpu) = tele.gpu_vram {
                     st.status.vram_used_mib = gpu.pooled_used_mib();
                     st.status.vram_total_mib = gpu.pooled_total_mib();
+                    st.status.llm_vram_mib = gpu.llm_vram_mib;
                     st.status.shared_used_mib = gpu.shared_used_mib;
                     st.status.shared_total_mib = gpu.shared_total_mib;
                     st.status.gpu_name = gpu.name.clone();
