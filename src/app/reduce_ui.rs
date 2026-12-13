@@ -104,6 +104,10 @@ pub(super) fn handle_ui_action(state: &mut AppState, action: AppAction) {
             state.session_initial_pid.remove(&set_id);
             state.status_msg = "Reset session 1st startup model to saved default.".to_string();
         }
+        AppAction::SetUiStyle(style) => {
+            state.cfg.ui.ui_style = style;
+            state.status_msg = format!("Switched UI style to {}.", style.label());
+        }
         AppAction::SetTheme(mode) => {
             state.cfg.ui.theme_mode = mode;
             state.cfg.ui.theme_user_selected = true;

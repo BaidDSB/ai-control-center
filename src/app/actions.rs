@@ -4,7 +4,7 @@
 //! INVARIANTS: Pure data enum; UI views push actions into `Vec<AppAction>` instead of mutating state directly.
 //! TESTS: tests/app_tests.rs
 
-use crate::config::{RpcBackendKind, ThemeMode};
+use crate::config::{RpcBackendKind, ThemeMode, UiStyle};
 
 /// Top-level workspace pages selectable from the collapsible Hamburger drawer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -61,6 +61,7 @@ pub enum AppAction {
     ResetSessionFirst(String),
 
     // --- Theme & Global Timer ---
+    SetUiStyle(UiStyle),
     SetTheme(ThemeMode),
     FollowSystemTheme,
     SetThemeAccent { mode: ThemeMode, rgb: [u8; 3] },

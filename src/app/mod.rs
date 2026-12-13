@@ -39,7 +39,7 @@ pub fn dispatch_action(state: &mut AppState, action: AppAction) {
         | AppAction::SelectProfile { .. }
         | AppAction::PromoteSessionFirst { .. }
         | AppAction::ResetSessionFirst(_)
-        | AppAction::SetTheme(_)
+        | AppAction::SetUiStyle(_) | AppAction::SetTheme(_)
         | AppAction::FollowSystemTheme
         | AppAction::SetThemeAccent { .. }
         | AppAction::SetAutoUnload { .. }

@@ -36,4 +36,4 @@ pub use opencode::{
 pub use portable::PortableProfileBundle;
 pub use routing::{RoutingMode, RoutingSet, SwapGroup, SwapPeer, extract_normalized_host};
 pub use store::{CONFIG_FILENAME, default_starter_config, load_config, save_config};
-pub use ui_prefs::{ThemeMode, UiPrefs, format_mm_ss, parse_mm_ss};
+pub use ui_prefs::{ThemeMode, UiStyle, UiPrefs, format_mm_ss, parse_mm_ss};

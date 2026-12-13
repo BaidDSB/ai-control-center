@@ -36,7 +36,7 @@ impl ControlCenterShell {
     fn sync_palette(&mut self, ctx: &egui::Context) -> Palette {
         let mode = self.state.cfg.ui.effective_theme();
         let accent = self.state.cfg.ui.accent_for(mode);
-        let pal = Palette::for_theme(mode, accent);
+        let pal = Palette::for_style(mode, accent, self.state.cfg.ui.ui_style, self.state.edit_mode);
         if self.applied_palette != Some(pal) {
             apply_palette_to_ctx(ctx, &pal);
             self.applied_palette = Some(pal);

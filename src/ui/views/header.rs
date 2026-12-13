@@ -6,7 +6,7 @@
 
 use super::header_telemetry::draw_telemetry_strip;
 use crate::app::{AppAction, AppState};
-use crate::config::RoutingMode;
+use crate::config::{RoutingMode, UiStyle};
 use crate::ui::kit::{
     MiniIcon, Palette, hero_button, mini_icon_button, pill_badge, strip_button,
 };
@@ -138,6 +138,14 @@ fn draw_control_strip(
                 actions.push(AppAction::ToggleDrawer);
             }
 
+            let is_classic = state.cfg.ui.ui_style == UiStyle::Classic19;
+            let style_lbl = if is_classic { "1.9" } else { "2.0" };
+            if strip_button(ui, pal, style_lbl, is_classic)
+                .on_hover_text("Quick-toggle UI look: Classic 1.9 <-> Modern 2.0")
+                .clicked()
+            {
+                actions.push(AppAction::SetUiStyle(state.cfg.ui.ui_style.toggle()));
+            }
             if strip_button(ui, pal, "Edit", state.edit_mode)
                 .on_hover_text("Toggle Stealth Edit Mode (Ctrl+E)")
                 .clicked()

@@ -5,7 +5,7 @@
 //! TESTS: tests/arch_guards.rs
 
 use crate::app::{AppAction, AppState};
-use crate::config::ThemeMode;
+use crate::config::{ThemeMode, UiStyle};
 use crate::ui::kit::{
     ACCENT_SWATCHES, Palette, capsule_switch, property_row, rgb_to_color32, section_disclosure,
     segmented_control, strip_button,
@@ -34,6 +34,27 @@ pub fn draw_appearance(
             let active_mode = state.cfg.ui.effective_theme();
 
             section_disclosure(ui, pal, "app_theme_sec", "Surface Theme & Accent", None, true, |ui| {
+                property_row(
+                    ui,
+                    pal,
+                    "UI Style",
+                    "Switch live between Classic 1.9 (pure #000000 OLED, compact density) and Modern 2.0.",
+                    "",
+                    |ui| {
+                        let mut style = state.cfg.ui.ui_style;
+                        if segmented_control(
+                            ui,
+                            pal,
+                            &mut style,
+                            &[
+                                (UiStyle::Classic19, "Classic 1.9"),
+                                (UiStyle::Modern20, "Modern 2.0"),
+                            ],
+                        ) {
+                            actions.push(AppAction::SetUiStyle(style));
+                        }
+                    },
+                );
                 property_row(
                     ui,
                     pal,

@@ -44,3 +44,19 @@ fn decode_icon_bytes_decodes_valid_png_and_rejects_corrupt_data() {
 
     assert!(decode_icon_bytes(b"not-a-valid-image").is_none());
 }
+#[test]
+fn classic_19_oled_keeps_all_surfaces_pure_black() {
+    use ai_control_center::config::{ThemeMode, UiStyle};
+    use ai_control_center::ui::kit::Palette;
+    use eframe::egui::Color32;
+
+    for edit in [false, true] {
+        let p = Palette::for_style(ThemeMode::OledBlack, [139, 92, 246], UiStyle::Classic19, edit);
+        assert_eq!(p.bg_canvas, Color32::BLACK);
+        assert_eq!(p.bg_panel, Color32::BLACK);
+        assert_eq!(p.bg_card, Color32::BLACK);
+        assert_eq!(p.bg_recessed, Color32::BLACK);
+        assert_eq!(p.bg_hover, Color32::BLACK);
+        assert_eq!(p.bg_active, Color32::BLACK);
+    }
+}

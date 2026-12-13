@@ -1,5 +1,5 @@
 //! MODULE: src/config/ui_prefs.rs
-//! OWNS: Surface theme modes, per-theme accent colors, global auto-unload timer, and desktop prefs.
+//! OWNS: Surface theme modes, UI style presets (Classic 1.9 / Modern 2.0), accents, and desktop prefs.
 //! DEPENDS_ON: platform::detect_os_prefers_light_theme, serde
 //! INVARIANTS: Every field uses #[serde(default)]; OLED/Grey/Light each retain independent accents.
 //! TESTS: tests/config_tests.rs
@@ -10,6 +10,31 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_ACCENT_OLED: [u8; 3] = [56, 189, 248];
 pub const DEFAULT_ACCENT_GREY: [u8; 3] = [96, 165, 250];
 pub const DEFAULT_ACCENT_LIGHT: [u8; 3] = [29, 78, 216];
+
+/// Visual presentation preset allowing live switching between the v1.9.0 and v2.0.0 looks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiStyle {
+    Classic19,
+    #[default]
+    Modern20,
+}
+
+impl UiStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic19 => "Classic 1.9",
+            Self::Modern20 => "Modern 2.0",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Classic19 => Self::Modern20,
+            Self::Modern20 => Self::Classic19,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +68,7 @@ impl ThemeMode {
 #[serde(default)]
 pub struct UiPrefs {
     pub app_title: String,
+    pub ui_style: UiStyle,
     pub theme_mode: ThemeMode,
     pub theme_user_selected: bool,
     pub accent_oled_rgb: [u8; 3],
@@ -59,6 +85,7 @@ impl Default for UiPrefs {
     fn default() -> Self {
         Self {
             app_title: String::new(),
+            ui_style: UiStyle::Modern20,
             theme_mode: ThemeMode::OledBlack,
             theme_user_selected: false,
             accent_oled_rgb: DEFAULT_ACCENT_OLED,
