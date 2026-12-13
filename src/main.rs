@@ -1,3 +1,9 @@
+//! MODULE: src/main.rs
+//! OWNS: Public Core / Plus binary entrypoint.
+//! DEPENDS_ON: ai_control_center
+//! INVARIANTS: Must keep windows_subsystem = "windows" in release builds; no business logic here.
+//! TESTS: tests/arch_guards.rs
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> eframe::Result<()> {

@@ -1,30 +1,27 @@
-pub mod config;
-pub mod platform;
-pub mod runtime;
-pub mod ui;
+//! MODULE: src/lib.rs
+//! OWNS: Public crate root, module exports, and Tier-3 Personal `AppPatch` contract.
+//! DEPENDS_ON: platform
+//! INVARIANTS: Zero personal paths/IPs/hardware in public crate; version comes from CARGO_PKG_VERSION.
+//! TESTS: tests/arch_guards.rs
 
-use config::{LaunchAdapterFn, LegacyMigratorFn, StackConfig};
+pub mod platform;
 
 /// Overlay hook allowing a private crate (Tier 3: Personal) to inject defaults,
 /// branding, hardware hints, embedded fallback help.md, and custom icon bytes
-/// without adding any personal data to the public Core / Plus repository.
+/// without putting any personal data into the public Core / Plus repository.
 #[derive(Clone, Default)]
 pub struct AppPatch {
     pub app_title: Option<String>,
     pub version_label: Option<String>,
     pub hardware_hint_label: Option<String>,
     pub default_rpc_endpoint: Option<String>,
-    pub default_config_fn: Option<fn() -> StackConfig>,
-    pub post_load_fn: Option<fn(&mut StackConfig)>,
-    pub legacy_migrator_fn: Option<LegacyMigratorFn>,
     pub embedded_help_md: Option<&'static str>,
     pub embedded_icon_bytes: Option<&'static [u8]>,
-    pub launch_adapter_fn: Option<LaunchAdapterFn>,
 }
 
 impl AppPatch {
     pub fn tier_name(&self) -> &'static str {
-        if self.default_config_fn.is_some() {
+        if self.embedded_icon_bytes.is_some() || self.embedded_help_md.is_some() {
             "Personal"
         } else if cfg!(feature = "plus") {
             "Plus"
@@ -52,5 +49,7 @@ impl AppPatch {
     }
 }
 
-pub use ui as app;
-pub use ui::run_app;
+/// Phase-1 placeholder entrypoint; wired to the `eframe` UI shell in Phase 4/5.
+pub fn run_app(_patch: AppPatch) -> eframe::Result<()> {
+    Ok(())
+}

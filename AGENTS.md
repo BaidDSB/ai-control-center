@@ -1,17 +1,20 @@
-# AGENTS.md - AI Control Center Repository Guide
+# AGENTS.md — AI Control Center v2.0.0 Engineering Guide
 
-Read `REPO_INDEX.toml` first before scanning source files. It lists every module, line count, change route, invariant, and build/test command in a compact token budget.
+Read `REPO_INDEX.toml` first before opening source files. Every `.rs` file in `src/` starts with a 5-line `//!` machine header (`MODULE`, `OWNS`, `DEPENDS_ON`, `INVARIANTS`, `TESTS`) and is capped at **350 lines** (enforced by `tests/arch_guards.rs`).
 
-## Architecture (3-Tier Overlay)
-- **Tier 1 (Core, public):** Default Cargo build (`cargo build --release`). Multi-engine launcher, `llama-swap.yaml` / `models.ini` generation, Simple <-> Advanced two-way sync, live `engine_schemas.toml`, GPU telemetry.
-- **Tier 2 (Plus, public):** `--features plus`. Adds `mcpo`, companion services, quick scripts, and Primary <-> Secondary LAN orchestration (`node_sync.rs`, remote VRAM/Shared telemetry bars, Peer/RPC switching).
-- **Tier 3 (Personal, private external crate):** Depends on `ai-control-center` with `features = ["plus"]` and injects branding, defaults, embedded assets, and custom launch adapters via `AppPatch` in `src/lib.rs`. Never place personal paths, LAN IPs, hostnames, or hardware specs in this public repository.
+## Architecture (3-Tier Clean v2.0.0)
+- **Tier 1 (Core, public):** Default Cargo build (`cargo build --release`).
+- **Tier 2 (Plus, public):** `--features plus`. Adds `mcpo`, companion services, quick scripts, Help drawer, and Primary <-> Secondary LAN orchestration.
+- **Tier 3 (Personal, private external crate):** Depends on `ai-control-center` with `features = ["plus"]` and injects defaults/assets/adapters via `AppPatch` in `src/lib.rs`. Never commit personal paths, LAN IPs, or hardware names to this public repository.
 
-## Fast Operating Workflow
-1. Look up your task under `[[change_routes]]` in `REPO_INDEX.toml` to open only the 1-3 relevant files.
-2. Respect every rule in `[invariants]` (`REPO_INDEX.toml`) - especially `#[serde(default)]` on new config fields, Rust 2024 reserved `gen`, `Path::join` in tests for Linux CI, and strict `0.0%` idle CPU (no constant `request_repaint()`).
-3. When bumping the app version: update `version = "X.Y.Z"` in `Cargo.toml` (and in any downstream overlay crate's `Cargo.toml`) plus `CHANGELOG.md`. Every in-app version string reads `env!("CARGO_PKG_VERSION")` dynamically via `AppPatch::effective_version()`.
-4. Always pass all four verification checks before committing:
+## Mandatory Rules (Checked by `tests/arch_guards.rs`)
+1. Every `.rs` file under `src/` must stay `<= 350` lines and carry the 5-line `//!` machine header.
+2. Whenever you add, rename, or remove any file under `src/`, update `REPO_INDEX.toml` in the same commit.
+3. Keep direct dependencies in `Cargo.toml` at `<= 5` (`eframe`, `serde`, `toml`, `rfd`, `image`).
+4. Never use `gen` as an identifier (reserved keyword in Rust 2024).
+5. Always use `Path::join` in tests so Linux (`ubuntu-24.04`) and Windows pass identically.
+6. Zero unconditional `request_repaint()` calls (`0.0%` idle CPU target).
+7. Pass all four checks before committing:
    - `cargo clippy --all-targets -- -D warnings`
    - `cargo clippy --all-targets --features plus -- -D warnings`
    - `cargo test`
