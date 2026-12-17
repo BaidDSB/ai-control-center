@@ -1,0 +1,563 @@
+# Built-in engine schema: llama.cpp (llama_cpp)
+# Edit this file or the user copy in engine_schemas.toml.
+
+schema_id = "llama_cpp"
+display_name = "llama.cpp"
+supports_rpc = true
+uses_llama_cpp_inspector = true
+port_style = "host_and_port"
+model_flag = "-m"
+positional_model = false
+ctx_flag = "-c"
+mmproj_flag = "--mmproj"
+mtp_flag = "--model-draft"
+parallel_flag = "--parallel"
+default_check_endpoint = "/health"
+model_format = "gguf"
+
+[[sections]]
+title = "Hardware, VRAM Split & MoE Cache"
+default_open = true
+
+[[sections.options]]
+key = "ngl"
+label = "GPU Layers (-ngl)"
+tooltip = "Number of layers offloaded to GPU (-1 = auto, 999 = all layers)."
+hint_tag = "[VRAM]"
+cli_flag = "-ngl"
+aliases = ["--gpu-layers", "--n-gpu-layers"]
+kind = "int"
+default = "-1"
+min = -1.0
+max = 999.0
+omit_default = true
+
+[[sections.options]]
+key = "fit_mode"
+label = "Auto-Fit (-fit)"
+tooltip = "Auto-trims context/layers to avoid OOM; set off to lock exact -c and -ngl."
+hint_tag = "[VRAM]"
+cli_flag = "-fit"
+aliases = ["--fit"]
+kind = "select"
+options = ["default", "on", "off"]
+default = "default"
+omit_default = true
+
+[[sections.options]]
+key = "fit_target_mib"
+label = "Fit Margin (MiB)"
+tooltip = "VRAM headroom reserved when Auto-Fit is on (--fit-target)."
+hint_tag = "[VRAM]"
+cli_flag = "--fit-target"
+kind = "int"
+default = "0"
+min = 0.0
+max = 4096.0
+omit_default = true
+
+[[sections.options]]
+key = "all_moe_cpu"
+label = "All MoE to CPU (-cmoe)"
+tooltip = "Offloads all MoE expert tensors (including MTP layer) to system RAM."
+hint_tag = "[VRAM]"
+cli_flag = "-cmoe"
+aliases = ["--cpu-moe"]
+kind = "bool"
+default = "false"
+omit_default = true
+requires_model_cap = "moe"
+
+[[sections.options]]
+key = "n_cpu_moe"
+label = "CPU MoE Layers (--n-cpu-moe)"
+tooltip = "Exact number of MoE layers kept on CPU RAM (0 = off; keeps MTP block on GPU when < total)."
+hint_tag = "[VRAM]"
+cli_flag = "--n-cpu-moe"
+aliases = ["-ncmoe"]
+kind = "int"
+default = "0"
+min = 0.0
+max = 99.0
+omit_default = true
+requires_model_cap = "moe"
+
+[[sections.options]]
+key = "moe_cache_mib"
+label = "MoE Cache (MiB)"
+tooltip = "Dynamic GPU VRAM cache for hot MoE experts (0 = disabled)."
+hint_tag = "[Speed]"
+cli_flag = "--moe-cache-mib"
+kind = "int"
+default = "0"
+min = 0.0
+max = 6144.0
+omit_default = true
+requires_model_cap = "moe"
+
+[[sections.options]]
+key = "moe_cache_cpu_share"
+label = "MoE CPU Share"
+tooltip = "Fraction of MoE cache misses computed on CPU instead of PCIe upload (e.g. 0.95)."
+hint_tag = "[Speed]"
+cli_flag = "--moe-cache-cpu-share"
+kind = "float"
+default = "0.0"
+min = 0.0
+max = 1.0
+step = 0.05
+omit_default = true
+requires_model_cap = "moe"
+
+[[sections.options]]
+key = "n_cpu_ffn"
+label = "Dense CPU FFN (-ncffn)"
+tooltip = "Offloads dense FFN blocks to system RAM while keeping attention on GPU (0 = off)."
+hint_tag = "[VRAM]"
+cli_flag = "-ncffn"
+aliases = ["--n-cpu-ffn"]
+kind = "int"
+default = "0"
+min = 0.0
+max = 99.0
+omit_default = true
+
+[[sections]]
+title = "Context & KV Cache"
+default_open = true
+
+[[sections.options]]
+key = "cache_type_k"
+label = "KV Key Type (-ctk)"
+tooltip = "Quantization format for attention K cache (f16/q8_0 = sharp, q4_0/iq4_nl = compact)."
+hint_tag = "[VRAM]"
+cli_flag = "-ctk"
+aliases = ["--cache-type-k"]
+kind = "select"
+options = ["default", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "iq4_nl", "turbo4", "turbo3", "turbo2"]
+default = "default"
+omit_default = true
+
+[[sections.options]]
+key = "cache_type_v"
+label = "KV Value Type (-ctv)"
+tooltip = "Quantization format for attention V cache."
+hint_tag = "[VRAM]"
+cli_flag = "-ctv"
+aliases = ["--cache-type-v"]
+kind = "select"
+options = ["default", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "iq4_nl", "turbo4", "turbo3", "turbo2"]
+default = "default"
+omit_default = true
+
+[[sections.options]]
+key = "no_kv_offload"
+label = "CPU KV Cache (-nkvo)"
+tooltip = "Keeps KV cache in system RAM instead of VRAM (avoid over LAN RPC)."
+hint_tag = "[VRAM]"
+cli_flag = "-nkvo"
+aliases = ["--no-kv-offload"]
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "kv_unified"
+label = "Unified KV (-kvu)"
+tooltip = "Shares one unified KV buffer across parallel slots."
+hint_tag = "[VRAM]"
+cli_flag = "-kvu"
+aliases = ["--kv-unified"]
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "swa_full"
+label = "Full SWA (--swa-full)"
+tooltip = "Retains expired sliding-window tokens for faster turn edits (uses more VRAM)."
+hint_tag = "[Speed]"
+cli_flag = "--swa-full"
+kind = "bool"
+default = "false"
+omit_default = true
+requires_model_cap = "swa"
+
+[[sections.options]]
+key = "ctx_checkpoints"
+label = "Context Checkpoints"
+tooltip = "Saved recurrent/DeltaNet state snapshots for instant edits (-1 = default, 0 = off for LAN RPC)."
+hint_tag = "[Speed]"
+cli_flag = "--ctx-checkpoints"
+kind = "int"
+default = "-1"
+min = -1.0
+max = 64.0
+omit_default = true
+requires_model_cap = "recurrent"
+
+[[sections.options]]
+key = "cache_ram_mib"
+label = "Prompt Cache RAM (MiB)"
+tooltip = "RAM budget for prompt prefix cache (-1 = default, 0 = disabled)."
+hint_tag = "[RAM]"
+cli_flag = "--cache-ram"
+kind = "int"
+default = "-1"
+min = -1.0
+max = 16384.0
+omit_default = true
+
+[[sections]]
+title = "Reasoning, Speculative & Throughput"
+default_open = false
+
+[[sections.options]]
+key = "reasoning_effort"
+label = "Reasoning Effort"
+tooltip = "Native --reasoning-effort level for reasoning models."
+hint_tag = "[Quality]"
+cli_flag = "--reasoning-effort"
+kind = "select"
+options = ["default", "off", "low", "medium", "high", "xhigh"]
+default = "default"
+omit_default = true
+requires_model_cap = "reasoning"
+
+[[sections.options]]
+key = "reasoning_format"
+label = "Reasoning Format"
+tooltip = "How thinking tags are exposed to chat frontends (deepseek = collapsible thoughts)."
+hint_tag = "[Quality]"
+cli_flag = "--reasoning-format"
+kind = "select"
+options = ["default", "deepseek", "none"]
+default = "default"
+omit_default = true
+requires_model_cap = "reasoning"
+
+[[sections.options]]
+key = "reasoning_preserve"
+label = "Preserve Thinking"
+tooltip = "Keeps prior <think> blocks in history for KV prefix reuse and tool chains."
+hint_tag = "[Quality]"
+cli_flag = "--reasoning-preserve"
+kind = "bool"
+default = "false"
+omit_default = true
+requires_model_cap = "reasoning"
+
+[[sections.options]]
+key = "spec_type"
+label = "Speculative Mode"
+tooltip = "draft-mtp uses baked MTP head; ngram-* uses zero-VRAM text matching."
+hint_tag = "[Speed]"
+cli_flag = "--spec-type"
+kind = "select"
+options = ["off", "draft-mtp", "ngram-simple", "ngram-mod"]
+default = "off"
+omit_default = true
+
+[[sections.options]]
+key = "spec_draft_max"
+label = "Draft Max Tokens"
+tooltip = "Maximum draft tokens per verification step (0 = omit)."
+hint_tag = "[Speed]"
+cli_flag = "--spec-draft-n-max"
+kind = "int"
+default = "0"
+min = 0.0
+max = 16.0
+omit_default = true
+
+[[sections.options]]
+key = "spec_draft_p_min"
+label = "Draft Min-P"
+tooltip = "Minimum draft token probability threshold (0.0 = omit)."
+hint_tag = "[Speed]"
+cli_flag = "--spec-draft-p-min"
+kind = "float"
+default = "0.0"
+min = 0.0
+max = 0.99
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "flash_attn"
+label = "Flash Attention (-fa)"
+tooltip = "Required 'on' for quantized KV caches and fast long-context attention."
+hint_tag = "[Speed]"
+cli_flag = "-fa"
+aliases = ["--flash-attn"]
+kind = "select"
+options = ["default", "on", "off", "auto"]
+default = "on"
+omit_default = false
+
+[[sections.options]]
+key = "load_mode"
+label = "Load Mode (-lm)"
+tooltip = "Weight loading strategy (none avoids OS mmap churn; mmap is fastest to start)."
+hint_tag = "[RAM]"
+cli_flag = "-lm"
+aliases = ["--load-mode"]
+kind = "select"
+options = ["auto", "none", "mmap", "mlock", "dio"]
+default = "auto"
+omit_default = true
+
+[[sections.options]]
+key = "batch_size"
+label = "Batch Size (-b)"
+tooltip = "Logical prompt-processing batch size (0 = engine default)."
+hint_tag = "[Speed]"
+cli_flag = "-b"
+aliases = ["--batch-size"]
+kind = "int"
+default = "0"
+min = 0.0
+max = 8192.0
+omit_default = true
+
+[[sections.options]]
+key = "ubatch_size"
+label = "uBatch Size (-ub)"
+tooltip = "Physical micro-batch size; lower (256-512) reduces compute scratch VRAM (0 = default)."
+hint_tag = "[VRAM]"
+cli_flag = "-ub"
+aliases = ["--ubatch-size"]
+kind = "int"
+default = "0"
+min = 0.0
+max = 4096.0
+omit_default = true
+
+[[sections.options]]
+key = "threads"
+label = "Decode Threads (-t)"
+tooltip = "CPU threads during token generation (set to physical core count; 0 = auto)."
+hint_tag = "[Speed]"
+cli_flag = "-t"
+aliases = ["--threads"]
+kind = "int"
+default = "0"
+min = 0.0
+max = 64.0
+omit_default = true
+
+[[sections.options]]
+key = "threads_batch"
+label = "Prefill Threads (-tb)"
+tooltip = "CPU threads during prompt processing (set to logical thread count; 0 = omit)."
+hint_tag = "[Speed]"
+cli_flag = "-tb"
+aliases = ["--threads-batch"]
+kind = "int"
+default = "0"
+min = 0.0
+max = 64.0
+omit_default = true
+
+[[sections.options]]
+key = "jinja"
+label = "Jinja Templates (--jinja)"
+tooltip = "Enables modern chat and tool-calling Jinja templates."
+hint_tag = "[Quality]"
+cli_flag = "--jinja"
+kind = "bool"
+default = "true"
+omit_default = false
+
+[[sections.options]]
+key = "enable_metrics"
+label = "Metrics (--metrics)"
+tooltip = "Exposes /metrics and /slots telemetry endpoints."
+hint_tag = "[Speed]"
+cli_flag = "--metrics"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "verbosity"
+label = "Log Verbosity (-lv)"
+tooltip = "Logging verbosity (-1 = default, 4 = MoE cache stats)."
+hint_tag = "[Speed]"
+cli_flag = "-lv"
+aliases = ["--log-verbosity"]
+kind = "int"
+default = "-1"
+min = -1.0
+max = 4.0
+omit_default = true
+
+[[sections.options]]
+key = "timeout"
+label = "Server Timeout (s)"
+tooltip = "HTTP read/write timeout in seconds (0 = default)."
+hint_tag = "[Speed]"
+cli_flag = "--timeout"
+kind = "int"
+default = "0"
+min = 0.0
+max = 3600.0
+omit_default = true
+
+[[sections]]
+title = "Samplers & DRY"
+default_open = false
+
+[[sections.options]]
+key = "temp"
+label = "Temperature (--temp)"
+tooltip = "Sampling temperature (-1 = omit/default)."
+hint_tag = "[Quality]"
+cli_flag = "--temp"
+kind = "float"
+default = "-1.0"
+min = -1.0
+max = 2.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "min_p"
+label = "Min-P (--min-p)"
+tooltip = "Minimum probability cutoff (-1 = omit/default)."
+hint_tag = "[Quality]"
+cli_flag = "--min-p"
+kind = "float"
+default = "-1.0"
+min = -1.0
+max = 1.0
+step = 0.01
+omit_default = true
+
+[[sections.options]]
+key = "top_p"
+label = "Top-P (--top-p)"
+tooltip = "Nucleus sampling cutoff (-1 = omit/default)."
+hint_tag = "[Quality]"
+cli_flag = "--top-p"
+kind = "float"
+default = "-1.0"
+min = -1.0
+max = 1.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "top_k"
+label = "Top-K (--top-k)"
+tooltip = "Top-K token cap (-1 = omit/default)."
+hint_tag = "[Quality]"
+cli_flag = "--top-k"
+kind = "int"
+default = "-1"
+min = -1.0
+max = 200.0
+omit_default = true
+
+[[sections.options]]
+key = "presence_penalty"
+label = "Presence Penalty"
+tooltip = "Discourages repeating seen tokens (0 = omit/default)."
+hint_tag = "[Quality]"
+cli_flag = "--presence-penalty"
+kind = "float"
+default = "0.0"
+min = 0.0
+max = 2.0
+step = 0.1
+omit_default = true
+
+[[sections.options]]
+key = "repeat_penalty"
+label = "Repeat Penalty"
+tooltip = "Repetition penalty multiplier (0 = omit/default)."
+hint_tag = "[Quality]"
+cli_flag = "--repeat-penalty"
+kind = "float"
+default = "0.0"
+min = 0.0
+max = 2.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "dry_multiplier"
+label = "DRY Multiplier"
+tooltip = "DRY anti-repetition multiplier (0 = disabled)."
+hint_tag = "[Quality]"
+cli_flag = "--dry-multiplier"
+kind = "float"
+default = "0.0"
+min = 0.0
+max = 2.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "dry_base"
+label = "DRY Base"
+tooltip = "DRY exponential penalty base (0 = omit)."
+hint_tag = "[Quality]"
+cli_flag = "--dry-base"
+kind = "float"
+default = "0.0"
+min = 0.0
+max = 4.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "dry_allowed_length"
+label = "DRY Allowed Length"
+tooltip = "Minimum matching token span before DRY triggers (0 = omit)."
+hint_tag = "[Quality]"
+cli_flag = "--dry-allowed-length"
+kind = "int"
+default = "0"
+min = 0.0
+max = 16.0
+omit_default = true
+
+[[sections]]
+title = "Extra llama.cpp Flags"
+default_open = false
+
+[[sections.options]]
+key = "no_warmup"
+label = "Skip Warmup"
+tooltip = "Skips dummy warmup pass on model load (--no-warmup)."
+hint_tag = "[Speed]"
+cli_flag = "--no-warmup"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "cache_reuse"
+label = "Cache Reuse Min Chunk"
+tooltip = "Minimum token chunk size for KV prompt cache reuse (0 = disabled)."
+hint_tag = "[Speed]"
+cli_flag = "--cache-reuse"
+kind = "int"
+default = "0"
+min = 0.0
+max = 4096.0
+omit_default = true
+
+[[sections.options]]
+key = "kv_stream_arena_mib"
+label = "KV Stream Arena (MiB)"
+tooltip = "TurboQuant Plus shared CUDA arena for block-streaming KV in MiB (0 = off)."
+hint_tag = "[VRAM]"
+cli_flag = "--kv-stream-arena-mib"
+kind = "int"
+default = "0"
+min = 0.0
+max = 16384.0
+omit_default = true
+required_probed_flag = "--kv-stream-arena-mib"

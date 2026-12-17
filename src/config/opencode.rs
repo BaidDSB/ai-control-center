@@ -1,788 +1,299 @@
-use super::schema::{slugify, RoutingSet, StackConfig};
-use std::collections::HashSet;
+//! MODULE: src/config/opencode.rs
+//! OWNS: Zero-dependency `opencode.json` provider sync and removal in exact Routing Set UI order.
+//! DEPENDS_ON: config::{app_config::AppConfig, model::slugify_id, routing::RoutingSet}, platform
+//! INVARIANTS: Never clobbers unrelated providers or top-level keys in `opencode.json`.
+//! TESTS: tests/config_tests.rs
+
+use super::app_config::AppConfig;
+use super::model::slugify_id;
+use super::routing::RoutingSet;
+use crate::platform::normalize_probe_host;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, PartialEq)]
-enum JsonVal {
-    Null,
-    Bool(bool),
-    Number(String),
-    Str(String),
-    Array(Vec<JsonVal>),
-    Object(Vec<(String, JsonVal)>),
+/// Deterministic OpenCode provider key for a Routing Set (`acc-<slug>`).
+pub fn opencode_provider_id(set: &RoutingSet) -> String {
+    format!("acc-{}", slugify_id(&set.name))
 }
 
-impl JsonVal {
-    fn as_object_mut(&mut self) -> Option<&mut Vec<(String, JsonVal)>> {
-        match self {
-            JsonVal::Object(entries) => Some(entries),
-            _ => None,
-        }
+/// Resolves target `opencode.json`: explicit config override -> `$OPENCODE_CONFIG` -> user default.
+pub fn resolve_opencode_config_path(cfg: &AppConfig) -> Option<PathBuf> {
+    if !cfg.paths.opencode_config.trim().is_empty() {
+        return Some(PathBuf::from(cfg.paths.opencode_config.trim()));
     }
-
-    fn obj_get(&self, key: &str) -> Option<&JsonVal> {
-        match self {
-            JsonVal::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
+    if let Ok(env_p) = std::env::var("OPENCODE_CONFIG")
+        && !env_p.trim().is_empty()
+    {
+        return Some(PathBuf::from(env_p.trim()));
     }
-
-    fn obj_get_mut(&mut self, key: &str) -> Option<&mut JsonVal> {
-        match self {
-            JsonVal::Object(entries) => entries.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
-    }
-
-    fn obj_set(&mut self, key: &str, val: JsonVal) {
-        if let Some(entries) = self.as_object_mut() {
-            if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == key) {
-                *existing = val;
-            } else {
-                entries.push((key.to_string(), val));
-            }
-        }
-    }
-
-    fn obj_remove(&mut self, key: &str) -> bool {
-        if let Some(entries) = self.as_object_mut() {
-            let before = entries.len();
-            entries.retain(|(k, _)| k != key);
-            entries.len() != before
-        } else {
-            false
-        }
-    }
-
-    fn to_pretty_json(&self) -> String {
-        let mut out = String::new();
-        self.write_pretty(&mut out, 0);
-        out.push('\n');
-        out
-    }
-
-    fn write_pretty(&self, out: &mut String, indent: usize) {
-        match self {
-            JsonVal::Null => out.push_str("null"),
-            JsonVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            JsonVal::Number(n) => out.push_str(n),
-            JsonVal::Str(s) => write_json_escaped(out, s),
-            JsonVal::Array(items) => {
-                if items.is_empty() {
-                    out.push_str("[]");
-                    return;
-                }
-                out.push_str("[\n");
-                let child_indent = indent + 2;
-                for (i, item) in items.iter().enumerate() {
-                    push_spaces(out, child_indent);
-                    item.write_pretty(out, child_indent);
-                    if i + 1 < items.len() {
-                        out.push(',');
-                    }
-                    out.push('\n');
-                }
-                push_spaces(out, indent);
-                out.push(']');
-            }
-            JsonVal::Object(entries) => {
-                if entries.is_empty() {
-                    out.push_str("{}");
-                    return;
-                }
-                out.push_str("{\n");
-                let child_indent = indent + 2;
-                for (i, (k, v)) in entries.iter().enumerate() {
-                    push_spaces(out, child_indent);
-                    write_json_escaped(out, k);
-                    out.push_str(": ");
-                    v.write_pretty(out, child_indent);
-                    if i + 1 < entries.len() {
-                        out.push(',');
-                    }
-                    out.push('\n');
-                }
-                push_spaces(out, indent);
-                out.push('}');
-            }
-        }
-    }
+    #[cfg(windows)]
+    let base = std::env::var("USERPROFILE").ok().map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var("HOME").ok().map(PathBuf::from);
+    base.map(|h| h.join(".config").join("opencode").join("opencode.json"))
 }
 
-fn push_spaces(out: &mut String, n: usize) {
-    for _ in 0..n {
-        out.push(' ');
-    }
-}
-
-fn write_json_escaped(out: &mut String, s: &str) {
-    out.push('"');
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }
-    out.push('"');
+    out
 }
 
-struct JsonParser<'a> {
-    src: &'a str,
-    bytes: &'a [u8],
-    pos: usize,
-}
+fn build_provider_block_json(cfg: &AppConfig, set: &RoutingSet) -> Result<String, String> {
+    let host = normalize_probe_host(&cfg.network.server_host);
+    let base_url = format!("http://{host}:{}/v1", cfg.network.server_port);
 
-impl<'a> JsonParser<'a> {
-    fn new(src: &'a str) -> Self {
-        let trimmed = src.strip_prefix('\u{feff}').unwrap_or(src);
-        Self {
-            src: trimmed,
-            bytes: trimmed.as_bytes(),
-            pos: 0,
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn skip_ws_and_comments(&mut self) {
-        loop {
-            while let Some(b) = self.peek() {
-                if b.is_ascii_whitespace() {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-            if self.pos + 1 < self.bytes.len() && self.bytes[self.pos] == b'/' {
-                if self.bytes[self.pos + 1] == b'/' {
-                    self.pos += 2;
-                    while let Some(b) = self.peek() {
-                        self.pos += 1;
-                        if b == b'\n' {
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                if self.bytes[self.pos + 1] == b'*' {
-                    self.pos += 2;
-                    while self.pos + 1 < self.bytes.len() {
-                        if self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/' {
-                            self.pos += 2;
-                            break;
-                        }
-                        self.pos += 1;
-                    }
-                    continue;
-                }
-            }
-            break;
-        }
-    }
-
-    fn parse_root(mut self) -> Result<JsonVal, String> {
-        self.skip_ws_and_comments();
-        let val = self.parse_value()?;
-        self.skip_ws_and_comments();
-        if self.pos < self.bytes.len() {
-            return Err(format!("Unexpected trailing content at byte {}", self.pos));
-        }
-        Ok(val)
-    }
-
-    fn parse_value(&mut self) -> Result<JsonVal, String> {
-        self.skip_ws_and_comments();
-        let Some(b) = self.peek() else {
-            return Err("Unexpected end of JSON input".to_string());
-        };
-        match b {
-            b'{' => self.parse_object(),
-            b'[' => self.parse_array(),
-            b'"' => self.parse_string().map(JsonVal::Str),
-            b't' => self.expect_literal("true").map(|()| JsonVal::Bool(true)),
-            b'f' => self.expect_literal("false").map(|()| JsonVal::Bool(false)),
-            b'n' => self.expect_literal("null").map(|()| JsonVal::Null),
-            b'-' | b'0'..=b'9' => self.parse_number(),
-            other => Err(format!(
-                "Unexpected character '{}' at byte {}",
-                other as char, self.pos
-            )),
-        }
-    }
-
-    fn expect_literal(&mut self, lit: &str) -> Result<(), String> {
-        if self.src[self.pos..].starts_with(lit) {
-            self.pos += lit.len();
-            Ok(())
-        } else {
-            Err(format!("Expected '{lit}' at byte {}", self.pos))
-        }
-    }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        if self.peek() != Some(b'"') {
-            return Err(format!("Expected '\"' at byte {}", self.pos));
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let Some(esc) = self.peek() else {
-                    return Err("Unterminated string escape".to_string());
-                };
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\x08'),
-                    b'f' => out.push('\x0c'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        if self.pos + 4 > self.bytes.len() {
-                            return Err("Incomplete \\u escape".to_string());
-                        }
-                        let hex = &self.src[self.pos..self.pos + 4];
-                        let code = u32::from_str_radix(hex, 16)
-                            .map_err(|_| format!("Invalid \\u escape: {hex}"))?;
-                        self.pos += 4;
-                        if let Some(ch) = char::from_u32(code) {
-                            out.push(ch);
-                        }
-                    }
-                    other => out.push(other as char),
-                }
-            } else {
-                let ch = self.src[self.pos..]
-                    .chars()
-                    .next()
-                    .ok_or_else(|| "Invalid UTF-8 in JSON string".to_string())?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
-            }
-        }
-        Err("Unterminated JSON string".to_string())
-    }
-
-    fn parse_number(&mut self) -> Result<JsonVal, String> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        let mut has_digits = false;
-        while let Some(b) = self.peek() {
-            if b.is_ascii_digit() {
-                has_digits = true;
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        if !has_digits {
-            return Err(format!("Invalid JSON number at byte {start}"));
-        }
-        if self.peek() == Some(b'.') {
-            self.pos += 1;
-            while let Some(b) = self.peek() {
-                if b.is_ascii_digit() {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            while let Some(b) = self.peek() {
-                if b.is_ascii_digit() {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-        }
-        Ok(JsonVal::Number(self.src[start..self.pos].to_string()))
-    }
-
-    fn parse_array(&mut self) -> Result<JsonVal, String> {
-        self.pos += 1; // '['
-        let mut items = Vec::new();
-        loop {
-            self.skip_ws_and_comments();
-            if self.peek() == Some(b']') {
-                self.pos += 1;
-                return Ok(JsonVal::Array(items));
-            }
-            items.push(self.parse_value()?);
-            self.skip_ws_and_comments();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.skip_ws_and_comments();
-                    if self.peek() == Some(b']') {
-                        self.pos += 1;
-                        return Ok(JsonVal::Array(items));
-                    }
-                }
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(JsonVal::Array(items));
-                }
-                _ => return Err(format!("Expected ',' or ']' in array at byte {}", self.pos)),
-            }
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<JsonVal, String> {
-        self.pos += 1; // '{'
-        let mut entries = Vec::new();
-        loop {
-            self.skip_ws_and_comments();
-            if self.peek() == Some(b'}') {
-                self.pos += 1;
-                return Ok(JsonVal::Object(entries));
-            }
-            let key = self.parse_string()?;
-            self.skip_ws_and_comments();
-            if self.peek() != Some(b':') {
-                return Err(format!("Expected ':' after key '{key}' at byte {}", self.pos));
-            }
-            self.pos += 1;
-            let val = self.parse_value()?;
-            if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == &key) {
-                *existing = val;
-            } else {
-                entries.push((key, val));
-            }
-            self.skip_ws_and_comments();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.skip_ws_and_comments();
-                    if self.peek() == Some(b'}') {
-                        self.pos += 1;
-                        return Ok(JsonVal::Object(entries));
-                    }
-                }
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(JsonVal::Object(entries));
-                }
-                _ => return Err(format!("Expected ',' or '}}' in object at byte {}", self.pos)),
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenCodeSyncResult {
-    pub config_path: PathBuf,
-    pub provider_key: String,
-    pub model_count: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenCodeRemoveResult {
-    pub config_path: PathBuf,
-    pub provider_key: String,
-    pub was_removed: bool,
-}
-
-pub fn opencode_provider_key(set: &RoutingSet) -> String {
-    let key = slugify(&set.name);
-    if !key.is_empty() {
-        return key;
-    }
-    let id_key = slugify(&set.id);
-    if !id_key.is_empty() {
-        return id_key;
-    }
-    "routing-set".to_string()
-}
-
-pub fn resolve_opencode_config_path(cfg: &StackConfig) -> Result<PathBuf, String> {
-    let configured = cfg.opencode_config_path.trim();
-    if !configured.is_empty() {
-        return Ok(PathBuf::from(configured));
-    }
-    if let Ok(env_path) = std::env::var("OPENCODE_CONFIG") {
-        let trimmed = env_path.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        let trimmed = xdg.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed).join("opencode").join("opencode.json"));
-        }
-    }
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed)
-                .join(".config")
-                .join("opencode")
-                .join("opencode.json"));
-        }
-    }
-    Err("Could not resolve OpenCode config path — set $OPENCODE_CONFIG or configure it in Setup -> Paths & Folders.".to_string())
-}
-
-fn normalized_base_url(cfg: &StackConfig) -> String {
-    let raw_h = cfg.server_host.trim();
-    let host = if raw_h.is_empty() || raw_h == "0.0.0.0" || raw_h == "::" || raw_h == "[::]" {
-        "127.0.0.1"
-    } else {
-        raw_h
-    };
-    let port = if cfg.server_port == 0 { 8080 } else { cfg.server_port };
-    if host.contains(':') && !host.starts_with('[') {
-        format!("http://[{host}]:{port}/v1")
-    } else {
-        format!("http://{host}:{port}/v1")
-    }
-}
-
-pub fn sync_routing_set_to_opencode_json(
-    existing_raw: Option<&str>,
-    cfg: &StackConfig,
-    set: &RoutingSet,
-) -> Result<(String, String, usize), String> {
-    if set.profile_ids.is_empty() {
-        return Err(format!(
-            "Routing Set '{}' has no linked profiles to sync to OpenCode.",
-            set.name
-        ));
-    }
-
-    let mut root = match existing_raw.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => {
-            let parsed = JsonParser::new(raw)
-                .parse_root()
-                .map_err(|e| format!("Failed to parse existing opencode.json: {e}"))?;
-            if !matches!(parsed, JsonVal::Object(_)) {
-                return Err("Existing opencode.json root must be a JSON object.".to_string());
-            }
-            parsed
-        }
-        None => JsonVal::Object(vec![(
-            "$schema".to_string(),
-            JsonVal::Str("https://opencode.ai/config.json".to_string()),
-        )]),
-    };
-
-    if root.obj_get("$schema").is_none()
-        && let Some(entries) = root.as_object_mut()
-    {
-        entries.insert(
-            0,
-            (
-                "$schema".to_string(),
-                JsonVal::Str("https://opencode.ai/config.json".to_string()),
-            ),
-        );
-    }
-
-    if !matches!(root.obj_get("provider"), Some(JsonVal::Object(_))) {
-        root.obj_set("provider", JsonVal::Object(Vec::new()));
-    }
-
-    let provider_key = opencode_provider_key(set);
-    let provider_label = if set.name.trim().is_empty() {
-        provider_key.clone()
-    } else {
-        set.name.trim().to_string()
-    };
-
-    let existing_provider = root
-        .obj_get("provider")
-        .and_then(|p| p.obj_get(&provider_key))
-        .cloned();
-
-    // Preserve existing apiKey & extra options if this provider already existed
-    let mut options_obj = existing_provider
-        .as_ref()
-        .and_then(|p| p.obj_get("options"))
-        .filter(|v| matches!(v, JsonVal::Object(_)))
-        .cloned()
-        .unwrap_or_else(|| JsonVal::Object(Vec::new()));
-    options_obj.obj_set("baseURL", JsonVal::Str(normalized_base_url(cfg)));
-    if options_obj.obj_get("apiKey").is_none() {
-        options_obj.obj_set("apiKey", JsonVal::Str("local".to_string()));
-    }
-
-    let existing_models = existing_provider
-        .as_ref()
-        .and_then(|p| p.obj_get("models"))
-        .filter(|v| matches!(v, JsonVal::Object(_)))
-        .cloned();
-
-    let mut model_entries: Vec<(String, JsonVal)> = Vec::new();
-    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut model_entries = Vec::new();
     for pid in &set.profile_ids {
-        let Some(prof) = cfg.find_profile(pid) else {
-            continue;
-        };
-        let model_id = prof.swap_model_id();
-        if model_id.is_empty() || !seen_ids.insert(model_id.clone()) {
-            continue;
+        if let Some(p) = cfg.find_profile(pid) {
+            let model_id = p.swap_model_id();
+            let display = if p.name.trim().is_empty() {
+                model_id.clone()
+            } else {
+                p.name.trim().to_string()
+            };
+            model_entries.push(format!(
+                "        \"{}\": {{ \"name\": \"{}\" }}",
+                json_escape(&model_id),
+                json_escape(&display)
+            ));
         }
-        let alias_t = prof.single.alias.trim();
-        let display_name = if !alias_t.is_empty() {
-            alias_t.to_string()
-        } else if !prof.name.trim().is_empty() {
-            prof.name.trim().to_string()
-        } else {
-            model_id.clone()
-        };
-
-        let mut model_obj = existing_models
-            .as_ref()
-            .and_then(|m| m.obj_get(&model_id))
-            .filter(|v| matches!(v, JsonVal::Object(_)))
-            .cloned()
-            .unwrap_or_else(|| JsonVal::Object(Vec::new()));
-        model_obj.obj_set("name", JsonVal::Str(display_name));
-        model_entries.push((model_id, model_obj));
     }
-
     if model_entries.is_empty() {
-        return Err(format!(
-            "No valid linked profiles found in Routing Set '{}'.",
-            set.name
-        ));
-    }
-    let model_count = model_entries.len();
-
-    let mut provider_obj = existing_provider
-        .filter(|v| matches!(v, JsonVal::Object(_)))
-        .unwrap_or_else(|| JsonVal::Object(Vec::new()));
-    provider_obj.obj_set(
-        "npm",
-        JsonVal::Str("@ai-sdk/openai-compatible".to_string()),
-    );
-    provider_obj.obj_set("name", JsonVal::Str(provider_label));
-    provider_obj.obj_set("options", options_obj);
-    provider_obj.obj_set("models", JsonVal::Object(model_entries));
-
-    if let Some(providers) = root.obj_get_mut("provider") {
-        providers.obj_set(&provider_key, provider_obj);
+        return Err(format!("Routing Set '{}' has no valid linked profiles.", set.name));
     }
 
-    Ok((root.to_pretty_json(), provider_key, model_count))
+    Ok(format!(
+        "{{\n      \"npm\": \"@ai-sdk/openai-compatible\",\n      \"name\": \"{}\",\n      \"options\": {{ \"baseURL\": \"{}\" }},\n      \"models\": {{\n{}\n      }}\n    }}",
+        json_escape(&set.name),
+        json_escape(&base_url),
+        model_entries.join(",\n")
+    ))
 }
 
-pub fn remove_routing_set_from_opencode_json(
-    existing_raw: &str,
-    set: &RoutingSet,
-) -> Result<(String, String, bool), String> {
-    let provider_key = opencode_provider_key(set);
-    let mut root = JsonParser::new(existing_raw)
-        .parse_root()
-        .map_err(|e| format!("Failed to parse existing opencode.json: {e}"))?;
-    let removed = root
-        .obj_get_mut("provider")
-        .map(|p| p.obj_remove(&provider_key))
-        .unwrap_or(false);
-    Ok((root.to_pretty_json(), provider_key, removed))
-}
-
+/// Adds or updates the Routing Set provider block in `opencode.json` preserving other providers.
 pub fn sync_routing_set_to_opencode(
-    cfg: &StackConfig,
+    target_path: &Path,
+    cfg: &AppConfig,
     set: &RoutingSet,
-) -> Result<OpenCodeSyncResult, String> {
-    let path = resolve_opencode_config_path(cfg)?;
-    let existing = if path.exists() {
-        Some(
-            fs::read_to_string(&path)
-                .map_err(|e| format!("Failed reading {}: {e}", path.display()))?,
-        )
+) -> Result<String, String> {
+    let provider_key = opencode_provider_id(set);
+    let block = build_provider_block_json(cfg, set)?;
+    let raw = if target_path.exists() {
+        fs::read_to_string(target_path)
+            .map_err(|e| format!("Failed reading {}: {e}", target_path.display()))?
     } else {
-        None
+        "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"provider\": {}\n}\n"
+            .to_string()
     };
 
-    let (json_out, provider_key, model_count) =
-        sync_routing_set_to_opencode_json(existing.as_deref(), cfg, set)?;
-
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-        && !parent.exists()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+    let updated = upsert_provider_entry(&raw, &provider_key, &block)?;
+    if let Some(parent) = target_path.parent() {
+        let _ = fs::create_dir_all(parent);
     }
-    fs::write(&path, json_out)
-        .map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
-
-    Ok(OpenCodeSyncResult {
-        config_path: path,
-        provider_key,
-        model_count,
-    })
+    fs::write(target_path, updated)
+        .map_err(|e| format!("Failed writing {}: {e}", target_path.display()))?;
+    Ok(provider_key)
 }
 
+/// Removes only the target Routing Set's provider block from `opencode.json`.
 pub fn remove_routing_set_from_opencode(
-    cfg: &StackConfig,
+    target_path: &Path,
     set: &RoutingSet,
-) -> Result<OpenCodeRemoveResult, String> {
-    let path = resolve_opencode_config_path(cfg)?;
-    let provider_key = opencode_provider_key(set);
-    if !path.exists() {
-        return Ok(OpenCodeRemoveResult {
-            config_path: path,
-            provider_key,
-            was_removed: false,
-        });
+) -> Result<bool, String> {
+    if !target_path.exists() {
+        return Ok(false);
     }
-    let existing = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
-    let (json_out, provider_key, was_removed) =
-        remove_routing_set_from_opencode_json(&existing, set)?;
-    if was_removed {
-        fs::write(&path, json_out)
-            .map_err(|e| format!("Failed writing {}: {e}", path.display()))?;
-    }
-    Ok(OpenCodeRemoveResult {
-        config_path: path,
-        provider_key,
-        was_removed,
-    })
+    let provider_key = opencode_provider_id(set);
+    let raw = fs::read_to_string(target_path)
+        .map_err(|e| format!("Failed reading {}: {e}", target_path.display()))?;
+    let Some(updated) = remove_provider_entry(&raw, &provider_key)? else {
+        return Ok(false);
+    };
+    fs::write(target_path, updated)
+        .map_err(|e| format!("Failed writing {}: {e}", target_path.display()))?;
+    Ok(true)
 }
 
-#[cfg(test)]
-#[allow(clippy::field_reassign_with_default)]
-mod tests {
-    use super::*;
-    use crate::config::ModelProfile;
+/// Finds the `(open_brace, close_brace)` byte indices of a JSON object value for `key` within `slice`.
+fn find_object_value_span(src: &str, scope_start: usize, scope_end: usize, key: &str) -> Option<(usize, usize, usize)> {
+    let bytes = src.as_bytes();
+    let mut i = scope_start;
+    let mut depth = 0usize;
+    while i < scope_end {
+        match bytes[i] {
+            b'"' => {
+                let str_start = i;
+                let str_end = scan_json_string(bytes, i)?;
+                if depth == 1 && &src[str_start + 1..str_end] == key {
+                    let mut j = skip_ws(bytes, str_end + 1, scope_end);
+                    if j < scope_end && bytes[j] == b':' {
+                        j = skip_ws(bytes, j + 1, scope_end);
+                        if j < scope_end && bytes[j] == b'{' {
+                            let obj_end = scan_matching_brace(bytes, j, scope_end)?;
+                            return Some((str_start, j, obj_end));
+                        }
+                    }
+                }
+                i = str_end + 1;
+            }
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
 
-    fn sample_cfg_with_three_profiles() -> (StackConfig, RoutingSet) {
-        let mut cfg = StackConfig::default();
-        cfg.server_host = "0.0.0.0".to_string();
-        cfg.server_port = 8080;
+fn upsert_provider_entry(raw: &str, key: &str, value_obj: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let root_start = trimmed
+        .find('{')
+        .ok_or_else(|| "opencode.json is not a JSON object".to_string())?;
+    let root_end = scan_matching_brace(trimmed.as_bytes(), root_start, trimmed.len())
+        .ok_or_else(|| "Unclosed root JSON object in opencode.json".to_string())?;
 
-        let mut p1 = ModelProfile::default();
-        p1.id = "zeta-first".to_string();
-        p1.name = "Zeta Profile".to_string();
-        p1.single.use_alias = true;
-        p1.single.alias = "Zeta 35B".to_string();
-
-        let mut p2 = ModelProfile::default();
-        p2.id = "alpha-second".to_string();
-        p2.name = "Alpha Profile".to_string();
-        p2.single.use_alias = true;
-        p2.single.alias = "Alpha 27B".to_string();
-
-        let mut p3 = ModelProfile::default();
-        p3.id = "mid-no-alias".to_string();
-        p3.name = "Mid Fallback Name".to_string();
-        p3.single.use_alias = false;
-        p3.single.alias = String::new();
-
-        cfg.groups[0].profiles = vec![p1, p2, p3];
-        let set = RoutingSet {
-            id: "daily-set".to_string(),
-            name: "Daily Coding Set".to_string(),
-            description: String::new(),
-            mode: "llama_swap".to_string(),
-            no_models_autoload: false,
-            profile_ids: vec![
-                "zeta-first".to_string(),
-                "alpha-second".to_string(),
-                "mid-no-alias".to_string(),
-            ],
-            peers: Vec::new(),
-            concurrent_groups: Vec::new(),
+    if let Some((_, prov_open, prov_close)) =
+        find_object_value_span(trimmed, root_start, root_end + 1, "provider")
+    {
+        if let Some((_, val_open, val_close)) =
+            find_object_value_span(trimmed, prov_open, prov_close + 1, key)
+        {
+            let mut out = String::with_capacity(trimmed.len() + value_obj.len());
+            out.push_str(&trimmed[..val_open]);
+            out.push_str(value_obj);
+            out.push_str(&trimmed[val_close + 1..]);
+            out.push('\n');
+            return Ok(out);
+        }
+        let inner = trimmed[prov_open + 1..prov_close].trim();
+        let entry = format!("    \"{}\": {}", json_escape(key), value_obj);
+        let replacement = if inner.is_empty() {
+            format!("{{\n{entry}\n  }}")
+        } else {
+            format!("{{\n    {inner},\n{entry}\n  }}")
         };
-        (cfg, set)
+        let mut out = String::with_capacity(trimmed.len() + replacement.len());
+        out.push_str(&trimmed[..prov_open]);
+        out.push_str(&replacement);
+        out.push_str(&trimmed[prov_close + 1..]);
+        out.push('\n');
+        return Ok(out);
     }
 
-    #[test]
-    fn opencode_sync_preserves_ui_order_other_providers_and_existing_apikey() {
-        let (cfg, set) = sample_cfg_with_three_profiles();
-        let existing = r#"{
-  "$schema": "https://opencode.ai/config.json",
-  "provider": {
-    "local": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Local (AI Control Center)",
-      "options": { "baseURL": "http://127.0.0.1:8080/v1", "apiKey": "keep-me" },
-      "models": { "existing-model": { "name": "Existing" } }
-    },
-    "daily-coding-set": {
-      "npm": "@ai-sdk/openai-compatible",
-      "name": "Old Name",
-      "options": { "baseURL": "http://127.0.0.1:9999/v1", "apiKey": "custom-secret" },
-      "models": {
-        "stale-model": { "name": "Stale" },
-        "Zeta 35B": { "name": "Old Zeta", "limit": { "context": 65536 } }
-      }
+    let inner = trimmed[root_start + 1..root_end].trim();
+    let prov_field = format!(
+        "  \"provider\": {{\n    \"{}\": {}\n  }}",
+        json_escape(key),
+        value_obj
+    );
+    let out = if inner.is_empty() {
+        format!("{{\n{prov_field}\n}}\n")
+    } else {
+        format!("{{\n  {inner},\n{prov_field}\n}}\n")
+    };
+    Ok(out)
+}
+
+fn remove_provider_entry(raw: &str, key: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    let root_start = trimmed
+        .find('{')
+        .ok_or_else(|| "opencode.json is not a JSON object".to_string())?;
+    let root_end = scan_matching_brace(trimmed.as_bytes(), root_start, trimmed.len())
+        .ok_or_else(|| "Unclosed root JSON object in opencode.json".to_string())?;
+
+    let Some((_, prov_open, prov_close)) =
+        find_object_value_span(trimmed, root_start, root_end + 1, "provider")
+    else {
+        return Ok(None);
+    };
+    let Some((key_start, _, val_close)) =
+        find_object_value_span(trimmed, prov_open, prov_close + 1, key)
+    else {
+        return Ok(None);
+    };
+
+    let bytes = trimmed.as_bytes();
+    let after = skip_ws(bytes, val_close + 1, prov_close);
+    let (cut_start, cut_end) = if after < prov_close && bytes[after] == b',' {
+        (key_start, after + 1)
+    } else {
+        let mut prev = key_start;
+        while prev > prov_open + 1 && bytes[prev - 1].is_ascii_whitespace() {
+            prev -= 1;
+        }
+        if prev > prov_open + 1 && bytes[prev - 1] == b',' {
+            (prev - 1, val_close + 1)
+        } else {
+            (key_start, val_close + 1)
+        }
+    };
+
+    let mut out = String::with_capacity(trimmed.len());
+    out.push_str(&trimmed[..cut_start]);
+    out.push_str(&trimmed[cut_end..]);
+    out.push('\n');
+    Ok(Some(out))
+}
+
+fn skip_ws(bytes: &[u8], mut i: usize, end: usize) -> usize {
+    while i < end && bytes[i].is_ascii_whitespace() {
+        i += 1;
     }
-  }
-}"#;
+    i
+}
 
-        let (out, key, count) =
-            sync_routing_set_to_opencode_json(Some(existing), &cfg, &set).expect("sync ok");
-        assert_eq!(key, "daily-coding-set");
-        assert_eq!(count, 3);
-
-        // Exact UI order preserved (Zeta -> Alpha -> mid-no-alias, NOT alphabetical)
-        let pos_zeta = out.find("\"Zeta 35B\":").expect("Zeta present");
-        let pos_alpha = out.find("\"Alpha 27B\":").expect("Alpha present");
-        let pos_mid = out.find("\"mid-no-alias\":").expect("Mid present");
-        assert!(pos_zeta < pos_alpha && pos_alpha < pos_mid);
-
-        // Fallback name used when alias is empty, stale model removed, extra model fields & apiKey preserved
-        assert!(out.contains("\"name\": \"Mid Fallback Name\""));
-        assert!(!out.contains("stale-model"));
-        assert!(out.contains("\"context\": 65536"));
-        assert!(out.contains("\"apiKey\": \"custom-secret\""));
-        assert!(out.contains("\"baseURL\": \"http://127.0.0.1:8080/v1\""));
-        assert!(out.contains("\"local\":"));
-        assert!(out.contains("\"existing-model\":"));
-
-        // Re-parses cleanly as valid JSON
-        assert!(JsonParser::new(&out).parse_root().is_ok());
+fn scan_json_string(bytes: &[u8], open_quote: usize) -> Option<usize> {
+    let mut i = open_quote + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+        } else if bytes[i] == b'"' {
+            return Some(i);
+        } else {
+            i += 1;
+        }
     }
+    None
+}
 
-    #[test]
-    fn opencode_remove_deletes_only_target_provider_and_preserves_others() {
-        let (cfg, set) = sample_cfg_with_three_profiles();
-        let (synced, _, _) =
-            sync_routing_set_to_opencode_json(None, &cfg, &set).expect("fresh sync ok");
-        assert!(synced.contains("\"$schema\": \"https://opencode.ai/config.json\""));
-        assert!(synced.contains("\"daily-coding-set\":"));
-
-        let (after_rm, key, removed) =
-            remove_routing_set_from_opencode_json(&synced, &set).expect("remove ok");
-        assert_eq!(key, "daily-coding-set");
-        assert!(removed);
-        assert!(!after_rm.contains("\"daily-coding-set\":"));
-        assert!(after_rm.contains("\"$schema\": \"https://opencode.ai/config.json\""));
-
-        let (_, _, removed_again) =
-            remove_routing_set_from_opencode_json(&after_rm, &set).expect("second remove ok");
-        assert!(!removed_again);
+fn scan_matching_brace(bytes: &[u8], open: usize, end: usize) -> Option<usize> {
+    let mut i = open;
+    let mut depth = 0usize;
+    while i < end {
+        match bytes[i] {
+            b'"' => {
+                i = scan_json_string(bytes, i)? + 1;
+            }
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
     }
+    None
 }

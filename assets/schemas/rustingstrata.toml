@@ -1,0 +1,929 @@
+# Built-in engine schema: RustingStrata (v1.8.5)
+# Edit this file or the user copy in engine_schemas.toml.
+
+schema_id = "rustingstrata"
+display_name = "RustingStrata (v1.8.5)"
+supports_rpc = false
+uses_llama_cpp_inspector = false
+serve_subcommand = "serve"
+port_style = "combined_addr"
+model_flag = "--model"
+positional_model = false
+ctx_flag = "--ctx"
+mmproj_flag = "--mmproj"
+mtp_flag = "--mtp-model"
+parallel_flag = "--parallel"
+default_check_endpoint = "/health"
+model_format = "gguf"
+
+[[sections]]
+title = "RustingStrata Hardware, Memory, Multi-GPU & RPC"
+default_open = true
+
+[[sections.options]]
+key = "gpu"
+label = "Enable GPU (--gpu)"
+tooltip = "Runs attention & hot experts on GPU instead of CPU reference."
+hint_tag = "[VRAM]"
+cli_flag = "--gpu"
+kind = "bool"
+default = "true"
+omit_default = true
+
+[[sections.options]]
+key = "backend"
+label = "GPU Backend"
+tooltip = "Selects GPU compute backend (cuda, vulkan, or hip)."
+hint_tag = "[Speed]"
+cli_flag = "--backend"
+kind = "select"
+options = ["auto", "cuda", "vulkan", "hip"]
+default = "auto"
+omit_default = true
+
+[[sections.options]]
+key = "device"
+label = "GPU Device(s)"
+tooltip = "GPU index or comma list (e.g. 0 or 0,1)."
+hint_tag = "[VRAM]"
+cli_flag = "--device"
+kind = "text"
+default = ""
+placeholder = "0 or 0,1"
+omit_default = true
+
+[[sections.options]]
+key = "rpc"
+label = "RPC Worker(s) (--rpc)"
+tooltip = "Experimental v1.8.4+ RustingStrata rpc-worker address(es), e.g. 192.168.1.5:50052. Worker needs same GGUF & matching --kv; set STRATA_RPC_KEY on both machines. Refuses PLE models, images, --parallel > 1 & --chunk dynamic."
+hint_tag = "[VRAM]"
+cli_flag = "--rpc"
+kind = "text"
+default = ""
+placeholder = "e.g. 192.168.1.5:50052"
+omit_default = true
+
+[[sections.options]]
+key = "split"
+label = "Multi-GPU / RPC Split"
+tooltip = "Layer split percentages (workers first when --rpc is set, then local --device order, e.g. 40,60)."
+hint_tag = "[VRAM]"
+cli_flag = "--split"
+kind = "text"
+default = ""
+placeholder = "e.g. 40,60"
+omit_default = true
+
+[[sections.options]]
+key = "vram_margin"
+label = "VRAM Margin (MB)"
+tooltip = "VRAM floor left free: single MB value (default 512, 0 skips check), per-device list (512,256), or indexed (0:512,1:256)."
+hint_tag = "[VRAM]"
+cli_flag = "--vram-margin"
+kind = "text"
+default = ""
+placeholder = "512, 0 (skip), or 512,256"
+omit_default = true
+
+[[sections.options]]
+key = "ram_margin"
+label = "Host RAM Margin (MB)"
+tooltip = "Host RAM kept free for OS (0 = default 512)."
+hint_tag = "[RAM]"
+cli_flag = "--ram-margin"
+kind = "int"
+default = "0"
+min = 0.0
+max = 32768.0
+omit_default = true
+
+[[sections.options]]
+key = "max_ram"
+label = "Max Host RAM Cap (MB)"
+tooltip = "Absolute host RAM cap in MB; overrides --ram-margin (0 = use margin)."
+hint_tag = "[RAM]"
+cli_flag = "--max-ram"
+kind = "int"
+default = "0"
+min = 0.0
+max = 262144.0
+omit_default = true
+
+[[sections.options]]
+key = "cache_ram"
+label = "Conversation Cache RAM (MB)"
+tooltip = "Host RAM for parked conversations (-1 = default 4096, 0 = none; forced 0 with --rpc)."
+hint_tag = "[RAM]"
+cli_flag = "--cache-ram"
+kind = "int"
+default = "-1"
+min = -1.0
+max = 65536.0
+omit_default = true
+
+[[sections.options]]
+key = "chunk"
+label = "Prefill Chunk"
+tooltip = "Token count (e.g. 512, 1024, 2048, 4096) or 'dynamic' (shares one VRAM arena between expert slots & prompt buffer; blank = calibrated/default)."
+hint_tag = "[VRAM]"
+cli_flag = "--chunk"
+kind = "text"
+default = ""
+placeholder = "dynamic or 1024"
+omit_default = true
+
+[[sections.options]]
+key = "short"
+label = "Short Prompt Threshold"
+tooltip = "Prompts shorter than N tokens go token-by-token (0 = calibrated / default 32)."
+hint_tag = "[Speed]"
+cli_flag = "--short"
+kind = "int"
+default = "0"
+min = 0.0
+max = 4096.0
+omit_default = true
+
+[[sections.options]]
+key = "threads"
+label = "CPU Threads"
+tooltip = "CPU threads for offloaded expert work (0 = calibrated / physical cores)."
+hint_tag = "[Speed]"
+cli_flag = "--threads"
+aliases = ["-t"]
+kind = "int"
+default = "0"
+min = 0.0
+max = 64.0
+omit_default = true
+
+[[sections.options]]
+key = "fast_cpu"
+label = "Fast CPU (CPU-Only Path)"
+tooltip = "Without --gpu: faster quantized CPU path for machines without a usable GPU."
+hint_tag = "[Speed]"
+cli_flag = "--fast-cpu"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "arena"
+label = "Anonymous RAM Arena"
+tooltip = "Reads model into anonymous RAM at load when fitting with 6 GiB spare (--arena)."
+hint_tag = "[RAM]"
+cli_flag = "--arena"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "host_share"
+label = "Pinned Host CUDA Share"
+tooltip = "Lets CUDA compute 1 expert from pinned host RAM when >= N experts miss VRAM (needs --arena; 0 = off)."
+hint_tag = "[Speed]"
+cli_flag = "--host-share"
+kind = "int"
+default = "0"
+min = 0.0
+max = 64.0
+omit_default = true
+
+[[sections.options]]
+key = "pin"
+label = "Pin CPU Cores"
+tooltip = "Pins CPU expert threads to physical cores (--pin)."
+hint_tag = "[Speed]"
+cli_flag = "--pin"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "prefill_cpu"
+label = "CPU Prefill Offload"
+tooltip = "Computes a share of VRAM-missed experts on CPU during prompt prefill (--prefill-cpu)."
+hint_tag = "[Speed]"
+cli_flag = "--prefill-cpu"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "cpu_frac"
+label = "Prefill CPU Share"
+tooltip = "Fixed CPU share of missing prefill experts 0.00..1.00 (-1.00 = adaptive auto)."
+hint_tag = "[Speed]"
+cli_flag = "--cpu-frac"
+kind = "float"
+default = "-1.00"
+min = -1.0
+max = 1.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "no_fused"
+label = "Two-Pass CPU Experts"
+tooltip = "Uses the two-pass CPU expert path for decode and prefill (--no-fused)."
+hint_tag = "[Quality]"
+cli_flag = "--no-fused"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "tail_skip"
+label = "Tail Skip Rank (Lossy)"
+tooltip = "Skips non-VRAM experts ranked at R or lower (0 = lossless default)."
+hint_tag = "[Speed]"
+cli_flag = "--tail-skip"
+kind = "int"
+default = "0"
+min = 0.0
+max = 16.0
+omit_default = true
+requires_model_cap = "moe"
+
+[[sections.options]]
+key = "ple"
+label = "PLE / N-gram GGUF (--ple)"
+tooltip = "Optional separate PLE n-gram table GGUF for Qwen3.8 Flash-Next (-noPLE or alternate quant)."
+hint_tag = "[RAM]"
+cli_flag = "--ple"
+kind = "text"
+default = ""
+placeholder = "optional PLE.gguf"
+omit_default = true
+
+[[sections.options]]
+key = "fixed_experts"
+label = "Fixed Experts (Parity)"
+tooltip = "Places experts in layer order and never moves them (--fixed-experts)."
+hint_tag = "[Quality]"
+cli_flag = "--fixed-experts"
+kind = "bool"
+default = "false"
+omit_default = true
+requires_model_cap = "moe"
+
+[[sections.options]]
+key = "llama_numerics"
+label = "llama.cpp Numerics Parity"
+tooltip = "Matches llama.cpp CPU numerics on GPU (needs f16 KV; slower attention)."
+hint_tag = "[Quality]"
+cli_flag = "--llama-numerics"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections]]
+title = "KV Cache, Templates, Thinking & Speculative Drafting"
+default_open = true
+
+[[sections.options]]
+key = "kv_mode"
+label = "KV Cache Control Mode"
+tooltip = "Switch between Unified (--kv) and Separate (--k / --v). Only the active mode's controls and CLI flags are emitted."
+hint_tag = "[VRAM]"
+cli_flag = ""
+kind = "select"
+options = ["unified", "separate"]
+default = "unified"
+omit_default = true
+
+[[sections.options]]
+key = "kv"
+label = "KV Precision (Unified)"
+tooltip = "Unified GPU KV format (CUDA, HIP & Vulkan): f16, q8, q4, q2, or TurboQuant (turbo4, turbo4-3, turbo4-2, turbo3, turbo2, turbo3-2)."
+hint_tag = "[VRAM]"
+cli_flag = "--kv"
+kind = "select"
+options = ["default", "f16", "q8", "q4", "q2", "turbo4", "turbo4-3", "turbo4-2", "turbo3", "turbo2", "turbo3-2"]
+default = "default"
+omit_default = true
+
+[[sections.options]]
+key = "kv_k"
+label = "K Cache Precision (--k)"
+tooltip = "Independent Key cache type (CUDA & Vulkan): f16, q8, q4, q2, turbo4, turbo3, turbo2."
+hint_tag = "[VRAM]"
+cli_flag = "--k"
+kind = "select"
+options = ["default", "f16", "q8", "q4", "q2", "turbo4", "turbo3", "turbo2"]
+default = "default"
+omit_default = true
+
+[[sections.options]]
+key = "kv_v"
+label = "V Cache Precision (--v)"
+tooltip = "Independent Value cache type (CUDA & Vulkan): f16, q8, q4, q2, turbo4, turbo3, turbo2."
+hint_tag = "[VRAM]"
+cli_flag = "--v"
+kind = "select"
+options = ["default", "f16", "q8", "q4", "q2", "turbo4", "turbo3", "turbo2"]
+default = "default"
+omit_default = true
+
+[[sections.options]]
+key = "jinja"
+label = "Use GGUF Jinja Template (--jinja)"
+tooltip = "Renders prompts with the model's stored Jinja template instead of the built-in renderer (Qwen-family models)."
+hint_tag = "[Quality]"
+cli_flag = "--jinja"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "chat_template"
+label = "Custom Chat Template File"
+tooltip = "Path to a custom Jinja chat template file (--chat-template, like llama.cpp's --chat-template-file; Qwen-family models)."
+hint_tag = "[Quality]"
+cli_flag = "--chat-template"
+kind = "text"
+default = ""
+placeholder = "optional template.jinja"
+omit_default = true
+
+[[sections.options]]
+key = "think"
+label = "Default Thinking (--think)"
+tooltip = "Allow model thinking by default (true or false; client can override)."
+hint_tag = "[Quality]"
+cli_flag = "--think"
+kind = "select"
+options = ["default", "true", "false"]
+default = "default"
+omit_default = true
+requires_model_cap = "reasoning"
+
+[[sections.options]]
+key = "preserve_thinking"
+label = "Preserve Thinking History"
+tooltip = "Keeps prior think blocks in prompt so long agent chats stay KV-cached."
+hint_tag = "[Speed]"
+cli_flag = "--preserve-thinking"
+kind = "select"
+options = ["default", "true", "false"]
+default = "default"
+omit_default = true
+requires_model_cap = "reasoning"
+
+[[sections.options]]
+key = "thinking_budget"
+label = "Thinking Token Budget"
+tooltip = "Caps tokens inside <think> then injects </think> (0 = unlimited)."
+hint_tag = "[Speed]"
+cli_flag = "--thinking-budget"
+kind = "int"
+default = "0"
+min = 0.0
+max = 65536.0
+omit_default = true
+requires_model_cap = "reasoning"
+
+[[sections.options]]
+key = "reasoning_effort"
+label = "Reasoning Effort"
+tooltip = "Default reasoning_effort for requests omitting one (none..max, or 0..0.99 for Inkling 2)."
+hint_tag = "[Quality]"
+cli_flag = "--reasoning-effort"
+kind = "select"
+options = ["default", "none", "off", "minimal", "low", "medium", "high", "xhigh", "max", "0.1", "0.2", "0.4", "0.7", "0.9", "0.99"]
+default = "default"
+omit_default = true
+requires_model_cap = "reasoning"
+
+[[sections.options]]
+key = "mtp"
+label = "MTP Drafts / Step"
+tooltip = "Speculative MTP drafts per step (0 = off, 1..4 = drafts/step; also caps --draft-model)."
+hint_tag = "[Speed]"
+cli_flag = "--mtp"
+kind = "select"
+options = ["default", "0", "1", "2", "3", "4"]
+default = "default"
+omit_default = true
+requires_model_cap = "mtp"
+
+[[sections.options]]
+key = "draft_model"
+label = "External Draft / DFlash2 / DSpark"
+tooltip = "Separate draft model, DFlash/DFlash2, or DSpark path (.gguf, .safetensors, or directory; needs --gpu)."
+hint_tag = "[Speed]"
+cli_flag = "--draft-model"
+kind = "text"
+default = ""
+placeholder = "optional draft.gguf or DFlash2 folder"
+omit_default = true
+
+[[sections.options]]
+key = "spec_type"
+label = "Context-Lookup Drafter"
+tooltip = "Speculative lookup drafter (combines with MTP in hybrid cascade)."
+hint_tag = "[Speed]"
+cli_flag = "--spec-type"
+kind = "select"
+options = ["default", "none", "suffix", "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod", "ngram-cache"]
+default = "default"
+omit_default = true
+
+[[sections.options]]
+key = "spec_draft_n_max"
+label = "Max Spec Drafts"
+tooltip = "Maximum speculative draft tokens verified per step (0 = default 16)."
+hint_tag = "[Speed]"
+cli_flag = "--spec-draft-n-max"
+kind = "int"
+default = "0"
+min = 0.0
+max = 16.0
+omit_default = true
+
+[[sections.options]]
+key = "spec_ngram_size_n"
+label = "N-gram Key Length (N)"
+tooltip = "N-gram lookup key length in tokens (0 = default 12)."
+hint_tag = "[Speed]"
+cli_flag = "--spec-ngram-size-n"
+kind = "int"
+default = "0"
+min = 0.0
+max = 64.0
+omit_default = true
+
+[[sections.options]]
+key = "spec_ngram_size_m"
+label = "N-gram Draft Window (M)"
+tooltip = "N-gram draft window length in tokens (0 = default 48)."
+hint_tag = "[Speed]"
+cli_flag = "--spec-ngram-size-m"
+kind = "int"
+default = "0"
+min = 0.0
+max = 256.0
+omit_default = true
+
+[[sections.options]]
+key = "spec_ngram_min_hits"
+label = "N-gram Min Hits"
+tooltip = "Minimum hit count before drafting for ngram-map-k / k4v (0 = default 1)."
+hint_tag = "[Speed]"
+cli_flag = "--spec-ngram-min-hits"
+kind = "int"
+default = "0"
+min = 0.0
+max = 32.0
+omit_default = true
+
+[[sections.options]]
+key = "lookup_cache_static"
+label = "Static Lookup Cache"
+tooltip = "Static lookup cache file (binary ngram cache or UTF-8 scaffold corpus)."
+hint_tag = "[Speed]"
+cli_flag = "--lookup-cache-static"
+kind = "text"
+default = ""
+placeholder = "optional static.cache"
+omit_default = true
+
+[[sections.options]]
+key = "lookup_cache_dynamic"
+label = "Dynamic Lookup Cache"
+tooltip = "Dynamic lookup cache loaded at startup and saved across requests."
+hint_tag = "[Speed]"
+cli_flag = "--lookup-cache-dynamic"
+kind = "text"
+default = ""
+placeholder = "optional dynamic.cache"
+omit_default = true
+
+[[sections.options]]
+key = "prompt_cache"
+label = "Disk Warm-Start Cache"
+tooltip = "Persistent file or directory (ending in /) storing per-model .stratapc prefix caches (--prompt-cache)."
+hint_tag = "[Speed]"
+cli_flag = "--prompt-cache"
+kind = "text"
+default = ""
+placeholder = "prefix.cache or cache-dir/"
+omit_default = true
+
+[[sections.options]]
+key = "lora"
+label = "LoRA Adapter (path:scale)"
+tooltip = "Runtime GGUF LoRA adapter as path:scale (--lora)."
+hint_tag = "[Quality]"
+cli_flag = "--lora"
+kind = "text"
+default = ""
+placeholder = "adapter.gguf:1.0"
+omit_default = true
+
+[[sections]]
+title = "Serving, Router & Sampling Defaults"
+default_open = false
+
+[[sections.options]]
+key = "alias"
+label = "Model Alias (--alias)"
+tooltip = "API model name returned by /v1/models."
+hint_tag = "[RAM]"
+cli_flag = "--alias"
+kind = "text"
+default = ""
+placeholder = "custom-alias"
+omit_default = true
+
+[[sections.options]]
+key = "preset"
+label = "Preset File (--preset)"
+tooltip = "Read default flags from a TOML preset file; CLI flags override it."
+hint_tag = "[RAM]"
+cli_flag = "--preset"
+kind = "text"
+default = ""
+placeholder = "optional preset.toml"
+omit_default = true
+
+[[sections.options]]
+key = "router"
+label = "Router File (--router)"
+tooltip = "Multi-model router TOML served one model at a time (conflicts with --model / --alias / --preset)."
+hint_tag = "[RAM]"
+cli_flag = "--router"
+kind = "text"
+default = ""
+placeholder = "optional router.toml"
+omit_default = true
+
+[[sections.options]]
+key = "default_model"
+label = "Router Default Model"
+tooltip = "Section name or model file preloaded at startup with --router (--default-model)."
+hint_tag = "[RAM]"
+cli_flag = "--default-model"
+kind = "text"
+default = ""
+placeholder = "section name"
+omit_default = true
+
+[[sections.options]]
+key = "models_dir"
+label = "Models Folder (--models-dir)"
+tooltip = "Folder of .gguf models offered by the built-in chat page /api/load."
+hint_tag = "[RAM]"
+cli_flag = "--models-dir"
+kind = "text"
+default = ""
+placeholder = "default models dir"
+omit_default = true
+
+[[sections.options]]
+key = "max_tokens"
+label = "Max Reply Tokens"
+tooltip = "Default/max reply tokens a request may ask for (0 = context remainder)."
+hint_tag = "[RAM]"
+cli_flag = "--max-tokens"
+kind = "int"
+default = "0"
+min = 0.0
+max = 131072.0
+omit_default = true
+
+[[sections.options]]
+key = "max_body"
+label = "Max Request Body (MiB)"
+tooltip = "Largest HTTP request body in MiB (0 = default 8 MiB)."
+hint_tag = "[RAM]"
+cli_flag = "--max-body"
+kind = "int"
+default = "0"
+min = 0.0
+max = 1024.0
+omit_default = true
+
+[[sections.options]]
+key = "auto_unload"
+label = "Auto Unload (s)"
+tooltip = "Frees VRAM & RAM after N idle seconds (0 = disabled)."
+hint_tag = "[VRAM]"
+cli_flag = "--auto-unload"
+kind = "int"
+default = "0"
+min = 0.0
+max = 86400.0
+omit_default = true
+
+[[sections.options]]
+key = "slot_save_path"
+label = "Slot Save Directory"
+tooltip = "Folder for POST /slots/{id}?action=save|restore prompt persistence."
+hint_tag = "[RAM]"
+cli_flag = "--slot-save-path"
+kind = "text"
+default = ""
+placeholder = "optional save folder"
+omit_default = true
+
+[[sections.options]]
+key = "mcp"
+label = "MCP Config JSON"
+tooltip = "MCP servers JSON file for the built-in chat page (--mcp)."
+hint_tag = "[RAM]"
+cli_flag = "--mcp"
+kind = "text"
+default = ""
+placeholder = "optional mcp.json"
+omit_default = true
+
+[[sections.options]]
+key = "api_key"
+label = "Admin API Key"
+tooltip = "Optional Bearer API key required on every request (--api-key)."
+hint_tag = "[RAM]"
+cli_flag = "--api-key"
+kind = "text"
+default = ""
+placeholder = "optional key"
+omit_default = true
+
+[[sections.options]]
+key = "api_keys"
+label = "Customer Keys File"
+tooltip = "File of `name key` pairs with isolated cached conversations (--api-keys)."
+hint_tag = "[RAM]"
+cli_flag = "--api-keys"
+kind = "text"
+default = ""
+placeholder = "optional keys.txt"
+omit_default = true
+
+[[sections.options]]
+key = "usage_log"
+label = "Usage JSONL Log"
+tooltip = "Append one JSON line per chat request to this file (--usage-log)."
+hint_tag = "[RAM]"
+cli_flag = "--usage-log"
+kind = "text"
+default = ""
+placeholder = "optional usage.jsonl"
+omit_default = true
+
+[[sections.options]]
+key = "max_waiting"
+label = "Max Waiting Connections"
+tooltip = "Open connections before returning HTTP 503 (0 = unlimited)."
+hint_tag = "[RAM]"
+cli_flag = "--max-waiting"
+kind = "int"
+default = "0"
+min = 0.0
+max = 1024.0
+omit_default = true
+
+[[sections.options]]
+key = "max_per_key"
+label = "Max Requests / Key"
+tooltip = "Concurrent/queued requests per customer key before HTTP 429 (0 = unlimited)."
+hint_tag = "[RAM]"
+cli_flag = "--max-per-key"
+kind = "int"
+default = "0"
+min = 0.0
+max = 256.0
+omit_default = true
+
+[[sections.options]]
+key = "allowed_hosts"
+label = "Allowed Host Headers"
+tooltip = "Extra comma-separated Host header names accepted when bound on LAN (--allowed-hosts)."
+hint_tag = "[RAM]"
+cli_flag = "--allowed-hosts"
+kind = "text"
+default = ""
+placeholder = "e.g. mypc.local"
+omit_default = true
+
+[[sections.options]]
+key = "cors_origin"
+label = "CORS Origins"
+tooltip = "Allowed browser origins, comma-separated or * (--cors-origin)."
+hint_tag = "[RAM]"
+cli_flag = "--cors-origin"
+kind = "text"
+default = ""
+placeholder = "* or http://localhost:3000"
+omit_default = true
+
+[[sections.options]]
+key = "no_webui"
+label = "Disable Built-in WebUI"
+tooltip = "Disables chat page at / so only API endpoints are served (--no-webui)."
+hint_tag = "[RAM]"
+cli_flag = "--no-webui"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "open"
+label = "Open Browser on Start"
+tooltip = "Opens the built-in chat page in your default browser (--open)."
+hint_tag = "[RAM]"
+cli_flag = "--open"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "pretty"
+label = "Inline Pretty Panel"
+tooltip = "Renders inline progress panel instead of timestamped log lines (--pretty)."
+hint_tag = "[RAM]"
+cli_flag = "--pretty"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "status_interval"
+label = "Status Refresh Interval"
+tooltip = "Inline status refresh interval (100ms..5s; blank = default 500ms/2s)."
+hint_tag = "[RAM]"
+cli_flag = "--status-interval"
+kind = "text"
+default = ""
+placeholder = "500ms"
+omit_default = true
+
+[[sections.options]]
+key = "graph"
+label = "Braille Speed Graph"
+tooltip = "Shows Braille graph of prefill/decode speed; requires --pretty (--graph)."
+hint_tag = "[RAM]"
+cli_flag = "--graph"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "temp"
+label = "Default Temp (--temp)"
+tooltip = "v1.8.5+ reads GGUF general.sampling.temp when omitted (-1.00 = GGUF default, 0.00 = force greedy)."
+hint_tag = "[Quality]"
+cli_flag = "--temp"
+kind = "float"
+default = "-1.00"
+min = -1.0
+max = 2.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "top_k"
+label = "Default Top-K"
+tooltip = "Default top-K cutoff (-1 = GGUF default, 0 = all)."
+hint_tag = "[Quality]"
+cli_flag = "--top-k"
+kind = "int"
+default = "-1"
+min = -1.0
+max = 200.0
+omit_default = true
+
+[[sections.options]]
+key = "top_p"
+label = "Default Top-P"
+tooltip = "Default top-P cutoff (-1.00 = GGUF default)."
+hint_tag = "[Quality]"
+cli_flag = "--top-p"
+kind = "float"
+default = "-1.00"
+min = -1.0
+max = 1.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "min_p"
+label = "Default Min-P"
+tooltip = "Drops tokens below min_p * best probability (-1.00 = GGUF default, 0.00 = off)."
+hint_tag = "[Quality]"
+cli_flag = "--min-p"
+kind = "float"
+default = "-1.00"
+min = -1.0
+max = 1.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "presence_penalty"
+label = "Presence Penalty"
+tooltip = "Default presence penalty (-1.00 = omit; Qwen recommends 1.5; needs --temp > 0)."
+hint_tag = "[Quality]"
+cli_flag = "--presence-penalty"
+kind = "float"
+default = "-1.00"
+min = -1.0
+max = 2.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "frequency_penalty"
+label = "Frequency Penalty"
+tooltip = "Default frequency penalty (-1.00 = omit; needs --temp > 0)."
+hint_tag = "[Quality]"
+cli_flag = "--frequency-penalty"
+kind = "float"
+default = "-1.00"
+min = -1.0
+max = 2.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "repeat_penalty"
+label = "Repeat Penalty"
+tooltip = "Default repeat penalty (0.00 = GGUF default, 1.00 = off; needs --temp > 0)."
+hint_tag = "[Quality]"
+cli_flag = "--repeat-penalty"
+kind = "float"
+default = "0.00"
+min = 0.0
+max = 2.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "penalty_last_n"
+label = "Penalty Window (--penalty-last-n)"
+tooltip = "Reply tail tokens checked by penalties (blank = GGUF/64, 0 = off, -1 = whole reply)."
+hint_tag = "[Quality]"
+cli_flag = "--penalty-last-n"
+kind = "text"
+default = ""
+placeholder = "64 (0=off, -1=all)"
+omit_default = true
+
+[[sections.options]]
+key = "dry_multiplier"
+label = "DRY Multiplier"
+tooltip = "Default DRY multiplier (0.00 = off, 0.80 = typical; needs --temp > 0)."
+hint_tag = "[Quality]"
+cli_flag = "--dry-multiplier"
+kind = "float"
+default = "0.00"
+min = 0.0
+max = 2.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "dry_base"
+label = "DRY Base"
+tooltip = "DRY exponential base (0.00 = default 1.75)."
+hint_tag = "[Quality]"
+cli_flag = "--dry-base"
+kind = "float"
+default = "0.00"
+min = 0.0
+max = 4.0
+step = 0.05
+omit_default = true
+
+[[sections.options]]
+key = "dry_allowed_length"
+label = "DRY Allowed Length"
+tooltip = "Repeats up to this many tokens are free (0 = default 2)."
+hint_tag = "[Quality]"
+cli_flag = "--dry-allowed-length"
+kind = "int"
+default = "0"
+min = 0.0
+max = 64.0
+omit_default = true
+
+[[sections.options]]
+key = "seed"
+label = "Random Seed"
+tooltip = "Fixed RNG seed for sampling (blank = from clock)."
+hint_tag = "[Quality]"
+cli_flag = "--seed"
+kind = "text"
+default = ""
+placeholder = "clock (random)"
+omit_default = true
+
+[[sections.options]]
+key = "force_sampling"
+label = "Force Server Sampling"
+tooltip = "Ignores client sampling fields so server flags always win (--force-sampling)."
+hint_tag = "[Quality]"
+cli_flag = "--force-sampling"
+kind = "bool"
+default = "false"
+omit_default = true

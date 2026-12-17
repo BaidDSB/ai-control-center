@@ -2,6 +2,20 @@
 
 All notable changes to **AI Control Center** are documented here.
 
+## [v2.0.0] - 2026-12-17
+
+### Added
+- **Clean v2.0 Modular Architecture:** Rebuilt on a zero-spawn platform layer, unified `EnginePlan` pipeline, unidirectional `AppAction` command bus, 4 typed `mpsc` background workers, and stateless `ui/kit` + `ui/views` modules.
+- **Declarative Engine Schemas (`assets/schemas/*.toml`):** Migrated built-in engine definitions (`llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`) to binary-verified declarative TOML schemas with automatic upgrade from legacy v1.x schema files.
+- **Clean `config.toml` Format & Automatic v1.9 Migration:** Introduced structured `config.toml` persistence with automatic one-time migration from legacy `control_center_config_v3.toml`.
+- **Live Classic 1.9 / Modern 2.0 UI Style Switcher & System Tray:** Switch between Classic 1.9 and Modern 2.0 styling live in Appearance, with close-to-tray behaviour on Windows.
+- **Inspector Flag Labels, Dual Search & Vision Support:** Displays CLI `(--flag)` labels beside parameter names across all engines, matches both parameter names and CLI flags in Inspector search, and adds `mmproj` + `strata-vision` (`GPU`/`CPU`) pickers for PolyStrata and Strata.
+- **Split `Paired` + `RPC` / `Local` Routing Set Pills:** Displays a dedicated `Paired` badge alongside live `RPC` / `Local` status on `PairedFallback` Routing Set chips and syncs live `rpc_online` state across launches and LAN status updates.
+
+### Changed
+- Removed the discontinued `Project Maya` built-in schema (`assets/schemas/maya.toml`).
+- Hardened two-way Simple <-> Manual CLI sync, VRAM Margin handling (`0` / blank), and `PairedFallback` twin resolution.
+- Native Secondary auto-launch for `RustingStrata` `rpc-worker` is deferred to `v2.1.0`; `v2.0.0` documents manual PowerShell `rpc-worker` launch in `README.md`.
 ## [v1.9.0] - 2026-12-12
 
 ### Added

@@ -1,0 +1,17 @@
+# Built-in engine schema: Generic / Custom CLI (generic_custom)
+# Edit this file or the user copy in engine_schemas.toml.
+
+schema_id = "generic_custom"
+display_name = "Generic / Custom CLI"
+supports_rpc = false
+uses_llama_cpp_inspector = false
+serve_subcommand = "serve"
+port_style = "combined_addr"
+model_flag = "--model"
+positional_model = false
+ctx_flag = "--ctx"
+mmproj_flag = "--mmproj"
+mtp_flag = "--model-draft"
+parallel_flag = "--parallel"
+default_check_endpoint = ""
+model_format = "any"

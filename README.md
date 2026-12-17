@@ -1,20 +1,18 @@
 # AI Control Center
 
-A fast, native, cross-platform (Windows & Linux) Rust desktop control plane for running, tuning, and hot-swapping local LLM engines (`llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, `Project Maya`, and custom CLIs), `llama-swap` routing sets, web frontends, live GPU telemetry, and multi-machine LAN pooling — built on **5 lean dependencies** with **0.0% idle CPU**.
+A fast, native, cross-platform (Windows & Linux) Rust desktop control plane for running, tuning, and hot-swapping local LLM engines (`llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, and custom CLIs), `llama-swap` routing sets, web frontends, live GPU telemetry, and multi-machine LAN pooling — built on **5 lean dependencies** with **0.0% idle CPU**.
 
 ## Why Use AI Control Center
 
-* **All Your Engines in One Place:** Run `llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, and custom CLIs from one dashboard.
-* **Seamless Model Hot-Swapping:** Switch models and engines mid-chat automatically with built-in `llama-swap` and `models.ini` routing.
-* **LAN RPC GPU Pooling:** Pool VRAM from a second PC over your local network with automatic offline fallback that safely strips multi-GPU split flags.
-* **Multi-Machine Control (Plus):** Auto-wake a Secondary PC from **Standby** into the matching `llama.cpp` or `ik_llama.cpp` **RPC** worker on launch, return it to **Standby** automatically on unload, or switch cleanly to **Peer** mode.
-* **Live Dedicated + Shared GPU Telemetry:** Spot silent Windows Shared GPU (and Linux GTT) spillover in real time.
-* **Multi-GPU & VRAM Visibility:** Track active GPUs, 60-second sparklines, running models, and one-click **Soft Unload**.
-* **Pre-Launch VRAM Estimator:** Check estimated weights, KV cache, and overhead against your GPU before loading a model.
-* **Editable Engine Schemas:** Update engine flags, presets, and dropdowns in `engine_schemas.toml` without recompiling.
-* **Fast, Native & Lightweight:** Built in Rust with bundled **Inter** & **JetBrains Mono** fonts and **0.0% idle CPU**.
-* **Three Themes + Saved Accents:** Switch between **True `#000000` OLED Black**, **Dark Grey**, and **Warm Matte Light**.
-* **Safe Process Lifecycle:** Tracks servers by PID, blocks port conflicts before launch, and keeps live consoles non-destructive.
+- **All Your Engines in One Place:** Run `llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, and custom CLIs from a single native dashboard.
+- **Seamless Model Hot-Swapping:** Mix different models and engines inside one chat session with automatic `llama-swap` YAML hot-sync (`-watch-config`) or native `llama.cpp` Router (`models.ini`).
+- **Adaptive GGUF Inspector:** Probes GGUF headers and chat templates to surface capability badges (`MoE`, `Dense`, `Pure Instruct`, `Reasoning`, `Baked MTP`, `SWA`, `Recurrent/SSM`), hide irrelevant options, show CLI `(--flag)` labels with dual name/flag search, and sync live between Simple controls and Manual Flags.
+- **Live Dedicated, LLM & Shared GPU Telemetry:** Track **Total VRAM** and **LLM Process VRAM** side by side, spot silent Windows Shared GPU / Linux GTT spillover, and monitor live **`PP / TG`** token speeds across every engine.
+- **LAN RPC GPU Pooling & Failover:** Pool VRAM from a second PC over your local network with per-profile `Auto`, `Strict`, and `PairedFallback` (`Paired` + live `RPC` / `Local` pills) policies.
+- **Multi-Machine Orchestration (Plus):** Auto-wake a Secondary PC from **Standby** into the matching `llama.cpp` or `ik_llama.cpp` **RPC** worker on launch, return it to **Standby** on unload, or switch cleanly to **Peer** mode.
+- **Editable Engine Schemas:** Built-in engine flags, dropdowns, capability rules, and tooltips live in `engine_schemas.toml` and reload live without recompiling.
+- **Native, Crisp & Lightweight:** Bundled **Inter** & **JetBrains Mono** fonts, live **Classic 1.9 / Modern 2.0** UI switcher, three themes (**True `#000000` OLED Black**, **Dark Grey**, **Warm Matte Light**), Windows close-to-tray support, and **0.0% idle CPU**.
+- **Safe Process Lifecycle:** Re-attaches to running servers via `running_state.toml`, checks port conflicts before spawning, enforces an optional **Global Auto-Unload Timer (`MM:SS`)**, and logs OOM/CUDA/CLI failures automatically.
 
 ## Screenshots
 
@@ -31,51 +29,34 @@ A fast, native, cross-platform (Windows & Linux) Rust desktop control plane for 
 ### Live Multi-Engine & Model Hot-Swapping Proof
 ![Live multi-engine and model hot-swapping proof](https://raw.githubusercontent.com/BaidDSB/ai-control-center/refs/heads/main/screenshots/proof.png)
 
-## Capabilities in Detail
+---
 
-### Multi-Engine Library & Dynamic Inspector
-* **Engine Families & Versions:** Group builds (e.g., `llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, `Project Maya`, or any custom executable) with custom badge colors, environment variables, and background **`Probe Flags`** (`--help` / `--version`) detection.
-* **Live-Reloadable `engine_schemas.toml` (v13):** All dropdowns, capability predicates, flag mappings, and tooltips live in an editable TOML file beside your config—auto-upgrading cleanly and reloading live without recompiling.
-* **Adaptive GGUF Capability Inspector:** Probes GGUF headers and chat templates to surface live capability badges (`MoE`, `Dense`, `Pure Instruct`, `Reasoning`, `Baked MTP`, `SWA`, `Recurrent/SSM`), filter irrelevant controls across all 8 engines, narrow discrete `reasoning_effort` levels automatically, and offer a one-click **`Show All`** escape hatch.
-* **Compact Inspector & Two-Way CLI Sync:** Pick a **Context Size** (`8k`–`256k` or `Custom...`), auto-match dedicated **`mmproj`** and **`Draft / MTP`** folders, sync native `--reasoning-effort` and split KV flags, and switch freely between **Simple Mode** and **Advanced (Manual Flags)** with live color-coded CLI diffs.
-
-### Routing Sets & Model Management
-* **`llama-swap` & `models.ini` Router Presets:** Mix models and engines inside one chat session; edits saved while `llama-swap` is running automatically hot-sync `llama-swap.yaml`.
-* **Session `1st` Preload & Portable Sharing:** Promote any model in a Routing Set as the session's startup preload (`Reset 1st` to restore defaults), filter profiles instantly with sidebar search, and export/import path-stripped `.toml` profile bundles.
-
-### Hardware Telemetry, LAN RPC & Multi-Machine Control
-* **Dedicated + Shared GPU Monitoring:** Tracks local multi-GPU VRAM (`GPU0`, `GPU1`+ when active), Windows Shared GPU / Linux GTT memory, System RAM, and 60-second sparklines on a lightweight background thread.
-* **Smart RPC Policies & Failover:** Configure per-profile `Auto`, `Strict`, or `PairedFallback` (`RPC <-> Local` twin) rules with non-intrusive event-driven disconnect detection and same-IP RPC/Peer collision warnings.
-* **LAN Orchestration (Plus):** Control a Secondary LAN machine over a Bearer-authenticated HTTP/JSON port—switch cleanly between **Standby**, **Peer** (remote model switching), and **RPC** (with two-sided active-session locking) plus Windows System Tray shortcuts.
-
-### Desktop Ergonomics & Safety
-* **2-Axis Live Layout:** Smooth resizing from `1020x620` to full screen with a draggable vertical splitter (`18%–58%`) separating the Launch & Routing Deck from the `30% / 70%` Model Groups and Inspector panes.
-* **Safe Lifecycle & Live Consoles:** Re-attaches to running servers across restarts via `running_state.toml`, blocks occupied ports before spawning, closes open consoles cleanly on **Stop All**, and captures OOM/CUDA/CLI errors automatically in the **Error Log**.
 ## Core vs. Plus
 
-AI Control Center is available in two free editions—clearly labeled as **`AI Control Center Core`** and **`AI Control Center Plus`**:
+AI Control Center ships in two free editions built from the same codebase (`--features plus` enables Plus):
 
 | Feature | **Core** | **Plus** |
 | :--- | :---: | :---: |
-| Single portable executable (Windows & Linux) | ✅ | ✅ |
-| Model Families, Sub-Profiles & Engine Families / Versions Library (`Probe Flags` & live-reloadable `engine_schemas.toml`) | ✅ | ✅ |
-| Multi-model Routing Sets (`llama-swap` YAML & `llama.cpp` Router INI) | ✅ | ✅ |
-| Generic Frontend launcher (configured in Edit Mode) + `Open Browser` | ✅ | ✅ |
-| Floating Live Engine & Frontend Consoles + Automatic Error Log | ✅ | ✅ |
-| Live Color-Coded CLI / YAML / INI Diff drawer (`Code / YAML`) | ✅ | ✅ |
-| Instant GGUF header inspection | ✅ | ✅ |
-| Inline tuning hints, hover tooltips, Themes & Edit Mode | ✅ | ✅ |
-| Remote GPU pooling toggle (`--rpc`) | ✅ | ✅ |
-| **External `Help` notes drawer** (per-model & per-engine Markdown notes) | — | ✅ |
-| **Companion Services** (clickable `ON/OFF` header pills for sidecar apps) | — | ✅ |
-| **Quick-Action Scripts** (one-click terminal buttons for updaters/tools) | — | ✅ |
+| Single portable executable (Windows & Linux) with embedded app icon | ✅ | ✅ |
+| Multi-Engine Library (`llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, custom CLIs) | ✅ | ✅ |
+| Live-reloadable declarative `engine_schemas.toml` & background `Probe Flags` | ✅ | ✅ |
+| Adaptive GGUF Inspector, `(--flag)` labels, dual search & VRAM Estimator | ✅ | ✅ |
+| Multi-model Routing Sets (`llama-swap` YAML & `llama.cpp` Router INI) + `Sync OpenCode` | ✅ | ✅ |
+| Generic Web Frontend launcher + `Open Browser` + Global Auto-Unload Timer | ✅ | ✅ |
+| Dual `Total` + `LLM` VRAM telemetry, Shared/GTT tracking & live `PP / TG` speeds | ✅ | ✅ |
+| Live Color-Coded CLI / YAML / INI Diff drawer (`Code / YAML`) & Floating Consoles | ✅ | ✅ |
+| Classic 1.9 / Modern 2.0 UI switcher, 3 Themes, Custom Accents & System Tray | ✅ | ✅ |
+| Remote GPU pooling (`--rpc`) with `Auto`, `Strict`, and `PairedFallback` policies | ✅ | ✅ |
+| **External `Help` Markdown notes drawer** (per-model & per-engine notes) | — | ✅ |
+| **Companion Services** (`Services (N/M)` header popover with TCP or process detection) | — | ✅ |
+| **Quick-Action Scripts** (one-click terminal actions for updaters/utilities) | — | ✅ |
 | **Optional `mcpo` MCP-to-OpenAPI proxy toggle** | — | ✅ |
-| **Multi-Machine LAN Orchestration (`Primary` / `Secondary` Standby / Peer / RPC control & remote VRAM)** | — | ✅ |
+| **Multi-Machine LAN Orchestration** (`Primary` / `Secondary` Standby, Peer, RPC & remote VRAM/`PP / TG`) | — | ✅ |
 
-- **Core:** Focused, minimal control panel for managing LLM engines, Routing Sets, and a web frontend.
-- **Plus:** Everything in Core, plus integrated controls for sidecar services, custom terminal scripts, `mcpo`, and per-model Markdown notes.
+- **Core:** Focused local inference launcher for engines, Routing Sets, tuning, telemetry, and a web frontend.
+- **Plus:** Everything in Core, plus multi-machine LAN control, sidecar service management, scripts, `mcpo`, and per-model Markdown notes. Unused Plus controls stay hidden until configured.
 
-> **Design Scope:** **Core** is the focused inference launcher (engines, `llama-swap` / `models.ini` routing, live diffing, and consoles). **Plus** is an optional workstation convenience layer gated behind a compile-time feature flag (`--features plus`)—its extra controls stay completely hidden unless configured.
+---
 
 ## Quick Start (Windows & Linux)
 
@@ -84,244 +65,135 @@ AI Control Center is available in two free editions—clearly labeled as **`AI C
 Download the archive for your OS and edition from the [Releases](https://github.com/BaidDSB/ai-control-center/releases) page:
 
 - **Windows (64-bit):**
-  - `ai-control-center-core-v1.4.0-win64.zip` (`AI Control Center Core v1.4.0.exe`)
-  - `ai-control-center-plus-v1.4.0-win64.zip` (`AI Control Center Plus v1.4.0.exe` + `help.example.md`)
+  - `ai-control-center-core-v2.0.0-win64.zip` (`AI Control Center Core v2.0.0.exe`)
+  - `ai-control-center-plus-v2.0.0-win64.zip` (`AI Control Center Plus v2.0.0.exe` + `help.example.md`)
 - **Linux (x64, Ubuntu 24.04 / `glibc 2.39`+):**
-  - `ai-control-center-core-v1.4.0-linux-x64.tar.gz` (`ai-control-center-core-v1.4.0`)
-  - `ai-control-center-plus-v1.4.0-linux-x64.tar.gz` (`ai-control-center-plus-v1.4.0` + `help.example.md`)
+  - `ai-control-center-core-v2.0.0-linux-x64.tar.gz` (`ai-control-center-core-v2.0.0`)
+  - `ai-control-center-plus-v2.0.0-linux-x64.tar.gz` (`ai-control-center-plus-v2.0.0` + `help.example.md`)
 
 Extract to any writable folder (for example `C:\LocalAI\` or `~/ai-control-center/`).
 
-> **Linux Runtime Libraries:** GTK3 is required for native file dialogs, and a clipboard utility enables the Copy/Paste buttons:
+> **Linux Runtime Libraries:** GTK3 is required for native file pickers, and a clipboard utility enables Copy/Paste:
 > ```bash
 > # Ubuntu / Debian / Linux Mint
 > sudo apt install libgtk-3-0 wl-clipboard xclip
 > ```
 > *(Wayland uses `wl-clipboard`; X11 uses `xclip` or `xsel`.)*
 
-### 2. Portable Configuration
+### 2. Portable Configuration & Upgrade Migration
 
-- **Writable directory:** Saves `control_center_config_v3.toml`, `llama-swap.yaml`, and `models.ini` right next to the executable using resolved absolute paths for a self-contained portable setup.
-- **Read-only system directory** (e.g., `/usr/local/bin`): Automatically stores config and generated routing files in:
+- **Writable folder:** Stores `config.toml`, `engine_schemas.toml`, `llama-swap.yaml`, `models.ini`, and `running_state.toml` right next to the executable.
+- **Read-only system folder** (e.g., `/usr/local/bin`): Automatically stores configuration in:
   - **Linux:** `~/.config/ai-control-center/`
   - **Windows:** `%APPDATA%\ai-control-center\`
+- **Upgrading from v1.x:** Existing `control_center_config_v3.toml` and legacy v1.x `engine_schemas.toml` files are migrated automatically on first launch.
 
-### 3. Initial Setup
+### 3. First Launch
 
-1. Launch **AI Control Center Core v1.2** or **Plus v1.2**.
-2. Click **`Edit Mode`** in the top bar.
-3. On a fresh install, the highlighted **`SETUP: Paths, Engines & Frontend`** (Core) or **`SETUP: Paths, Engines, Frontend & Plus`** (Plus) card opens automatically in the left sidebar. Set:
-   - Your **Models Folder** (scanned recursively for `.gguf` files).
-   - Your **Global Engines Folder** (containing `llama-server` / `llama-server.exe`) and optionally your **`llama-swap`** binary.
-   - Any additional engines in the **Saved Engines Library** (with custom badge colors and optional `Args:` templates).
-   - Your **Frontend (Chat UI)** settings (optional—e.g., Open WebUI or any local web UI).
-4. Pick a `.gguf` file on the starter profile, click **`Save Changes`**, toggle **`Edit Mode`** off, and click **`LOAD`**.
-
----
-
-## Part 1: Core Edition — Options & Controls
-
-### Top Header Bar
-
-| Control | Function |
-| :--- | :--- |
-| **Routing Set / Engine (`:8080`)** | Starts or stops the active LLM backend; highlights green when running. |
-| **Frontend (`:3000`)** | Starts or stops the configured web chat UI; highlights green when running. |
-| **Engine Console / Frontend Console** | Opens or hides floating live log windows. Closing a console window leaves the running server untouched. |
-| **Open / Close Both Consoles** | Toggles both console windows together. |
-| **Open Browser** | Launches your configured frontend URL (default `http://127.0.0.1:3000`) in your system browser. |
-| **Stop All** | Stops the active LLM backend, frontend, and any running services to release VRAM and RAM. |
-| **Theme** | Opens the theme bar for switching presets (including OLED Black) and accent colors. |
-| **Edit Mode** | Reveals the highlighted **SETUP** card and controls to add, delete, rename, and reorder Routing Sets, Model Families, Sub-Profiles, Engines, and paths. |
-| **Hints: ON/OFF** | Toggles inline plain-English tuning summaries inside the Inspector. Hover tooltips stay available in either state. |
-| **Code / YAML** | Opens the right-hand preview drawer showing the generated CLI command, `models.ini`, or `llama-swap.yaml`, complete with live diffs for unsaved changes. |
-| **Error Log (`N`)** | Collects critical server errors (OOM, CUDA errors, invalid flags, startup failures) and highlights red when entries exist. |
-
-### Main Workspace (50 / 50 Split)
-
-- **Left Half — Routing Sets, Model Families & Sub-Profiles**
-  - **Routing Sets (Top):** Bundles multiple Sub-Profiles into one launchable hot-swap set.
-  - **Model Families (Bottom-Left):** Groups related configurations under one model heading (with the highlighted **SETUP** card pinned at the top when in Edit Mode).
-  - **Sub-Profiles (Bottom-Right):** Individual presets under the selected family (e.g., different context sizes, engines, or sampling profiles), each tagged with its engine's badge color.
-- **Right Half — Profile Inspector**
-  - **`LOAD` / `UNLOAD`:** Launches the selected Sub-Profile directly or stops the active backend to free VRAM.
-  - **`Save Changes` / `Revert Unsaved`:** Persists edits to `control_center_config_v3.toml` or discards unsaved changes.
-  - **GGUF Info Summary:** Displays file size, architecture, layer count, max context, and MoE expert count read directly from the `.gguf` header.
-
-### Inspector Tuning Sections
-
-#### 1. Hardware, VRAM Split & MoE Cache
-
-- **GPU Layers (`-ngl`):** Number of model layers placed on the GPU. Higher values increase speed and VRAM usage; lower values shift layers to system RAM and reduce VRAM usage. (`auto` or `999` offloads all layers.)
-- **Auto-Fit (`-fit`):** `on` lets `llama.cpp` trim layers or context automatically to fit available VRAM; `off` enforces exact `-c` and `-ngl` values.
-- **MoE Offload:** For Mixture-of-Experts models. Keeps shared/attention layers on GPU while placing routed experts in system RAM.
-- **No CUDA Pinned:** Sets `GGML_CUDA_NO_PINNED=1` on the launched server process to avoid Windows Shared GPU Memory spikes on tight-VRAM cards.
-- **RPC (`--rpc`):** Connects to a remote machine running `ggml-rpc-server` to pool extra GPU VRAM over LAN.
-
-#### 2. Context & Memory Compression (KV Cache)
-
-- **Context (`-c`):** Conversation and document memory length in tokens (~0.75 words per token). Higher values increase KV VRAM usage.
-- **KV K / KV V (`-ctk` / `-ctv`):** Precision format for the KV cache.
-  - `f16` / `q8_0`: Higher precision, larger VRAM footprint.
-  - `q4_0` / `iq4_nl`: Significantly smaller VRAM footprint for long contexts.
-- **CPU KV (`-nkvo`):** Keeps the KV cache in system RAM instead of VRAM (reduces VRAM usage at the cost of generation speed on long contexts).
-- **Parallel (`--parallel`):** Number of concurrent generation slots. `1` dedicates full context and VRAM to a single stream.
-
-#### 3. Thinking, Speculative Decoding & Speed
-
-- **Thinking / Effort:** Controls built-in reasoning on supported models (`on`/`off` or effort tiers such as `low`/`medium`/`xhigh`).
-- **Format (`--reasoning-format`):** Controls how `<think>` blocks are formatted (e.g., `deepseek` for collapsible reasoning blocks in compatible frontends).
-- **Speculative / MTP:** Enables multi-token prediction or n-gram draft decoding for faster generation on supported models.
-- **Flash Attention (`-fa`):** Accelerates attention and enables quantized KV cache formats (`q8_0`/`q4_0`).
-- **Threads (`-t` / `-tb`):** `-t` sets token generation CPU threads (typically matched to physical cores); `-tb` optionally sets batch/prefill threads (up to logical thread count).
-- **`--jinja`:** Enables the GGUF's embedded Jinja chat and tool-calling template.
-- **Extra / Custom Flags:** Appends arbitrary CLI flags (or defines the full command template for `custom` engines). Supports `Paste`, `Clear`, and quoted paths containing spaces.
-
-#### 4. Samplers & DRY *(Collapsed by Default)*
-
-When toggled ON, appends server-side sampling flags (unless already provided in `Extra Flags`):
-
-- **Temp (`--temp`):** Lower values (`0.2`–`0.6`) produce more deterministic output; higher values (`0.7`–`1.2`) increase variety.
-- **Min-P / Top-P / Top-K:** Token probability cutoffs for filtering low-likelihood candidates.
-- **Presence / Repeat Penalty:** Reduces repetition and topic looping.
-- **DRY (`--dry-multiplier`, `--dry-base`, `--dry-allowed-length`):** Penalizes repeated multi-token sequences in long outputs.
-
-### Saved Engines Library (Edit Mode)
-
-Under **Edit Mode → highlighted `SETUP` card**, you can register multiple engine binaries (different `llama.cpp` versions, specialized forks, or custom servers):
-
-- **Per-Engine Color Picker:** Click the color square next to any saved engine (or when adding a new engine) to choose its badge color across Routing Sets, Sub-Profiles, and the Inspector. Unset engines automatically receive distinct colors from a built-in 8-color palette.
-- **Custom Engine Default Args (`Args:`):** When an engine's mode is set to `custom`, a default argument template field appears (pre-filled with `serve --model {model} --ctx {ctx} --addr {addr}`). Binding that engine to a Sub-Profile with blank flags automatically copies the template over.
+1. Launch **AI Control Center Core v2.0.0** or **Plus v2.0.0**.
+2. Open **Setup** from the navigation menu (or toggle **Edit Mode** in the top bar).
+3. Configure:
+   - **Paths & Folders:** Your **Models Folder** (scanned recursively for `.gguf` files), optional **`mmproj`** and **`Draft / MTP`** folders, and your **`llama-swap`** binary.
+   - **Engines:** Register your engine families and builds (`llama.cpp`, `ik_llama.cpp`, `RustingStrata`, `PolyStrata`, `Strata`, `Basalt`, or custom CLIs) with custom badge colours and optional environment variables.
+   - **Frontend (Optional):** Point to Open WebUI or any local chat UI (`serve --port {port}`).
+4. Select a `.gguf` file on a profile, click **Save Changes**, and click **LOAD**.
 
 ---
 
-## Part 2: Plus Edition — Additional Features
+## Core Capabilities
 
-All Plus controls live under **Edit Mode → `SETUP: Paths, Engines, Frontend & Plus`** and stay hidden in the header until configured.
+### 1. Multi-Engine Library & Declarative Schemas
+- **Engine Families & Versions:** Group multiple builds under one engine family with custom badge colours, environment variables, and background **`Probe Flags`** (`--help` / `--version`) capability checks.
+- **Live-Reloadable `engine_schemas.toml`:** All supported engine sections, dropdowns, capability predicates, flag mappings, and tooltips live in an editable TOML file beside `config.toml` and can be reloaded live without restarting.
+- **Custom Engines & Placeholder Expansion:** Custom CLIs skip built-in `llama.cpp` flags and expand `{model}`, `{ctx}`, `{host}`, `{port}`, and `{addr}` placeholders directly. When generating `llama-swap.yaml`, hardcoded `--port`, `-p`, `--addr`, `--listen`, and `--bind` flags are automatically rewritten to `${PORT}`.
 
-### 1. External `Help` Notes Drawer
+### 2. Adaptive GGUF Inspector & Two-Way CLI Sync
+- **GGUF Capability Detection:** Inspects `.gguf` headers and embedded chat templates to display model size, architecture, layer count, max context, and capability badges (`MoE`, `Dense`, `Pure Instruct`, `Reasoning`, `Baked MTP`, `SWA`, `Recurrent/SSM`), narrowing discrete `reasoning_effort` options automatically.
+- **CLI Flag Labels & Dual Search:** Displays each option's exact CLI flag (`--flag`) beside its label across all engines; the Inspector search bar matches both parameter names and CLI flags, with a one-click **`Show All`** escape hatch.
+- **Vision & Speculative Support:** Auto-matches dedicated **`mmproj`** and **`Draft / MTP`** folders, including `mmproj` and `strata-vision` (`GPU`/`CPU`) pickers for PolyStrata and Strata.
+- **Pre-Launch VRAM Estimator:** Estimates model weights, KV cache, and runtime overhead against available VRAM before loading.
+- **Two-Way Simple <-> Manual Sync:** Switch freely between Simple controls and raw Manual Flags with live synchronization and a colour-coded CLI / YAML / INI diff in the **`Code / YAML`** drawer.
 
-- Click **`Help`** in the header to open a slide-out Markdown notes panel in the right drawer (tabbed alongside **`Code / YAML`**).
-- Displays **General** notes for the selected model family and **Engine-specific** notes for the bound engine (color-coded to match your engine's chosen color).
-- Includes **`Edit`** (opens `help.md` in your default editor) and **`Reload`** (re-reads from disk live).
-- Ships with `help.example.md` demonstrating the comment-tag syntax.
+### 3. Routing Sets, Auto-Unload & OpenCode Sync
+- **`llama-swap` (`llama-swap.yaml`) & `llama.cpp` Router (`models.ini`):** Bundle multiple profiles—even across different engines—into one hot-swappable Routing Set. Saving edits while `llama-swap` is running hot-syncs `llama-swap.yaml` automatically via `-watch-config`.
+- **Session `1st` Preload & Portable Bundles:** Click any chip in a Routing Set to promote it as the session's startup preload (`Reset 1st` restores the default), and export/import path-stripped `.toml` profile bundles.
+- **Global Auto-Unload Timer (`MM:SS`):** Configure automatic idle model unloading (default `10:00`) from the navigation menu; syncs `ttl:` into `llama-swap.yaml` and runs a watchdog on direct single-profile launches.
+- **One-Click `Sync OpenCode` / `Unsync`:** Syncs your active Routing Set directly into `$OPENCODE_CONFIG` in exact UI order while preserving `$schema`, unrelated providers, and existing `apiKey` or per-model overrides.
 
-### 2. Companion Services (Header `ON/OFF` Pills)
+### 4. Real-Time Telemetry & Responsive Header
+- **Dual `Total VRAM` + `LLM` Bars (Windows & Linux):** Tracks dedicated VRAM used by the managed LLM/RPC process tree alongside total GPU VRAM, with Windows Shared GPU / Linux GTT spillover and `OS / Other` tooltips.
+- **Universal Live `PP / TG` Speeds:** Combines a zero-overhead console stream parser across all built-in engines with an active-only `500 ms` `/slots` mid-stream poller (0% idle CPU) plus a pinned live speed strip inside the Engine Console window.
+- **Responsive Single-Row Telemetry:** Automatically steps from full bars and 60-second sparklines down to compact monospace numbers when the window narrows.
 
-Manage background sidecar services (such as local web search engines, TTS servers, image generators, or RAG backends) directly from the header bar.
+### 5. LAN RPC Pooling & Failover Policies
+- **Per-Profile RPC Policies:** Choose `Auto` (strip RPC and multi-GPU split flags if the worker is unreachable), `Strict` (refuse launch / stop on disconnect), or `PairedFallback` (swap cleanly to a linked local twin profile when RPC is offline).
+- **Live `Paired` + `RPC` / `Local` Chips:** Routing Set chips display a dedicated **`Paired`** badge alongside live **`RPC`** / **`Local`** status that updates automatically on launch and LAN state changes.
+- **RustingStrata LAN RPC (`v2.0.0` Note):** Native Secondary auto-launch for `rustingstrata rpc-worker` is planned for `v2.1.0`. In `v2.0.0`, start the worker manually on the Secondary PC via PowerShell:
+  ```powershell
+  .\rustingstrata-windows-x86_64.exe rpc-worker --addr 0.0.0.0:50052
+  ```
+  Then point your Primary RustingStrata profile's `--rpc` flag to `<SECONDARY_IP>:50052`.
 
-- **Configuration:** Open **`Edit Mode`** → **`SETUP: Paths, Engines, Frontend & Plus`** → **`Companion Services`** → **`+ Add Service`**.
-- **Fields per service:**
-  - **Checkbox:** Shows or hides the toggle pill in the top header.
-  - **Name:** Display label on the pill.
-  - **Port:** Localhost TCP port polled every 2.5 seconds to show live **ON** (green) / **OFF** status.
-  - **Start / Stop:** Paths to `.bat`, `.cmd`, or `.sh` scripts executed in the background.
-- Clicking **`Stop All`** stops all currently running Companion Services along with the LLM backend and frontend.
-
-### 3. Quick-Action Scripts
-
-Adds one-click buttons in the header for finite terminal tasks (updaters, database backups, `nvidia-smi` monitors, or health-check scripts).
-
-- **Configuration:** Open **`Edit Mode`** → **`SETUP: Paths, Engines, Frontend & Plus`** → **`Quick-Action Scripts`** → **`+ Add Script`**, enter a button label, pick the script file, and click **`Save`**.
-
-### 4. Optional `mcpo` Toggle
-
-Enable the **`mcpo`** checkbox inside the Plus **SETUP** card (or set `enable_mcpo_toggle = true` in `control_center_config_v3.toml`) to add a clickable **`mcpo (:8000): ON/OFF`** pill to start and stop the `mcpo` MCP-to-OpenAPI bridge.
+### 6. Desktop Ergonomics & Safety
+- **Live Classic 1.9 / Modern 2.0 UI Switcher:** Switch visual styles and themes (**True `#000000` OLED Black**, **Dark Grey**, **Warm Matte Light**) plus custom accent colours live in **Appearance**.
+- **2-Axis Workspace & Floating Consoles:** Smooth resizing from `1020×620` upwards with a draggable splitter (`18%–58%`), non-destructive floating Engine and Frontend consoles, an automatic **Error Log**, and Windows close-to-tray support.
 
 ---
 
-## Part 3: Advanced Reference
+## Plus Edition Features
 
-### 1. Custom Engines, Placeholder Expansion & `llama-swap` Port Safety
+All Plus features are configured in **Setup** and remain hidden when unused:
 
-When an engine preset uses `custom` mode instead of `llama_cpp`, standard `llama.cpp` flags are skipped and **`Extra / Custom Flags`** (or the saved engine's **`Args:`** fallback) is passed directly to the bound executable with placeholder substitution:
+1. **Multi-Machine LAN Orchestration (`Primary` / `Secondary`):** Connect two AI Control Center Plus instances over a Bearer-authenticated HTTP/JSON port. Auto-wake Secondary from **Standby** into the matching `llama.cpp` or `ik_llama.cpp` **RPC** worker on launch, return it to **Standby** on unload, or switch to **Peer** mode for remote model loading with remote VRAM and `PP / TG` telemetry.
+2. **External `Help` Notes Drawer:** Tabbed beside **`Code / YAML`**, displaying General and Engine-specific Markdown notes from `help.md` with **`Edit`** and live **`Reload`** buttons (see `help.example.md` for tag syntax):
+   ```markdown
+   <!-- @model: my-model-32b | @engine: general -->
+   General notes shown across all engines for this model family.
 
-| Placeholder | Value |
-| :--- | :--- |
-| `{model}` | Full resolved path to the selected `.gguf` file |
-| `{ctx}` | Current Context (`-c`) value |
-| `{host}` | Server host (e.g., `127.0.0.1`) |
-| `{port}` | Server port (e.g., `8080`, or `${PORT}` inside `llama-swap.yaml`) |
-| `{addr}` | Combined `host:port` |
+   <!-- @model: my-model-32b | @engine: llama_cpp | @variant: fast -->
+   Notes shown when engine is `llama_cpp` and Help Variant is `fast`.
+   ```
+3. **Companion Services (`Services (N/M)`):** Start and stop local sidecar apps (search, TTS, RAG, image tools) from a single compact header popover, with live localhost TCP polling or zero-spawn process-name detection (`check_process`). **Stop All** stops active services alongside the backend and frontend.
+4. **Quick-Action Scripts & Optional `mcpo` Toggle:** Add one-click terminal buttons for updaters or maintenance scripts, and optionally toggle an `mcpo` MCP-to-OpenAPI proxy directly from the header.
 
-Example:
+---
 
-```text
-serve --model "{model}" --ctx {ctx} --addr {addr}
+## Building from Source
+
+Requires Rust (Edition 2024 toolchain).
+
+```bash
+# Build Core edition
+cargo build --release
+
+# Build Plus edition
+cargo build --release --features plus
+
+# Run full verification suite
+cargo clippy --no-default-features --all-targets -- -D warnings
+cargo clippy --features plus --all-targets -- -D warnings
+cargo test --no-default-features
+cargo test --features plus
 ```
 
-- **Quoted Paths:** Paths containing spaces are preserved automatically when arguments are split.
-- **Automatic `${PORT}` Handling for `llama-swap`:** When generating `llama-swap.yaml`, AI Control Center automatically falls back to the saved engine's `Default Args` if a custom profile's flags are empty, rewrites hardcoded `--port` / `-p` / `--addr` / `--listen` / `--bind` flags to `${PORT}`, and validates that `${PORT}` is present before launch—surfacing a clear message in **Error Log** instead of an unexplained `llama-swap` exit code `1`.
-
-### 2. Routing Sets: `llama_swap` vs. `llama_router`
-
-- **`llama_swap`:** Writes `llama-swap.yaml` to an absolute path in your config directory and runs `llama-swap -config <abs_path> -listen <host:port> -watch-config`. Supports mixing different engine binaries (`llama_cpp` and `custom`) inside the same Routing Set with automatic on-demand model switching.
-- **`llama_router`:** Writes `models.ini` to an absolute path and runs `llama-server --models-preset <abs_path> --models-max 1`. Native to `llama.cpp` without requiring `llama-swap`. Supports `--no-models-autoload` to defer loading until the first API request.
-
-### 3. Additional Engine & Memory Flags
-
-- **Auto-Fit Margin (`--fit-target`):** MiB of VRAM headroom reserved when Auto-Fit is `on` (default `1024`).
-- **All CPU (`-cmoe`) vs. Layer Count (`--n-cpu-moe`):** `-cmoe` offloads every MoE layer to RAM; **Layer Count** offloads a specific number of layers so selected blocks (such as an MTP head layer) can remain on GPU.
-- **MoE Cache (`--moe-cache-mib`) & CPU Share (`--moe-cache-cpu-share`):** Configures dynamic VRAM caching for hot MoE experts on builds supporting these flags. Higher `CPU Share` values compute cache misses on CPU rather than stalling PCIe transfers.
-- **Dense CPU FFN (`-ncffn`):** Offloads dense feed-forward blocks to RAM while keeping attention layers on GPU.
-- **KV & Memory Management:**
-  - `-kvu` (**Unified KV**): Shares one KV buffer across parallel slots.
-  - `--swa-full` (**Full SWA**): Retains expired sliding-window tokens for faster turn edits at higher VRAM cost.
-  - `--ctx-checkpoints`: Saves recurrent/DeltaNet state snapshots for faster prompt rewinds when editing earlier turns.
-  - `--cache-ram`: Caps host RAM prompt-prefix caching in MiB (`-1` = server default, `0` = disabled).
-- **Load Mode (`-lm`):** Selects weight loading behavior (`auto`, `mmap`, `none`, `mlock`, `dio`).
-- **KV Types (`turbo2`, `turbo3`, `turbo4`):** Supported on TurboQuant-patched `llama.cpp` forks; mainline `llama.cpp` uses `f16`, `bf16`, `f8_e4m3`, `q8_0`, `q4_0`, or `iq4_nl`.
-- **Speculative Decoding (`--spec-type`, `--spec-draft-n-max`, `--spec-draft-p-min`, `--model-draft`):** Supports `draft-mtp` (built-in or external draft `.gguf`), `ngram-simple`, and `ngram-mod` when `parallel = 1`.
-- **Two-Way Simple <-> Advanced CLI Sync:** Switching between Simple controls and raw Manual Flags keeps both sides synchronized in real time, parsing recognized flags back into Simple fields and preserving unrecognized flags in **Extra Args**.
-- **Diagnostics (`--metrics`, `-lv`, `--timeout`):** Enables `/metrics`, configures log verbosity (`-lv 0..4`), and adjusts HTTP timeouts for long prompt prefills.
-- **Process Environment Isolation:** Enabling **No CUDA Pinned** injects `GGML_CUDA_NO_PINNED=1` solely into the spawned backend process without modifying OS environment variables. Companion Service scripts on Windows run with `CI=1` so scripts containing `if not defined CI pause` exit cleanly when launched headless.
-
-### 4. Configuring Any Web Frontend
-
-The Frontend button defaults to Open WebUI (`open-webui serve --port {port}`), and can be pointed to any local frontend binary or script directly in the UI via **Edit Mode → `SETUP` → `FRONTEND (CHAT UI)`** (Name, Executable, Folder, Arguments, URL, and Port).
-
-You can also edit the same fields directly in `control_center_config_v3.toml`:
-
-```toml
-owu_port = 3000
-frontend_name = "My Frontend"
-frontend_exe = "/path/to/frontend-binary"
-frontend_args = "serve --port {port}"
-frontend_url = "[http://127.0.0.1](http://127.0.0.1):{port}"
-```
-
-### 5. `help.md` Tag Syntax (Plus Edition)
-
-Notes in `help.md` are matched by **Help Key (`@model`)**, bound **Engine** (`llama_cpp` or `custom`), and optional **Variant (`@variant`)**:
-
-```markdown
-<!-- @model: my-model-32b | @engine: general -->
-General notes shown across all engines for this model family.
-
-<!-- @model: my-model-32b | @engine: llama_cpp -->
-Engine-specific notes for llama.cpp profiles.
-
-<!-- @model: my-model-32b | @engine: custom | @variant: fast -->
-Notes shown when engine is `custom` and the profile's Help Variant is `fast`.
-
-<!-- @model: * | @engine: llama_cpp -->
-Global notes displayed for any profile using llama.cpp.
-```
+---
 
 ## Troubleshooting
 
-- **Windows SmartScreen warning ("Unknown Publisher"):** Because the Windows executables are not commercially code-signed, SmartScreen may prompt on first launch. Verify your download against `SHA256SUMS.txt` and the VirusTotal reports on the [Releases](https://github.com/BaidDSB/ai-control-center/releases) page, then click **More info → Run anyway**.
-- **Custom engine blocked before `llama-swap` launch (`no launch flags` / missing `${PORT}`):** Open **Edit Mode → `SETUP` → Saved Engines** and set `Args:` on your custom engine (or set **Extra / Custom Flags** on the profile) including `{model}` and `{port}` or `{addr}`, e.g. `serve --model {model} --ctx {ctx} --addr {addr}`.
-- **`GLIBC` version error on Linux:** Pre-built Linux binaries are compiled on **Ubuntu 24.04 LTS (`glibc 2.39`)**. Older distributions below `glibc 2.39` (such as Ubuntu 22.04 or Debian 12) are not currently supported.
-- **Copy / Paste buttons inactive on Linux:** Install `wl-clipboard` (Wayland) or `xclip` / `xsel` (X11).
-- **Blank window inside a Linux VM:** Enable **3D Graphics Acceleration** in VM display settings, or launch with `LIBGL_ALWAYS_SOFTWARE=1 ./ai-control-center-core-v1.2.0`.
-- **Closed console window:** Closing a console window does not stop the backend or frontend; click **`Engine Console`** or **`Frontend Console`** in the header to reopen it.
+- **Windows SmartScreen warning ("Unknown Publisher"):** Pre-built Windows binaries are not commercially code-signed. Verify your download against `SHA256SUMS.txt` on the [Releases](https://github.com/BaidDSB/ai-control-center/releases) page, then click **More info → Run anyway**.
+- **Custom engine blocked before `llama-swap` launch:** Set default **Args** on the engine in **Setup → Engines** (or **Extra / Custom Flags** on the profile) with `{model}` and `{port}` or `{addr}`, e.g. `serve --model "{model}" --ctx {ctx} --addr {addr}`.
+- **`GLIBC` version error on Linux:** Pre-built Linux binaries are compiled on **Ubuntu 24.04 LTS (`glibc 2.39`)**. Build from source on older distributions.
+- **Copy / Paste inactive on Linux:** Install `wl-clipboard` (Wayland) or `xclip` / `xsel` (X11).
+- **Blank window inside a Linux VM:** Enable **3D Graphics Acceleration** in VM settings, or launch with `LIBGL_ALWAYS_SOFTWARE=1 ./ai-control-center-core-v2.0.0`.
+- **Closed console window:** Closing a floating console window never stops a running server; reopen it from the header at any time.
+
+---
 
 ## License
 
-Source-Available Freeware — **All Rights Reserved**. The source code is published for transparency and security inspection. You may use the compiled binaries or build from source for personal, non-commercial use. See [LICENSE](LICENSE) for full terms.
+Source-Available Freeware — **All Rights Reserved**. Source code is published for transparency and security inspection; you may use the compiled binaries or build from source for personal, non-commercial use. See [LICENSE](LICENSE) for full terms.
 
 ### Third-Party Fonts
-AI Control Center bundles the following open-source fonts under the **SIL Open Font License, Version 1.1**:
+Bundled under the **SIL Open Font License, Version 1.1**:
 - **Inter** — Copyright The Inter Project Authors (`https://github.com/rsms/inter`)
 - **JetBrains Mono** — Copyright The JetBrains Mono Project Authors (`https://github.com/JetBrains/JetBrainsMono`)
