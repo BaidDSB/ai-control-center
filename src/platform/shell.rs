@@ -4,7 +4,7 @@
 //! INVARIANTS: Background Windows scripts MUST set CI=1 so `if not defined CI pause` never hangs.
 //! TESTS: tests/platform_tests.rs
 
-use super::CommandExtPlatform;
+#[cfg(windows)] use super::CommandExtPlatform;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};

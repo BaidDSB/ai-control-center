@@ -5,6 +5,7 @@
 //! TESTS: tests/arch_guards.rs
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum TrayEvent {
     ShowWindow,
     OpenFrontend,

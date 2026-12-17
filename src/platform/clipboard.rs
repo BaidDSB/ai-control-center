@@ -4,7 +4,7 @@
 //! INVARIANTS: Never panic on missing Wayland/X11 clipboard tools; hide helper windows on Windows.
 //! TESTS: tests/platform_tests.rs
 
-use super::CommandExtPlatform;
+#[cfg(windows)] use super::CommandExtPlatform;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
