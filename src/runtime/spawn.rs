@@ -1,7 +1,7 @@
 //! MODULE: src/runtime/spawn.rs
 //! OWNS: Managed process spawning, pipe streaming, port-free guards, frontend/mcpo/companion launch & stoppers.
 //! DEPENDS_ON: config::{AppConfig, CompanionService}, platform, runtime::state_file
-//! INVARIANTS: Verifies PID + start_id before terminating; never kills unrelated external processes.
+//! INVARIANTS: Verifies PID + start_id before terminating; intentional stops never alert Error Log.
 //! TESTS: tests/workers_lan_tests.rs
 
 use super::state_file::{RunningState, TrackedProc, wait_for_port_release};
@@ -10,14 +10,39 @@ use crate::platform::{
     CommandExtPlatform, default_exe_name, get_process_start_id, is_port_open, normalize_probe_host,
     run_script_background, spawn_in_external_terminal, stop_process_tree, verify_process_identity,
 };
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 /// Callback invoked for every stdout/stderr line streamed from a managed process.
 pub type LineSink = Arc<dyn Fn(String) + Send + Sync>;
+
+static INTENTIONAL_STOP_PIDS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+
+fn mark_intentional_stop(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    if let Ok(mut set) = INTENTIONAL_STOP_PIDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+    {
+        if set.len() > 64 {
+            set.clear();
+        }
+        set.insert(pid);
+    }
+}
+
+fn take_intentional_stop(pid: u32) -> bool {
+    INTENTIONAL_STOP_PIDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .is_ok_and(|mut set| set.remove(&pid))
+}
 
 /// Managed process slot for targeted stop operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,11 +121,15 @@ pub(super) fn spawn_managed(
     let exe_label = meta.exe_name.clone();
     thread::spawn(move || {
         if let Ok(status) = child.wait() {
-            let code = status
-                .code()
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "signal".into());
-            sink(format!("[{exe_label} EXITED] exit code: {code}"));
+            if take_intentional_stop(pid) {
+                sink(format!("[{exe_label} STOPPED]"));
+            } else {
+                let code = status
+                    .code()
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "signal".into());
+                sink(format!("[{exe_label} EXITED] exit code: {code}"));
+            }
         }
     });
     Ok(Some(meta))
@@ -109,13 +138,14 @@ pub(super) fn spawn_managed(
 fn spawn_pipe_reader<R: Read + Send + 'static>(reader: R, sink: LineSink) {
     thread::spawn(move || {
         let mut buf_reader = BufReader::new(reader);
-        let mut line = String::new();
-        while let Ok(n) = buf_reader.read_line(&mut line) {
+        let mut raw = Vec::new();
+        while let Ok(n) = buf_reader.read_until(b'\n', &mut raw) {
             if n == 0 {
                 break;
             }
-            sink(line.trim_end_matches(['\r', '\n']).to_string());
-            line.clear();
+            let text = String::from_utf8_lossy(&raw);
+            sink(text.trim_end_matches(['\r', '\n']).to_string());
+            raw.clear();
         }
     });
 }
@@ -138,6 +168,7 @@ pub fn launch_frontend(ctx: &mut LaunchContext<'_>) -> Result<(), String> {
     let envs = vec![
         ("PYTHONUNBUFFERED".to_string(), "1".to_string()),
         ("PYTHONIOENCODING".to_string(), "utf-8".to_string()),
+        ("ENABLE_VERSION_UPDATE_CHECK".to_string(), "false".to_string()),
     ];
     let label = ctx.cfg.frontend.effective_name().to_string();
     let tracked = spawn_managed(
@@ -208,6 +239,7 @@ pub fn stop_slot(config_dir: &Path, state: &mut RunningState, slot: TrackedSlot)
     };
     let stopped = if let Some(p) = target {
         if verify_process_identity(p.pid, &p.exe_name, &p.start_id) {
+            mark_intentional_stop(p.pid);
             stop_process_tree(p.pid);
             true
         } else {

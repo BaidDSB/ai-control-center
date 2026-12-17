@@ -1,10 +1,11 @@
 //! MODULE: src/config/store.rs
-//! OWNS: Loading and saving clean `config.toml` files plus default starter config construction.
-//! DEPENDS_ON: config::app_config::AppConfig, toml
-//! INVARIANTS: Backs up corrupt config files before regenerating defaults; zero legacy v1 migration code.
+//! OWNS: Loading/saving `config.toml` and one-time non-destructive v1.9 (`control_center_config_v3.toml`) migration.
+//! DEPENDS_ON: config::{app_config::AppConfig, legacy_v19}, toml
+//! INVARIANTS: Backs up corrupt configs; leaves original `control_center_config_v3.toml` untouched on migration.
 //! TESTS: tests/config_tests.rs
 
 use super::app_config::{AppConfig, CONFIG_SCHEMA_VERSION};
+use super::legacy_v19::{LEGACY_V19_FILENAME, convert_v19_toml_str};
 use std::fs;
 use std::path::Path;
 
@@ -15,7 +16,7 @@ pub fn default_starter_config() -> AppConfig {
     AppConfig::default()
 }
 
-/// Loads `<config_dir>/config.toml`, applying optional Tier-3 Personal hooks.
+/// Loads `<config_dir>/config.toml`, auto-migrating v1.9 `control_center_config_v3.toml` on first launch.
 pub fn load_config(
     config_dir: &Path,
     default_fn: Option<fn() -> AppConfig>,
@@ -44,23 +45,26 @@ pub fn load_config(
             }
         }
     } else {
-        let fresh = default_fn.map(|f| f()).unwrap_or_else(default_starter_config);
+        let v19_path = config_dir.join(LEGACY_V19_FILENAME);
+        let fresh = if v19_path.is_file()
+            && let Ok(raw) = fs::read_to_string(&v19_path)
+            && let Ok(migrated) = convert_v19_toml_str(&raw)
+        {
+            note = Some(format!(
+                "Migrated v1.9 {LEGACY_V19_FILENAME} -> {CONFIG_FILENAME} (original preserved)."
+            ));
+            migrated
+        } else {
+            default_fn.map(|f| f()).unwrap_or_else(default_starter_config)
+        };
         let _ = save_config(config_dir, &fresh);
         fresh
     };
 
-    if cfg.config_version == 0 {
-        cfg.config_version = CONFIG_SCHEMA_VERSION;
-    }
-    if cfg.engines.is_empty() {
-        cfg.engines.push(Default::default());
-    }
-    if cfg.groups.is_empty() {
-        cfg.groups.push(Default::default());
-    }
-    if cfg.routing_sets.is_empty() {
-        cfg.routing_sets.push(Default::default());
-    }
+    if cfg.config_version == 0 { cfg.config_version = CONFIG_SCHEMA_VERSION; }
+    if cfg.engines.is_empty() { cfg.engines.push(Default::default()); }
+    if cfg.groups.is_empty() { cfg.groups.push(Default::default()); }
+    if cfg.routing_sets.is_empty() { cfg.routing_sets.push(Default::default()); }
     cfg.clamp_selections();
 
     if let Some(hook) = post_load_fn {

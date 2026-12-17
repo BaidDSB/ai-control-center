@@ -85,27 +85,41 @@ pub fn lookup_help(
     let mk = help_key.trim().to_ascii_lowercase();
     let ek = engine_tag.trim().to_ascii_lowercase();
     let vk = variant.trim().to_ascii_lowercase();
+    let mut eng_keys = Vec::new();
+    if !ek.is_empty() {
+        eng_keys.push(ek.clone());
+        if ek == "llama_cpp" {
+            eng_keys.push("llama.cpp".to_string());
+        } else if ek == "llama.cpp" {
+            eng_keys.push("llama_cpp".to_string());
+        }
+    }
     let mut out = Vec::new();
 
     if !mk.is_empty() {
         if let Some(t) = map.get(&(mk.clone(), "general".to_string(), String::new())) {
             out.push(("Model Notes".to_string(), t.clone()));
         }
-        if !ek.is_empty()
-            && let Some(t) = map.get(&(mk.clone(), ek.clone(), String::new()))
-        {
-            out.push((format!("Engine Notes ({ek})"), t.clone()));
+        for k in &eng_keys {
+            if let Some(t) = map.get(&(mk.clone(), k.clone(), String::new())) {
+                out.push((format!("Engine Notes ({k})"), t.clone()));
+                break;
+            }
         }
-        if !vk.is_empty()
-            && let Some(t) = map.get(&(mk.clone(), ek.clone(), vk.clone()))
-        {
-            out.push((format!("Variant Notes ({vk})"), t.clone()));
+        if !vk.is_empty() {
+            for k in &eng_keys {
+                if let Some(t) = map.get(&(mk.clone(), k.clone(), vk.clone())) {
+                    out.push((format!("Variant Notes ({vk})"), t.clone()));
+                    break;
+                }
+            }
         }
     }
-    if !ek.is_empty()
-        && let Some(t) = map.get(&("*".to_string(), ek.clone(), String::new()))
-    {
-        out.push((format!("Global {ek} Notes"), t.clone()));
+    for k in &eng_keys {
+        if let Some(t) = map.get(&("*".to_string(), k.clone(), String::new())) {
+            out.push((format!("Global {k} Notes"), t.clone()));
+            break;
+        }
     }
     out
 }

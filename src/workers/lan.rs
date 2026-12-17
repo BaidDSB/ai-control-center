@@ -43,8 +43,13 @@ impl LanWorker {
                         let was_locked = lock_rpc;
                         sec = *secondary;
                         lock_rpc = next_lock;
-                        if was_locked && !lock_rpc && is_primary_ready(&sec) {
-                            let _ = post_secondary_rpc_lock(&sec, false, 10);
+                        if is_primary_ready(&sec) {
+                            if !was_locked && lock_rpc {
+                                let _ = post_secondary_rpc_lock(&sec, true, 15);
+                                poll_and_emit(&sec, lock_rpc, &mut misses, &evt_tx, &wake);
+                            } else if was_locked && !lock_rpc {
+                                let _ = post_secondary_rpc_lock(&sec, false, 15);
+                            }
                         }
                     }
                     Ok(LanCmd::SetStandby) => {
@@ -140,7 +145,7 @@ fn poll_and_emit(
     wake: &Option<WakeFn>,
 ) {
     if lock_rpc {
-        let _ = post_secondary_rpc_lock(sec, true, 10);
+        let _ = post_secondary_rpc_lock(sec, true, 15);
     }
     match fetch_secondary_status(sec) {
         Ok(payload) => {

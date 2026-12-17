@@ -34,7 +34,7 @@ pub fn pick_exe_file(title: &str, start_dir: Option<&str>) -> Option<PathBuf> {
 
 pub fn pick_model_file(title: &str, start_dir: Option<&str>) -> Option<PathBuf> {
     dialog_in(title, start_dir)
-        .add_filter("Model Files", &["gguf", "basalt", "json"])
+        .add_filter("Model Files", &["gguf", "GGUF", "basalt", "json"])
         .pick_file()
 }
 

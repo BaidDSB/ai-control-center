@@ -4,7 +4,7 @@
 //! INVARIANTS: Never runs periodic probes; dual-port test and RPC probe fire only on explicit click.
 //! TESTS: tests/arch_guards.rs
 
-use crate::app::{AppAction, AppState};
+use crate::app::{AppAction, AppPage, AppState};
 use crate::config::RpcFallbackPolicy;
 use crate::ui::kit::{
     Palette, capsule_switch, elevated_card_frame, property_row, section_disclosure,
@@ -14,6 +14,8 @@ use eframe::egui::{self, RichText, Ui};
 
 #[cfg(feature = "plus")]
 use crate::config::{NodeRole, RpcBackendKind};
+#[cfg(feature = "plus")]
+use crate::platform::copy_to_clipboard;
 #[cfg(feature = "plus")]
 use crate::ui::kit::path_picker_row;
 
@@ -25,13 +27,14 @@ pub fn draw_setup_lan(
     actions: &mut Vec<AppAction>,
 ) {
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Setup: Secondary LAN & RPC GPU Pooling")
-                .size(16.0)
-                .strong()
-                .color(pal.text_primary),
-        );
+        if strip_button(ui, pal, "<- Back to Main", false).clicked() {
+            actions.push(AppAction::SetPage(AppPage::Dashboard));
+        }
+        ui.label(RichText::new("Setup: Secondary LAN & RPC GPU Pooling").size(16.0).strong().color(pal.text_primary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if state.has_unsaved_changes() && strip_button(ui, pal, "\u{2022} Save Changes", true).clicked() {
+                actions.push(AppAction::SaveConfig);
+            }
             #[cfg(feature = "plus")]
             if state.cfg.secondary.role == NodeRole::Primary
                 && strip_button(ui, pal, "Test Dual-Port (Ctrl + RPC)", false).clicked()
@@ -146,10 +149,18 @@ pub fn draw_setup_lan(
                             ui.add(egui::DragValue::new(&mut sec.peer_port).range(1..=65535));
                         });
                         property_row(ui, pal, "Shared Auth Token", "Bearer token required on both Primary & Secondary.", "", |ui| {
+                            if strip_button(ui, pal, "Copy", false).on_hover_text("Copy token to clipboard").clicked() {
+                                copy_to_clipboard(&sec.auth_token);
+                                actions.push(AppAction::SetStatus("Copied LAN auth token to clipboard.".into()));
+                            }
+                            if strip_button(ui, pal, "Generate", false).on_hover_text("Generate a new 32-char hex Bearer secret").clicked() {
+                                sec.auth_token = generate_auth_token();
+                                actions.push(AppAction::SetStatus("Generated new LAN auth token (Save & copy to other PC).".into()));
+                            }
                             ui.add(
                                 egui::TextEdit::singleline(&mut sec.auth_token)
                                     .password(true)
-                                    .desired_width(220.0),
+                                    .desired_width(180.0),
                             );
                         });
                         if sec.role == NodeRole::Secondary {
@@ -235,4 +246,22 @@ pub fn draw_setup_lan(
                 );
             }
         });
+}
+#[cfg(feature = "plus")]
+fn generate_auth_token() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut s1 = (nanos as u64) ^ (u64::from(std::process::id()) << 32) ^ 0x9E37_79B9_7F4A_7C15;
+    let mut s2 = ((nanos >> 64) as u64) ^ 0xBF58_476D_1CE4_E5B9;
+    let mut next = || {
+        let mut x = s1;
+        let y = s2;
+        s1 = y;
+        x ^= x << 23;
+        s2 = x ^ y ^ (x >> 17) ^ (y >> 26);
+        s2.wrapping_add(y)
+    };
+    format!("{:016x}{:016x}", next(), next())
 }

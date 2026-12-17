@@ -4,8 +4,8 @@
 //! INVARIANTS: Each surface theme saves and edits its own independent accent RGB cleanly.
 //! TESTS: tests/arch_guards.rs
 
-use crate::app::{AppAction, AppState};
-use crate::config::{ThemeMode, UiStyle};
+use crate::app::{AppAction, AppPage, AppState};
+use crate::config::ThemeMode;
 use crate::ui::kit::{
     ACCENT_SWATCHES, Palette, capsule_switch, property_row, rgb_to_color32, section_disclosure,
     segmented_control, strip_button,
@@ -19,12 +19,17 @@ pub fn draw_appearance(
     pal: &Palette,
     actions: &mut Vec<AppAction>,
 ) {
-    ui.label(
-        RichText::new("Appearance & Desktop Ergonomics")
-            .size(16.0)
-            .strong()
-            .color(pal.text_primary),
-    );
+    ui.horizontal(|ui| {
+        if strip_button(ui, pal, "<- Back to Main", false).clicked() {
+            actions.push(AppAction::SetPage(AppPage::Dashboard));
+        }
+        ui.label(RichText::new("Appearance & Desktop Ergonomics").size(16.0).strong().color(pal.text_primary));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if state.has_unsaved_changes() && strip_button(ui, pal, "\u{2022} Save Changes", true).clicked() {
+                actions.push(AppAction::SaveConfig);
+            }
+        });
+    });
     ui.add_space(6.0);
 
     egui::ScrollArea::vertical()
@@ -34,27 +39,6 @@ pub fn draw_appearance(
             let active_mode = state.cfg.ui.effective_theme();
 
             section_disclosure(ui, pal, "app_theme_sec", "Surface Theme & Accent", None, true, |ui| {
-                property_row(
-                    ui,
-                    pal,
-                    "UI Style",
-                    "Switch live between Classic 1.9 (pure #000000 OLED, compact density) and Modern 2.0.",
-                    "",
-                    |ui| {
-                        let mut style = state.cfg.ui.ui_style;
-                        if segmented_control(
-                            ui,
-                            pal,
-                            &mut style,
-                            &[
-                                (UiStyle::Classic19, "Classic 1.9"),
-                                (UiStyle::Modern20, "Modern 2.0"),
-                            ],
-                        ) {
-                            actions.push(AppAction::SetUiStyle(style));
-                        }
-                    },
-                );
                 property_row(
                     ui,
                     pal,
@@ -169,6 +153,17 @@ pub fn draw_appearance(
                     "",
                     |ui| {
                         capsule_switch(ui, pal, &mut state.cfg.ui.use_external_consoles);
+                    },
+                );
+                #[cfg(windows)]
+                property_row(
+                    ui,
+                    pal,
+                    "Close to System Tray",
+                    "Closing the window minimizes to the Windows System Tray instead of quitting.",
+                    "",
+                    |ui| {
+                        capsule_switch(ui, pal, &mut state.cfg.ui.minimize_to_tray);
                     },
                 );
             });

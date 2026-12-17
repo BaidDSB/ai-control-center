@@ -23,6 +23,11 @@ impl AppState {
     pub fn sync_worker_targets(&self) {
         self.telemetry
             .update_target(build_telemetry_target(&self.cfg, &self.running));
+        self.sync_lan_target();
+    }
+
+    /// Pushes updated Secondary config & RPC lock lease to `LanWorker` without disturbing telemetry.
+    pub fn sync_lan_target(&self) {
         #[cfg(feature = "plus")]
         self.lan.send(LanCmd::UpdateConfig {
             secondary: Box::new(self.cfg.secondary.clone()),

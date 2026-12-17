@@ -7,7 +7,7 @@
 use super::rpc_guard::strip_offline_rpc_and_multi_gpu_flags;
 use super::tokenize::split_quoted_args;
 use crate::config::{AppConfig, ModelProfile, resolve_aux_gguf_path};
-use crate::schema::{EngineSchema, OptionKind, PortStyle, rustingstrata_kv_is_separate};
+use crate::schema::{EngineSchema, OptionKind, PortStyle, llama_kv_is_separate, rustingstrata_kv_is_separate};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -143,6 +143,8 @@ fn emit_schema_options(
 ) {
     let rs_split = schema.schema_id == "rustingstrata"
         && rustingstrata_kv_is_separate(&prof.engine_opts);
+    let is_llama_kv = matches!(schema.schema_id.as_str(), "llama_cpp" | "ik_llama");
+    let llama_split = is_llama_kv && llama_kv_is_separate(&prof.engine_opts);
 
     for opt in schema.all_options() {
         if opt.cli_flag.trim().is_empty() || opt.key == "kv_mode" {
@@ -156,6 +158,24 @@ fn emit_schema_options(
                 continue;
             }
             if !rs_split && matches!(opt.key.as_str(), "kv_k" | "kv_v") {
+                continue;
+            }
+        }
+        if is_llama_kv && !llama_split {
+            if opt.key == "cache_type_v" {
+                continue;
+            }
+            if opt.key == "cache_type_k" {
+                let chosen = prof.engine_opts.get("cache_type_k")
+                    .or_else(|| prof.engine_opts.get("cache_type_v"))
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"));
+                if let Some(v) = chosen {
+                    args.push("-ctk".to_string());
+                    args.push(v.to_string());
+                    args.push("-ctv".to_string());
+                    args.push(v.to_string());
+                }
                 continue;
             }
         }
@@ -174,7 +194,7 @@ fn emit_schema_options(
             .get(&opt.key)
             .map(String::as_str)
             .unwrap_or(&opt.default);
-        if opt.omit_default && opt.is_default_value(val) {
+        if opt.option_kind() != OptionKind::Bool && opt.omit_default && opt.is_default_value(val) {
             continue;
         }
 

@@ -58,7 +58,7 @@ pub use state_file::{
     wait_for_port_release,
 };
 pub use swap_api::{
-    RunningModelInfo, llama_swap_ui_url, poll_llama_slots_speed, poll_llama_swap_running,
+    RunningModelInfo, llama_swap_ui_url, poll_llama_slots_speed, poll_llama_swap_running, poll_llama_swap_slots_speed,
     soft_unload_llama_swap, trigger_peer_upstream_load,
 };
 

@@ -127,3 +127,35 @@ pub fn poll_llama_slots_speed(host: &str, port: u16) -> Option<(Option<f64>, Opt
         None
     }
 }
+
+/// Polls `/upstream/<alias>/slots` through `llama-swap` for live `(pp_tps, tg_tps, is_processing)`.
+pub fn poll_llama_swap_slots_speed(
+    host: &str,
+    port: u16,
+    alias: &str,
+) -> Option<(Option<f64>, Option<f64>, bool)> {
+    let encoded: String = alias
+        .trim()
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            other => format!("%{other:02X}"),
+        })
+        .collect();
+    if encoded.is_empty() {
+        return None;
+    }
+    let path = format!("/upstream/{encoded}/slots");
+    let resp = http_local_request("GET", host, port, &path, None, None, 300).ok()?;
+    if !(200..300).contains(&resp.status) {
+        return None;
+    }
+    let pp = extract_json_f64(&resp.body, "prompt_per_second");
+    let tg = extract_json_f64(&resp.body, "predicted_per_second");
+    let busy = extract_json_bool(&resp.body, "is_processing").unwrap_or(false);
+    if pp.is_some() || tg.is_some() || busy {
+        Some((pp, tg, busy))
+    } else {
+        None
+    }
+}

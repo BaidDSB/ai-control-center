@@ -1,6 +1,6 @@
 //! MODULE: src/ui/shell.rs
-//! OWNS: `eframe::App` shell (`ControlCenterShell`), `run_app`, keyboard shortcuts & Deck/Inspector splitter.
-//! DEPENDS_ON: app, platform::resolve_config_dir, ui::{kit, views}, workers::WakeFn
+//! OWNS: `eframe::App` shell (`ControlCenterShell`), `run_app`, tray pump, shortcuts & v1.9.0 layout.
+//! DEPENDS_ON: app, platform::resolve_config_dir, ui::{kit, tray, views}, workers::WakeFn
 //! INVARIANTS: Zero unconditional `request_repaint()` calls (0.0% idle CPU); workers drive repaints via `WakeFn`.
 //! TESTS: tests/arch_guards.rs
 
@@ -8,29 +8,35 @@ use crate::AppPatch;
 use crate::app::{AppAction, AppPage, AppState, dispatch_action, tick_workers};
 use crate::platform::resolve_config_dir;
 use crate::ui::kit::{
-    Palette, apply_palette_to_ctx, install_bundled_fonts, load_window_icon,
+    Palette, apply_palette_to_ctx, elevated_card, install_bundled_fonts, load_window_icon,
 };
+use crate::ui::tray::{TrayController, TrayEvent};
 use crate::ui::views::{
-    draw_appearance, draw_floating_consoles, draw_header, draw_inspector, draw_nav_drawer,
-    draw_right_drawer, draw_routing_deck, draw_setup_engines, draw_setup_lan, draw_setup_paths,
-    draw_sidebar, draw_status_bar,
+    draw_appearance, draw_bottom_error_log, draw_floating_consoles, draw_header, draw_inspector,
+    draw_nav_drawer, draw_right_drawer, draw_routing_deck, draw_setup_engines, draw_setup_lan,
+    draw_setup_paths, draw_sidebar, draw_status_bar,
 };
 use crate::workers::WakeFn;
-use eframe::egui::{self, CursorIcon, Frame, Margin, Sense, Stroke, Vec2};
+use eframe::egui::{
+    self, Align, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, Sense, Shadow, Stroke,
+    Vec2, ViewportCommand,
+};
 use std::sync::Arc;
 
-/// Thin `eframe::App` shell delegating all state to `AppState` and rendering to pure `ui::views`.
 pub struct ControlCenterShell {
     state: AppState,
     applied_palette: Option<Palette>,
+    tray: Option<TrayController>,
 }
 
 impl ControlCenterShell {
     pub fn new(state: AppState) -> Self {
-        Self {
-            state,
-            applied_palette: None,
-        }
+        let tray = state
+            .cfg
+            .ui
+            .minimize_to_tray
+            .then(|| TrayController::start(&state.effective_title(), state.wake.clone()));
+        Self { state, applied_palette: None, tray }
     }
 
     fn sync_palette(&mut self, ctx: &egui::Context) -> Palette {
@@ -44,17 +50,61 @@ impl ControlCenterShell {
         pal
     }
 
+    fn sync_tray(&mut self, ctx: &egui::Context, actions: &mut Vec<AppAction>) {
+        if self.state.cfg.ui.minimize_to_tray {
+            if self.tray.is_none() {
+                self.tray = Some(TrayController::start(&self.state.effective_title(), self.state.wake.clone()));
+            }
+        } else if self.tray.is_some() {
+            self.tray = None;
+        }
+
+        if let Some(tray) = &self.tray {
+            #[cfg(feature = "plus")]
+            {
+                let locked = self.state.should_lock_secondary_rpc()
+                    || self.state.remote_status.as_ref().is_some_and(|r| r.rpc_locked);
+                tray.set_secondary_state(self.state.remote_online, &self.state.cfg.secondary.label, locked);
+            }
+            for ev in tray.drain_events() {
+                match ev {
+                    TrayEvent::ShowWindow => {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    }
+                    TrayEvent::OpenFrontend => actions.push(AppAction::OpenFrontendBrowser),
+                    TrayEvent::SoftUnload => actions.push(AppAction::SoftUnloadSwap),
+                    TrayEvent::StopAll => actions.push(AppAction::StopAll),
+                    TrayEvent::Quit => {
+                        self.state.allow_close = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    #[cfg(feature = "plus")]
+                    TrayEvent::LanStandby => actions.push(AppAction::LanSetStandby),
+                    #[cfg(feature = "plus")]
+                    TrayEvent::LanPeer => actions.push(AppAction::LanSetPeer(None)),
+                    #[cfg(feature = "plus")]
+                    TrayEvent::LanRpc => actions.push(AppAction::LanSetRpc(self.state.cfg.secondary.active_rpc_backend)),
+                }
+            }
+        }
+
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.state.cfg.ui.minimize_to_tray
+            && !self.state.allow_close
+            && self.tray.as_ref().is_some_and(TrayController::is_active)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+    }
+
     fn handle_shortcuts(&self, ctx: &egui::Context, actions: &mut Vec<AppAction>) {
         ctx.input(|i| {
-            if i.modifiers.command && i.key_pressed(egui::Key::S) {
-                actions.push(AppAction::SaveConfig);
-            }
-            if i.modifiers.command && i.key_pressed(egui::Key::E) {
-                actions.push(AppAction::ToggleEditMode);
-            }
-            if i.key_pressed(egui::Key::Escape) && self.state.nav_open {
-                actions.push(AppAction::CloseNav);
-            }
+            if i.modifiers.command && i.key_pressed(egui::Key::S) { actions.push(AppAction::SaveConfig); }
+            if i.modifiers.command && i.key_pressed(egui::Key::E) { actions.push(AppAction::ToggleEditMode); }
+            if i.key_pressed(egui::Key::Escape) && self.state.nav_open { actions.push(AppAction::CloseNav); }
         });
     }
 }
@@ -66,95 +116,56 @@ impl eframe::App for ControlCenterShell {
         let pal = self.sync_palette(&ctx);
         let mut actions = Vec::<AppAction>::new();
 
+        self.sync_tray(&ctx, &mut actions);
         self.handle_shortcuts(&ctx, &mut actions);
 
-        // Top Two-Strip Header
-        egui::Panel::top("acc_top_header")
-            .frame(
-                Frame::new()
-                    .fill(pal.bg_panel)
-                    .stroke(Stroke::new(1.0, pal.border))
-                    .inner_margin(Margin::symmetric(10, 7)),
-            )
-            .show(ui, |ui| {
-                draw_header(ui, &self.state, &pal, &mut actions);
-            });
+        if self.state.drawer_open {
+            egui::Panel::right("acc_right_drawer")
+                .resizable(true)
+                .default_size(400.0)
+                .min_size(300.0)
+                .frame(Frame::new().fill(pal.bg_card).stroke(Stroke::new(1.0, pal.border)).inner_margin(Margin::same(12)))
+                .show(ui, |ui| draw_right_drawer(ui, &self.state, &pal, &mut actions));
+        }
 
-        // Bottom Status Strip
-        egui::Panel::bottom("acc_bottom_status")
-            .frame(
-                Frame::new()
-                    .fill(pal.bg_panel)
-                    .stroke(Stroke::new(1.0, pal.border))
-                    .inner_margin(Margin::symmetric(10, 5)),
-            )
-            .show(ui, |ui| {
-                draw_status_bar(ui, &self.state, &pal, &mut actions);
-            });
-
-        // Collapsible Left Hamburger Drawer
         if self.state.nav_open {
+            let border = if self.state.edit_mode { pal.edit_hl } else { pal.border };
             egui::Panel::left("acc_nav_drawer")
-                .exact_size(215.0)
+                .resizable(false)
+                .exact_size(226.0)
                 .frame(
                     Frame::new()
-                        .fill(pal.bg_panel)
-                        .stroke(Stroke::new(1.0, pal.border))
+                        .fill(pal.bg_card)
+                        .stroke(Stroke::new(1.0, border))
+                        .shadow(if pal.is_oled { Shadow::NONE } else { Shadow { offset: [4, 0], blur: 14, spread: 0, color: pal.shadow_color } })
                         .inner_margin(Margin::symmetric(10, 10)),
                 )
-                .show(ui, |ui| {
-                    draw_nav_drawer(ui, &self.state, &pal, &mut actions);
-                });
+                .show(ui, |ui| draw_nav_drawer(ui, &self.state, &pal, &mut actions));
         }
 
-        // Dashboard Left Model Library Sidebar
-        if self.state.page == AppPage::Dashboard {
-            egui::Panel::left("acc_model_sidebar")
-                .default_size(250.0)
-                .size_range(200.0..=360.0)
-                .frame(
-                    Frame::new()
-                        .fill(pal.bg_panel)
-                        .stroke(Stroke::new(1.0, pal.border))
-                        .inner_margin(Margin::symmetric(8, 8)),
-                )
-                .show(ui, |ui| {
-                    draw_sidebar(ui, &mut self.state, &pal, &mut actions);
-                });
-        }
-
-        // Collapsible Right Code / YAML & Help Drawer
-        if self.state.drawer_open && self.state.page == AppPage::Dashboard {
-            egui::Panel::right("acc_right_drawer")
-                .default_size(370.0)
-                .size_range(280.0..=620.0)
-                .frame(
-                    Frame::new()
-                        .fill(pal.bg_panel)
-                        .stroke(Stroke::new(1.0, pal.border))
-                        .inner_margin(Margin::symmetric(10, 8)),
-                )
-                .show(ui, |ui| {
-                    draw_right_drawer(ui, &self.state, &pal, &mut actions);
-                });
-        }
-
-        // Main Workspace Canvas
         egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(pal.bg_canvas)
-                    .inner_margin(Margin::symmetric(10, 8)),
-            )
-            .show(ui, |ui| match self.state.page {
-                AppPage::Dashboard => draw_dashboard_center(ui, &mut self.state, &pal, &mut actions),
-                AppPage::SetupPaths => draw_setup_paths(ui, &mut self.state, &pal, &mut actions),
-                AppPage::SetupEngines => draw_setup_engines(ui, &mut self.state, &pal, &mut actions),
-                AppPage::SetupLan => draw_setup_lan(ui, &mut self.state, &pal, &mut actions),
-                AppPage::Appearance => draw_appearance(ui, &mut self.state, &pal, &mut actions),
+            .frame(Frame::new().fill(pal.bg_canvas).inner_margin(Margin::symmetric(8, 6)))
+            .show(ui, |ui| {
+                draw_header(ui, &self.state, &pal, &mut actions);
+                ui.add_space(3.0);
+                draw_status_bar(ui, &self.state, &pal, &mut actions);
+                ui.add_space(4.0);
+
+                let win_h = ui.ctx().content_rect().height().max(620.0);
+                let log_reserve = if self.state.show_error_log { (win_h * 0.20).clamp(145.0, 260.0) } else { 0.0 };
+                match self.state.page {
+                    AppPage::Dashboard => draw_dashboard_v19(ui, &mut self.state, &pal, log_reserve, &mut actions),
+                    AppPage::SetupPaths => draw_setup_paths(ui, &mut self.state, &pal, &mut actions),
+                    AppPage::SetupEngines => draw_setup_engines(ui, &mut self.state, &pal, &mut actions),
+                    AppPage::SetupLan => draw_setup_lan(ui, &mut self.state, &pal, &mut actions),
+                    AppPage::Appearance => draw_appearance(ui, &mut self.state, &pal, &mut actions),
+                }
+                if self.state.show_error_log {
+                    ui.add_space(6.0);
+                    draw_bottom_error_log(ui, &self.state, &pal, log_reserve, &mut actions);
+                }
             });
 
-        // Floating Console & Error Windows
         draw_floating_consoles(&ctx, &mut self.state, &pal, &mut actions);
 
         for act in actions {
@@ -163,79 +174,71 @@ impl eframe::App for ControlCenterShell {
     }
 }
 
-fn draw_dashboard_center(
-    ui: &mut egui::Ui,
-    state: &mut AppState,
-    pal: &Palette,
-    actions: &mut Vec<AppAction>,
-) {
-    let total_h = ui.available_height().max(320.0);
-    let ratio = if state.edit_mode {
-        state.deck_ratio_edit
-    } else {
-        state.deck_ratio_daily
-    };
-    let deck_max_h = (total_h * ratio).clamp(115.0, total_h * 0.60);
+fn draw_dashboard_v19(ui: &mut egui::Ui, state: &mut AppState, pal: &Palette, log_reserve: f32, actions: &mut Vec<AppAction>) {
+    let full_w = (ui.available_width() - 2.0).max(520.0);
+    let body_h = (ui.available_height() - log_reserve - if log_reserve > 0.0 { 8.0 } else { 0.0 }).max(260.0);
+    let min_deck_h = if state.edit_mode { 160.0_f32 } else { 125.0_f32 };
+    let max_deck_h = (body_h - 190.0).max(min_deck_h);
+    let ratio = if state.edit_mode { state.deck_ratio_edit } else { state.deck_ratio_daily };
+    let deck_h = (body_h * ratio).floor().clamp(min_deck_h, max_deck_h);
 
-    egui::ScrollArea::vertical()
-        .id_salt("dashboard_deck_scroll")
-        .max_height(deck_max_h)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
+    let (_, deck_rect) = ui.allocate_space(Vec2::new(full_w, deck_h));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(deck_rect).layout(Layout::top_down(Align::Min)), |ui| {
+        elevated_card(ui, pal, None, |ui| {
+            ui.set_min_width((full_w - 22.0).max(240.0));
+            ui.set_min_height((deck_h - 18.0).max(88.0));
             draw_routing_deck(ui, state, pal, actions);
         });
+    });
 
-    // Subtle draggable splitter between Routing Deck and Profile Inspector
-    let (split_rect, split_resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::click_and_drag());
-    let line_col = if split_resp.hovered() || split_resp.dragged() {
-        pal.accent
-    } else {
-        pal.border
-    };
-    ui.painter().line_segment(
-        [
-            egui::pos2(split_rect.left() + 12.0, split_rect.center().y),
-            egui::pos2(split_rect.right() - 12.0, split_rect.center().y),
-        ],
-        Stroke::new(if split_resp.hovered() { 2.0 } else { 1.0 }, line_col),
-    );
-    if split_resp.hovered() || split_resp.dragged() {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+    let (split_rect, split_resp) = ui.allocate_exact_size(Vec2::new(full_w, 8.0), Sense::click_and_drag());
+    if split_resp.hovered() || split_resp.dragged() { ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical); }
+    if split_resp.dragged() && body_h > 1.0 {
+        actions.push(AppAction::SetDeckRatio((ratio + split_resp.drag_delta().y / body_h).clamp(0.18, 0.58)));
     }
-    if split_resp.double_clicked() {
-        actions.push(AppAction::ResetDeckRatio);
-    } else if split_resp.dragged() {
-        let next = ratio + split_resp.drag_delta().y / total_h;
-        actions.push(AppAction::SetDeckRatio(next));
+    if split_resp.double_clicked() { actions.push(AppAction::ResetDeckRatio); }
+    if ui.is_rect_visible(split_rect) {
+        let active = split_resp.hovered() || split_resp.dragged();
+        let col = if active { if state.edit_mode { pal.edit_hl } else { pal.accent } } else { pal.border };
+        ui.painter().rect_filled(Rect::from_center_size(split_rect.center(), Vec2::new(if active { 76.0 } else { 44.0 }, 2.5)), CornerRadius::same(2), col);
     }
 
-    draw_inspector(ui, state, pal, actions);
+    let split_h = (ui.available_height() - log_reserve - if log_reserve > 0.0 { 8.0 } else { 0.0 }).max(180.0);
+    let gap = 10.0;
+    let left_w = ((full_w - gap) * 0.30).floor().clamp(240.0, (full_w - gap - 340.0).max(240.0));
+    let right_w = (full_w - gap - left_w).max(340.0);
+    let (_, row_rect) = ui.allocate_space(Vec2::new(full_w, split_h));
+    let left_rect = Rect::from_min_size(row_rect.min, Vec2::new(left_w, split_h));
+    let right_rect = Rect::from_min_size(egui::pos2(row_rect.min.x + left_w + gap, row_rect.min.y), Vec2::new(right_w, split_h));
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect).layout(Layout::top_down(Align::Min)), |ui| {
+        elevated_card(ui, pal, None, |ui| {
+            ui.set_min_width((left_w - 22.0).max(160.0));
+            ui.set_min_height((split_h - 18.0).max(140.0));
+            draw_sidebar(ui, state, pal, actions);
+        });
+    });
+    ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect).layout(Layout::top_down(Align::Min)), |ui| {
+        elevated_card(ui, pal, None, |ui| {
+            ui.set_min_width((right_w - 22.0).max(240.0));
+            ui.set_min_height((split_h - 18.0).max(140.0));
+            draw_inspector(ui, state, pal, actions);
+        });
+    });
 }
 
-/// Launches the native `eframe` desktop application window.
 pub fn run_app(patch: AppPatch) -> eframe::Result<()> {
     let config_dir = resolve_config_dir();
-    let title = patch
-        .app_title
-        .clone()
-        .unwrap_or_else(|| "AI Control Center".to_string());
-
+    let title = patch.app_title.clone().unwrap_or_else(|| "AI Control Center".to_string());
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1380.0, 860.0])
-        .with_min_inner_size([960.0, 620.0]);
+        .with_min_inner_size([1020.0, 620.0]);
     if let Some(icon) = load_window_icon("", &config_dir, patch.embedded_icon_bytes) {
         viewport = viewport.with_icon(Arc::new(icon));
     }
-
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
-
     eframe::run_native(
         &title,
-        options,
+        eframe::NativeOptions { viewport, ..Default::default() },
         Box::new(move |cc| {
             install_bundled_fonts(&cc.egui_ctx);
             let ctx_clone = cc.egui_ctx.clone();

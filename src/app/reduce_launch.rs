@@ -17,7 +17,7 @@ use crate::workers::PipeStreamKind;
 #[cfg(feature = "plus")]
 use crate::config::{NodeRole, SecondaryMode};
 #[cfg(feature = "plus")]
-use crate::runtime::{fetch_secondary_status, post_secondary_rpc};
+use crate::runtime::{fetch_secondary_status, post_secondary_rpc, probe_rpc_reachable};
 #[cfg(feature = "plus")]
 use crate::workers::LanCmd;
 
@@ -46,15 +46,16 @@ pub(super) fn handle_launch_action(state: &mut AppState, action: AppAction) {
         AppAction::UnloadBackend => do_unload_backend(state),
         AppAction::SoftUnloadSwap => do_soft_unload_swap(state),
         AppAction::StopAll => {
-            let had_rpc = backend_used_rpc(state);
+            let had_rpc = backend_used_rpc(state) || secondary_is_in_rpc(state);
             stop_all_tracked(&state.config_dir, &state.cfg, &mut state.running);
+            state.procs.backend = false;
             state.rpc_preload_grace_until = None;
             state.swap_running = None;
             state.show_engine_console = false;
             state.show_frontend_console = false;
             state.process.reset_backend_session();
-            maybe_auto_standby_secondary(state, had_rpc);
             state.sync_worker_targets();
+            maybe_auto_standby_secondary(state, had_rpc);
             state.telemetry.refresh_now();
             state.status_msg = "Stopped all tracked services and closed consoles.".to_string();
         }
@@ -111,10 +112,15 @@ fn do_launch_active_set(state: &mut AppState) {
 
     match launch_routing_set(&mut ctx, &set, init_ov.as_deref(), None) {
         Ok(out) => {
+            state.procs.backend = true;
             state.process.reset_backend_session();
             if out.rpc_endpoint.is_some() {
+                state.rpc_online = Some(true);
                 state.start_rpc_preload_grace();
             } else {
+                if out.used_paired_twin {
+                    state.rpc_online = Some(false);
+                }
                 state.rpc_preload_grace_until = None;
             }
             state.sync_worker_targets();
@@ -147,10 +153,15 @@ fn do_launch_selected_profile(state: &mut AppState) {
 
     match launch_single_profile(&mut ctx, &prof, None) {
         Ok(out) => {
+            state.procs.backend = true;
             state.process.reset_backend_session();
             if out.rpc_endpoint.is_some() {
+                state.rpc_online = Some(true);
                 state.start_rpc_preload_grace();
             } else {
+                if out.used_paired_twin {
+                    state.rpc_online = Some(false);
+                }
                 state.rpc_preload_grace_until = None;
             }
             state.sync_worker_targets();
@@ -165,26 +176,27 @@ fn do_launch_selected_profile(state: &mut AppState) {
 }
 
 fn do_unload_backend(state: &mut AppState) {
-    let had_rpc = backend_used_rpc(state);
+    let had_rpc = backend_used_rpc(state) || secondary_is_in_rpc(state);
     stop_slot(&state.config_dir, &mut state.running, TrackedSlot::Backend);
+    state.procs.backend = false;
     state.rpc_preload_grace_until = None;
     state.swap_running = None;
     state.process.reset_backend_session();
-    maybe_auto_standby_secondary(state, had_rpc);
     state.sync_worker_targets();
+    maybe_auto_standby_secondary(state, had_rpc);
     state.telemetry.refresh_now();
     state.status_msg = "Unloaded backend and freed VRAM.".to_string();
 }
 
 fn do_soft_unload_swap(state: &mut AppState) {
-    let had_rpc = backend_used_rpc(state);
+    let had_rpc = backend_used_rpc(state) || secondary_is_in_rpc(state);
     match soft_unload_llama_swap(&state.cfg.network.server_host, state.cfg.network.server_port) {
         Ok(msg) => {
             state.rpc_preload_grace_until = None;
             state.swap_running = Some(Vec::new());
             state.process.reset_backend_session();
-            maybe_auto_standby_secondary(state, had_rpc);
             state.sync_worker_targets();
+            maybe_auto_standby_secondary(state, had_rpc);
             state.telemetry.refresh_now();
             state.status_msg = msg;
         }
@@ -204,6 +216,19 @@ fn backend_used_rpc(state: &AppState) -> bool {
 }
 
 #[cfg(feature = "plus")]
+fn secondary_is_in_rpc(state: &AppState) -> bool {
+    state
+        .remote_status
+        .as_ref()
+        .is_some_and(|st| st.mode == SecondaryMode::Rpc)
+}
+
+#[cfg(not(feature = "plus"))]
+fn secondary_is_in_rpc(_state: &AppState) -> bool {
+    false
+}
+
+#[cfg(feature = "plus")]
 fn maybe_auto_wake_secondary(state: &mut AppState, prof: &crate::config::ModelProfile) {
     if !state.cfg.profile_needs_rpc(prof)
         || state.cfg.secondary.role != NodeRole::Primary
@@ -212,24 +237,31 @@ fn maybe_auto_wake_secondary(state: &mut AppState, prof: &crate::config::ModelPr
         return;
     }
     let want_backend = state.cfg.rpc_backend_for_profile(prof);
+    let rpc_ep = state.cfg.secondary.rpc_endpoint();
     let already_ready = state
         .remote_status
         .as_ref()
         .is_some_and(|st| st.mode == SecondaryMode::Rpc && st.rpc_backend == want_backend);
-    if already_ready {
+
+    if !already_ready && post_secondary_rpc(&state.cfg.secondary, want_backend).is_err() {
         return;
     }
-    if post_secondary_rpc(&state.cfg.secondary, want_backend).is_ok() {
-        for _ in 0..12 {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            if let Ok(st) = fetch_secondary_status(&state.cfg.secondary)
-                && st.mode == SecondaryMode::Rpc
-                && st.rpc_backend == want_backend
-            {
-                state.remote_status = Some(st);
-                break;
-            }
+
+    let max_polls = if already_ready { 20 } else { 50 };
+    for _ in 0..max_polls {
+        let mode_ok = already_ready
+            || fetch_secondary_status(&state.cfg.secondary)
+                .ok()
+                .map(|st| {
+                    let ok = st.mode == SecondaryMode::Rpc && st.rpc_backend == want_backend;
+                    state.remote_status = Some(st);
+                    ok
+                })
+                .unwrap_or(false);
+        if mode_ok && rpc_ep.as_deref().is_none_or(probe_rpc_reachable) {
+            break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
 

@@ -164,20 +164,6 @@ required_probed_flag = "--defer-rank"
 requires_model_cap = "moe"
 
 [[sections.options]]
-key = "tail_skip"
-label = "Tail Skip (Lossy)"
-tooltip = "Skips non-resident experts ranked after place N (0 = lossless default)."
-hint_tag = "[Speed]"
-cli_flag = "--tail-skip"
-kind = "int"
-default = "0"
-min = 0.0
-max = 16.0
-omit_default = true
-required_probed_flag = "--tail-skip"
-requires_model_cap = "moe"
-
-[[sections.options]]
 key = "skip_weight"
 label = "Skip Weight Cutoff (Lossy)"
 tooltip = "Alternative to --tail-skip: omits uncached experts weighed under F (0.00 = off)."
@@ -336,6 +322,16 @@ min = 0.0
 max = 262144.0
 omit_default = true
 required_probed_flag = "--kv-resident"
+
+[[sections.options]]
+key = "kv_grow"
+label = "Elastic KV Grow (--kv-grow)"
+tooltip = "Grows KV VRAM lazily via STRATA_KV_GROW=1 so unused context leaves more room for GPU experts."
+hint_tag = "[VRAM]"
+cli_flag = "--kv-grow"
+kind = "bool"
+default = "false"
+omit_default = true
 
 [[sections.options]]
 key = "kv_whole"

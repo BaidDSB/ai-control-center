@@ -15,7 +15,7 @@ pub const ENGINE_COLOR_PALETTE: [[u8; 3]; 8] = [
     [20, 184, 166],  // Teal (ik_llama)
     [234, 179, 8],   // Amber (Strata)
     [236, 72, 153],  // Pink (Basalt)
-    [34, 197, 94],   // Emerald (Maya)
+    [34, 197, 94],   // Emerald
     [99, 102, 241],  // Indigo (Custom)
 ];
 
@@ -28,7 +28,6 @@ pub fn default_engine_rgb(key: &str) -> [u8; 3] {
         "ik_llama" | "ik_llama.cpp" => ENGINE_COLOR_PALETTE[3],
         "strata" => ENGINE_COLOR_PALETTE[4],
         "basalt" => ENGINE_COLOR_PALETTE[5],
-        "maya" | "project maya" => ENGINE_COLOR_PALETTE[6],
         other => {
             let hash = other
                 .bytes()
@@ -168,8 +167,6 @@ pub fn detect_schema_id_for_exe(dir_or_exe: &str) -> &'static str {
         "strata"
     } else if lower.contains("basalt") {
         "basalt"
-    } else if lower.contains("maya") {
-        "maya"
     } else if lower.contains("llama-server") || lower.contains("llama.cpp") {
         "llama_cpp"
     } else {

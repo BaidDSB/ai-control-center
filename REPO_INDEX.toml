@@ -493,3 +493,19 @@ role = "Setup page for centralized Secondary LAN RPC & Plus orchestration settin
 [[files]]
 path = "src/ui/views/appearance.rs"
 role = "Appearance settings page for OLED/Grey/Light themes, per-theme accents & ergonomics"
+
+[[files]]
+path = "src/ui/tray.rs"
+owns = "Native Windows System Tray (Shell_NotifyIconW) and non-Windows no-op stub"
+
+[[files]]
+path = "src/ui/views/deck_edit.rs"
+owns = "Edit-Mode Routing Set details, Remote Peers, and Concurrent Groups editors"
+
+[[files]]
+path = "src/config/legacy_v19.rs"
+owns = "Non-destructive v1.9 control_center_config_v3.toml to v2.0 config.toml migration"
+
+[[files]]
+path = "src/config/legacy_v19_models.rs"
+owns = "v1.9 engine families and model profile migration into v2.0 structs"

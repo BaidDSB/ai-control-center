@@ -447,23 +447,6 @@ omit_default = true
 requires_model_cap = "reasoning"
 
 [[sections.options]]
-key = "reasoning_format"
-label = "Reasoning Format"
-tooltip = "How thinking tags are parsed (deepseek, deepseek-legacy, or none)."
-hint_tag = "[Quality]"
-cli_flag = "--reasoning-format"
-kind = "select"
-options = [
-    "default",
-    "deepseek",
-    "deepseek-legacy",
-    "none",
-]
-default = "default"
-omit_default = true
-requires_model_cap = "reasoning"
-
-[[sections.options]]
 key = "chat_template_kwargs"
 label = "Template Kwargs JSON"
 tooltip = 'JSON overrides for Jinja template (e.g. {"enable_thinking":true}).'

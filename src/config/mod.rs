@@ -7,6 +7,8 @@
 mod app_config;
 mod engine;
 mod help;
+mod legacy_v19;
+mod legacy_v19_models;
 mod model;
 mod node;
 mod opencode;
@@ -21,6 +23,7 @@ pub use engine::{
     detect_schema_id_for_exe,
 };
 pub use help::{HelpMap, lookup_help, parse_help_markdown, parse_help_markdown_str};
+pub use legacy_v19::{LEGACY_V19_FILENAME, convert_v19_toml_str};
 pub use model::{
     ModelDirs, ModelGroup, ModelProfile, ProfileRpcPolicy, make_unique_id, profile_matches_search,
     resolve_aux_gguf_path, slugify_id, strip_aux_prefix, suggest_matching_aux_gguf,

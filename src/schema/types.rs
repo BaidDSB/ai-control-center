@@ -7,16 +7,15 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-pub const SCHEMA_FORMAT_VERSION: u32 = 20;
+pub const SCHEMA_FORMAT_VERSION: u32 = 21;
 
-pub const BUILTIN_SCHEMA_IDS: [&str; 8] = [
+pub const BUILTIN_SCHEMA_IDS: [&str; 7] = [
     "llama_cpp",
     "ik_llama",
     "polystrata",
     "rustingstrata",
     "strata",
     "basalt",
-    "maya",
     "generic_custom",
 ];
 
@@ -141,7 +140,7 @@ impl EngineSchema {
     pub fn port_style_kind(&self) -> PortStyle {
         match self.port_style.trim().to_ascii_lowercase().as_str() {
             "host_and_port" | "host_port" => PortStyle::HostAndPort,
-            "addr" | "addr_combined" | "addr_flag" | "host_colon_port" => PortStyle::Addr,
+            "addr" | "addr_combined" | "combined_addr" | "addr_flag" | "host_colon_port" => PortStyle::Addr,
             "port_only" | "port" => PortStyle::PortOnly,
             "none" | "" => PortStyle::None,
             _ => PortStyle::HostAndPort,
@@ -270,4 +269,18 @@ pub fn rustingstrata_kv_is_separate(opts: &BTreeMap<String, String>) -> bool {
         || opts
             .get("kv_v")
             .is_some_and(|v| !v.trim().is_empty() && !v.eq_ignore_ascii_case("default"))
+}
+
+/// True when llama.cpp / ik_llama is set to separate K/V mode (`-ctk` / `-ctv`) instead of unified (`K=V`).
+pub fn llama_kv_is_separate(opts: &BTreeMap<String, String>) -> bool {
+    if let Some(mode) = opts.get("kv_mode") {
+        return mode.trim().eq_ignore_ascii_case("separate");
+    }
+    let norm = |k: &str| -> &str {
+        match opts.get(k).map(|s| s.trim()) {
+            Some(v) if !v.is_empty() && !v.eq_ignore_ascii_case("default") => v,
+            _ => "default",
+        }
+    };
+    !norm("cache_type_k").eq_ignore_ascii_case(norm("cache_type_v"))
 }

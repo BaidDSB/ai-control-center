@@ -7,6 +7,7 @@
 mod appearance;
 mod consoles;
 mod deck;
+mod deck_edit;
 mod drawer;
 mod header;
 mod header_telemetry;
@@ -22,7 +23,7 @@ mod sidebar_ops;
 mod status_bar;
 
 pub use appearance::draw_appearance;
-pub use consoles::draw_floating_consoles;
+pub use consoles::{draw_bottom_error_log, draw_floating_consoles};
 pub use deck::draw_routing_deck;
 pub use drawer::draw_right_drawer;
 pub use header::draw_header;

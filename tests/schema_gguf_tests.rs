@@ -43,7 +43,7 @@ fn make_gguf_header(kvs: &[(&str, Result<u32, &str>)]) -> Vec<u8> {
 #[test]
 fn all_eight_embedded_schemas_load_and_roundtrip_toml() {
     let file = EngineSchemasFile::built_in_default();
-    assert_eq!(file.engines.len(), 8);
+    assert_eq!(file.engines.len(), 7);
     for id in BUILTIN_SCHEMA_IDS {
         let eng = file
             .engines
@@ -61,13 +61,13 @@ fn all_eight_embedded_schemas_load_and_roundtrip_toml() {
     assert!(ik.supports_rpc);
     assert!(ik.serve_subcommand.is_none());
 
-    for non_rpc in ["polystrata", "rustingstrata", "strata", "basalt", "maya"] {
+    for non_rpc in ["polystrata", "rustingstrata", "strata", "basalt"] {
         assert!(!file.engines[non_rpc].supports_rpc, "{non_rpc} must not support RPC");
     }
 
     let serialized = format_schemas_toml(&file).expect("serialize engine_schemas.toml");
     let reparsed = EngineSchemasFile::from_toml_str(&serialized).expect("reparse");
-    assert_eq!(reparsed.engines.len(), 8);
+    assert_eq!(reparsed.engines.len(), 7);
     assert!(reparsed.engines["ik_llama"].serve_subcommand.is_none());
 }
 

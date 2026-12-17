@@ -13,5 +13,5 @@ pub use store::{
 };
 pub use types::{
     BUILTIN_SCHEMA_IDS, CapReq, EngineOption, EngineSchema, EngineSchemasFile, EngineSection,
-    OptionKind, PortStyle, rustingstrata_kv_is_separate,
+    OptionKind, PortStyle, llama_kv_is_separate, rustingstrata_kv_is_separate,
 };

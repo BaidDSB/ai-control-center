@@ -30,21 +30,76 @@ impl SpeedTracker {
     }
 
     pub fn ingest_line(&mut self, line: &str) -> bool {
-        let (pp, tg) = parse_speed_from_line(line);
-        let mut changed = false;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if is_ignored_control_line(&low) {
+            return false;
+        }
+
+        let prev = self.metrics;
+
+        // Start-of-turn cues (clear previous turn's TG when a new prefill begins)
+        let is_strata_prompt = low.contains("reading the prompt:") || low.contains("reading prompt:");
+        if low.contains("slot launch_slot_:") || low.contains("slot is processing task")
+            || low.contains("new prompt, n_ctx_slot")
+            || low.contains("prompt processing progress")
+            || (low.contains("prefilling") && !contains_speed_unit(&low))
+            || (is_strata_prompt && self.metrics.tg_tps.is_some())
+        {
+            self.metrics.active = true;
+            self.metrics.tg_tps = None;
+        }
+
+        // End-of-turn cues (keep last PP/TG locked)
+        if low.contains("slot release:") || low.contains("slot released")
+            || low.contains("all slots are idle")
+            || low.contains("request completed")
+            || ((low.contains("/v1/chat/completions") || low.contains("/v1/completions"))
+                && low.contains(" 200 "))
+        {
+            self.metrics.active = false;
+        }
+
+        let (pp, tg) = parse_speed_from_line(trimmed);
         if let Some(v) = pp
             && v > 0.0
         {
             self.metrics.pp_tps = Some(v);
-            changed = true;
         }
         if let Some(v) = tg
             && v > 0.0
         {
             self.metrics.tg_tps = Some(v);
-            changed = true;
         }
-        changed
+
+        if pp.is_some() || tg.is_some() {
+            let is_live = is_strata_prompt
+                || low.contains("[status]")
+                || low.contains("thinking:")
+                || low.contains("answering:")
+                || low.contains("generating")
+                || low.contains("decoding")
+                || low.contains("streaming")
+                || low.contains("prefilling")
+                || low.contains("progress");
+            let is_done = low.contains("done")
+                || low.contains("completed")
+                || low.contains("finished")
+                || low.contains("eval time")
+                || low.contains("total");
+            if is_live && !is_done {
+                self.metrics.active = true;
+            } else if tg.is_some() {
+                self.metrics.active = false;
+            } else if pp.is_some() && !is_done {
+                self.metrics.active = true;
+            }
+        }
+
+        self.metrics != prev
     }
 
     pub fn update_from_slots(&mut self, pp: Option<f64>, tg: Option<f64>, is_processing: bool) {
@@ -63,77 +118,200 @@ impl SpeedTracker {
 }
 
 /// Extracts `(pp_tps, tg_tps)` from a single backend log line across llama.cpp, ik_llama,
-/// RustingStrata, PolyStrata, and Strata output formats.
+/// RustingStrata, PolyStrata, Strata, Basalt, and Maya output formats.
 pub fn parse_speed_from_line(line: &str) -> (Option<f64>, Option<f64>) {
-    let lower = line.to_ascii_lowercase();
-
-    // 1. llama.cpp / ik_llama timing lines:
-    //    "prompt eval time = 123.45 ms / 512 tokens ( 0.24 ms per token, 4147.43 tokens per second)"
-    //    "eval time = 987.65 ms / 64 tokens ( 15.43 ms per token, 64.80 tokens per second)"
-    if lower.contains("tokens per second") || lower.contains("tok/s") {
-        if lower.contains("prompt eval time") {
-            let v = extract_number_before(&lower, "tokens per second")
-                .or_else(|| extract_number_before(&lower, "tok/s"));
-            return (v, None);
-        }
-        if lower.contains("eval time") && !lower.contains("prompt eval") {
-            let v = extract_number_before(&lower, "tokens per second")
-                .or_else(|| extract_number_before(&lower, "tok/s"));
-            return (None, v);
-        }
+    let low = line.trim().to_ascii_lowercase();
+    if low.is_empty() || is_ignored_control_line(&low) {
+        return (None, None);
     }
 
-    // 2. Combined or standalone "pp: 335.3 tok/s" / "tg: 63.9 tok/s" / "prefill ... tok/s" / "decode ... tok/s"
+    // 0. PolyStrata / Strata prefill progress:
+    //    "[strata] reading the prompt: 11,374 of 11,375 tokens, 26 s so far"
+    if let Some(pp) = parse_strata_prompt_pp(&low) {
+        return (Some(pp), None);
+    }
+
+    if !contains_speed_unit(&low) {
+        return (None, None);
+    }
+
+    // 1. Standard llama.cpp / ik_llama perf lines
+    if low.contains("prompt eval time") {
+        return (extract_rate_near_unit(&low), None);
+    }
+    if low.contains("eval time")
+        && !low.contains("load time")
+        && !low.contains("total time")
+        && !low.contains("sampling time")
+    {
+        return (None, extract_rate_near_unit(&low));
+    }
+
+    // 2. Multi-segment lines (RustingStrata, PolyStrata, Strata, Basalt, Maya)
     let mut pp = None;
     let mut tg = None;
-
-    for marker in ["pp:", "pp=", "prefill:", "prefill=", "prompt:"] {
-        if let Some(pos) = lower.find(marker)
-            && let Some(v) = extract_first_number(&lower[pos + marker.len()..])
-            && lower[pos..].contains("tok/s")
-        {
-            pp = Some(v);
-            break;
+    for seg in low.split(['|', ';', ',']) {
+        let s = seg.trim();
+        if s.is_empty() || !contains_speed_unit(s) {
+            continue;
+        }
+        let Some(rate) = extract_rate_near_unit(s) else {
+            continue;
+        };
+        if segment_is_prefill(s) && !segment_is_decode(s) {
+            pp = Some(rate);
+        } else if segment_is_decode(s) {
+            tg = Some(rate);
+        } else if segment_is_prefill(s) {
+            pp = Some(rate);
         }
     }
-    for marker in ["tg:", "tg=", "decode:", "decode=", "gen:"] {
-        if let Some(pos) = lower.find(marker)
-            && let Some(v) = extract_first_number(&lower[pos + marker.len()..])
-            && lower[pos..].contains("tok/s")
-        {
-            tg = Some(v);
-            break;
-        }
+    if pp.is_some() || tg.is_some() {
+        return (pp, tg);
     }
 
-    if pp.is_none() && tg.is_none() && lower.contains("tok/s") {
-        if lower.contains("prefill") || lower.contains("prompt") {
-            pp = extract_number_before(&lower, "tok/s");
-        } else if lower.contains("decode") || lower.contains("generated") || lower.contains("eval") {
-            tg = extract_number_before(&lower, "tok/s");
+    // 3. Single-rate fallback (e.g. PolyStrata thinking/answering lines)
+    if low.contains("load time") || low.contains("sampling time") || low.contains("total time") {
+        return (None, None);
+    }
+    if let Some(rate) = extract_rate_near_unit(&low) {
+        if segment_is_prefill(&low) && !segment_is_decode(&low) {
+            return (Some(rate), None);
         }
+        return (None, Some(rate));
     }
 
-    (pp, tg)
+    (None, None)
 }
 
-fn extract_number_before(haystack: &str, needle: &str) -> Option<f64> {
-    let idx = haystack.find(needle)?;
-    let before = haystack[..idx].trim_end();
-    let token = before
-        .rsplit(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .find(|t| !t.is_empty())?;
-    token.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+fn parse_strata_prompt_pp(low: &str) -> Option<f64> {
+    let rest = low
+        .split_once("reading the prompt:")
+        .or_else(|| low.split_once("reading prompt:"))
+        .map(|(_, r)| r)?;
+    let (tok_part, time_part) = rest.split_once("tokens,")?;
+    let processed = parse_first_comma_number(tok_part)?;
+    let secs = parse_first_comma_number(time_part)?;
+    if processed > 0.0 && secs >= 0.25 {
+        let rate = processed / secs;
+        if rate.is_finite() && (0.05..=100_000.0).contains(&rate) {
+            return Some(rate);
+        }
+    }
+    None
 }
 
-fn extract_first_number(slice: &str) -> Option<f64> {
+fn parse_first_comma_number(slice: &str) -> Option<f64> {
     let start = slice.find(|c: char| c.is_ascii_digit())?;
-    let rest = &slice[start..];
-    let end = rest
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(rest.len());
-    rest[..end]
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite() && *v > 0.0)
+    let mut buf = String::new();
+    for ch in slice[start..].chars() {
+        if ch.is_ascii_digit() || ch == '.' {
+            buf.push(ch);
+        } else if ch == ',' {
+            continue;
+        } else {
+            break;
+        }
+    }
+    buf.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn is_ignored_control_line(low: &str) -> bool {
+    low.starts_with("[acc]")
+        || low.starts_with("[launch]")
+        || low.starts_with("[engine]")
+        || low.starts_with("[env]")
+        || low.starts_with("[routing set")
+        || low.starts_with("[rpc")
+        || low.starts_with("[lan rpc")
+        || low.starts_with("[warn]")
+        || low.starts_with("====")
+}
+
+fn contains_speed_unit(low: &str) -> bool {
+    low.contains("tokens per second")
+        || low.contains("tokens/sec")
+        || low.contains("tokens/s")
+        || low.contains("tok/sec")
+        || low.contains("tok/s")
+        || low.contains("t/s")
+}
+
+fn extract_rate_near_unit(low: &str) -> Option<f64> {
+    const UNITS: [&str; 6] = [
+        "tokens per second",
+        "tokens/sec",
+        "tokens/s",
+        "tok/sec",
+        "tok/s",
+        "t/s",
+    ];
+    for unit in UNITS {
+        let mut from = 0usize;
+        while let Some(rel) = low[from..].find(unit) {
+            let pos = from + rel;
+            from = pos + unit.len();
+            if pos > 0
+                && low[..pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+            {
+                continue;
+            }
+            let prefix = low[..pos].trim_end();
+            let num: String = prefix
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            if let Ok(v) = num.parse::<f64>()
+                && v.is_finite()
+                && (0.05..=100_000.0).contains(&v)
+            {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn has_word_or_key(s: &str, key: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = s[from..].find(key) {
+        let start = from + rel;
+        let end = start + key.len();
+        from = end;
+        let left_ok = start == 0
+            || !s[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphabetic());
+        let right_ok = end == s.len()
+            || !s[end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic());
+        if left_ok && right_ok {
+            return true;
+        }
+    }
+    false
+}
+
+fn segment_is_prefill(s: &str) -> bool {
+    s.contains("prefill") || s.contains("prompt") || has_word_or_key(s, "pp")
+}
+
+fn segment_is_decode(s: &str) -> bool {
+    s.contains("decode")
+        || s.contains("eval")
+        || s.contains("generat")
+        || s.contains("completion")
+        || s.contains("predicted")
+        || has_word_or_key(s, "tg")
+        || has_word_or_key(s, "gen")
 }

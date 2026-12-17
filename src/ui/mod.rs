@@ -1,11 +1,12 @@
 //! MODULE: src/ui/mod.rs
-//! OWNS: Top-level egui/eframe UI module exports (stateless kit, pure workspace views & app shell).
-//! DEPENDS_ON: ui::{kit, shell, views}
-//! INVARIANTS: Views never mutate backend/runtime directly; all side effects go through AppAction.
+//! OWNS: User interface layer exports (`kit`, `views`, `shell`, `tray`, `run_app`).
+//! DEPENDS_ON: ui::{kit, shell, tray, views}
+//! INVARIANTS: Thin pure view layer; state mutations flow strictly through `AppAction`.
 //! TESTS: tests/ui_kit_tests.rs
 
 pub mod kit;
-pub mod shell;
+mod shell;
+mod tray;
 pub mod views;
 
 pub use shell::run_app;

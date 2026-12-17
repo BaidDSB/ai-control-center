@@ -17,6 +17,7 @@ pub fn tick_workers(state: &mut AppState) {
     // 1. Telemetry worker
     if let Some(snap) = state.telemetry.drain_latest() {
         let prev_backend_up = state.procs.backend;
+        let prev_lock = state.should_lock_secondary_rpc();
         let prev_rpc_ep = state
             .running
             .backend
@@ -31,6 +32,10 @@ pub fn tick_workers(state: &mut AppState) {
             state.process.ingest_slots_speed(pp, tg, busy);
         }
         state.running = snap.pruned_state;
+
+        if state.should_lock_secondary_rpc() != prev_lock {
+            state.sync_lan_target();
+        }
 
         let shd_ratio = if state.gpu.shared_total_mib > 0 {
             (state.gpu.shared_used_mib as f32 / state.gpu.shared_total_mib as f32).clamp(0.0, 1.0)

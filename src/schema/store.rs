@@ -16,14 +16,13 @@ const FILE_BANNER: &str = "# AI Control Center v2.0 — Engine Schemas\n\
 # Single source of truth for all Simple Mode sections, flags, tooltips, and CLI builders.\n\
 # Edit any engine section, save, and click Reload Schemas in Setup -> Engines & Schemas.\n\n";
 
-const EMBEDDED_SCHEMAS: [(&str, &str); 8] = [
+const EMBEDDED_SCHEMAS: [(&str, &str); 7] = [
     ("llama_cpp", include_str!("../../assets/schemas/llama_cpp.toml")),
     ("ik_llama", include_str!("../../assets/schemas/ik_llama.toml")),
     ("polystrata", include_str!("../../assets/schemas/polystrata.toml")),
     ("rustingstrata", include_str!("../../assets/schemas/rustingstrata.toml")),
     ("strata", include_str!("../../assets/schemas/strata.toml")),
     ("basalt", include_str!("../../assets/schemas/basalt.toml")),
-    ("maya", include_str!("../../assets/schemas/maya.toml")),
     ("generic_custom", include_str!("../../assets/schemas/generic_custom.toml")),
 ];
 
@@ -34,7 +33,6 @@ fn store_lock() -> &'static RwLock<EngineSchemasFile> {
 }
 
 impl EngineSchemasFile {
-    /// Builds the clean default registry from the 8 embedded `assets/schemas/*.toml` files.
     pub fn built_in_default() -> Self {
         let mut engines = BTreeMap::new();
         for (id, raw) in EMBEDDED_SCHEMAS {
@@ -45,35 +43,34 @@ impl EngineSchemasFile {
             }
             engines.insert(id.to_string(), schema);
         }
-        Self {
-            schema_version: SCHEMA_FORMAT_VERSION,
-            engines,
-        }
+        Self { schema_version: SCHEMA_FORMAT_VERSION, engines }
     }
 
-    /// Parses an `engine_schemas.toml` string and fills in any missing built-in engine IDs.
     pub fn from_toml_str(raw: &str) -> Result<Self, String> {
         let mut file: Self =
             toml::from_str(raw).map_err(|e| format!("Failed parsing {ENGINE_SCHEMAS_FILENAME}: {e}"))?;
         let defaults = Self::built_in_default();
+        // Legacy v1.x schema files (schema_version < 20) use different field layouts; replace built-ins
+        // cleanly in memory with v2.0 defaults while preserving any custom user-added engine IDs.
+        let is_legacy_v1 = file.schema_version > 0 && file.schema_version < SCHEMA_FORMAT_VERSION;
         for (id, def_schema) in defaults.engines {
-            file.engines.entry(id).or_insert(def_schema);
+            if is_legacy_v1 {
+                file.engines.insert(id, def_schema);
+            } else {
+                file.engines.entry(id).or_insert(def_schema);
+            }
         }
-        if file.schema_version == 0 {
-            file.schema_version = SCHEMA_FORMAT_VERSION;
-        }
+        file.schema_version = SCHEMA_FORMAT_VERSION;
         Ok(file)
     }
 }
 
-/// Formats `EngineSchemasFile` as readable, banner-annotated TOML.
 pub fn format_schemas_toml(file: &EngineSchemasFile) -> Result<String, String> {
     let body = toml::to_string_pretty(file)
         .map_err(|e| format!("Failed serializing {ENGINE_SCHEMAS_FILENAME}: {e}"))?;
     Ok(format!("{FILE_BANNER}{body}"))
 }
 
-/// Saves `file` atomically-friendly to `path`.
 pub fn save_schemas(path: &Path, file: &EngineSchemasFile) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -82,7 +79,6 @@ pub fn save_schemas(path: &Path, file: &EngineSchemasFile) -> Result<(), String>
     fs::write(path, text).map_err(|e| format!("Failed writing {}: {e}", path.display()))
 }
 
-/// Initializes the global schema store from `<config_dir>/engine_schemas.toml`, creating it if absent.
 pub fn init_schema_store(config_dir: &Path) -> Result<PathBuf, String> {
     let path = config_dir.join(ENGINE_SCHEMAS_FILENAME);
     if !path.exists() {
@@ -97,7 +93,6 @@ pub fn init_schema_store(config_dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Reloads `<config_dir>/engine_schemas.toml` into memory (keeps prior valid schemas on error).
 pub fn reload_schemas(config_dir: &Path) -> Result<usize, String> {
     let path = config_dir.join(ENGINE_SCHEMAS_FILENAME);
     let raw = fs::read_to_string(&path)
@@ -110,7 +105,6 @@ pub fn reload_schemas(config_dir: &Path) -> Result<usize, String> {
     Ok(count)
 }
 
-/// Backs up the existing `engine_schemas.toml` to `.bak` and rewrites clean built-in defaults.
 pub fn reset_schemas_to_default(config_dir: &Path) -> Result<PathBuf, String> {
     let path = config_dir.join(ENGINE_SCHEMAS_FILENAME);
     if path.exists() {
@@ -125,7 +119,6 @@ pub fn reset_schemas_to_default(config_dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Returns a cloned snapshot of all currently loaded engine schemas.
 pub fn current_schemas() -> EngineSchemasFile {
     store_lock()
         .read()
@@ -133,7 +126,6 @@ pub fn current_schemas() -> EngineSchemasFile {
         .unwrap_or_else(|_| EngineSchemasFile::built_in_default())
 }
 
-/// Looks up one engine schema by ID (falling back to `generic_custom`).
 pub fn get_engine_schema(schema_id: &str) -> EngineSchema {
     if let Ok(guard) = store_lock().read() {
         if let Some(found) = guard.engines.get(schema_id) {

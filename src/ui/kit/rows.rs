@@ -10,18 +10,49 @@ use super::dialogs::{pick_exe_file, pick_folder};
 use super::theme::Palette;
 use eframe::egui::{self, Color32, RichText, Ui};
 
-/// Returns true when `query` is blank or matches any string in `haystacks` (case-insensitive).
+/// Returns true when `query` is blank or every whitespace token matches at least one haystack.
 pub fn matches_filter(query: &str, haystacks: &[&str]) -> bool {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    if tokens.is_empty() {
         return true;
     }
-    haystacks
+    let lowered: Vec<String> = haystacks.iter().map(|h| h.to_ascii_lowercase()).collect();
+    tokens
         .iter()
-        .any(|h| h.to_ascii_lowercase().contains(&q))
+        .all(|tok| lowered.iter().any(|h| h.contains(tok.as_str())))
 }
 
-/// Renders an aligned 2-column property row: left label + optional hint badge, right control.
+/// Appends `(<cli_flag>)` to `label` unless the flag is empty or already present as a token.
+pub fn format_label_with_flag(label: &str, cli_flag: &str) -> String {
+    let f = cli_flag.trim();
+    if f.is_empty() {
+        return label.to_string();
+    }
+    let already = label
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '/' | ','))
+        .any(|tok| tok.eq_ignore_ascii_case(f));
+    if already {
+        label.to_string()
+    } else {
+        format!("{label} ({f})")
+    }
+}
+
+fn split_flag_suffix(label: &str) -> (&str, Option<&str>) {
+    let trimmed = label.trim_end();
+    if let Some(idx) = trimmed.rfind(" (") {
+        let suffix = &trimmed[idx + 1..];
+        if suffix.starts_with("(-") && suffix.ends_with(')') {
+            return (&trimmed[..idx], Some(suffix));
+        }
+    }
+    (label, None)
+}
+
+/// Renders an aligned 2-column property row: left label + optional `(--flag)` + hint badge, right control.
 pub fn property_row(
     ui: &mut Ui,
     pal: &Palette,
@@ -31,14 +62,21 @@ pub fn property_row(
     add_control: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal(|ui| {
-        let left_w = (ui.available_width() * 0.44).clamp(135.0, 240.0);
+        let left_w = (ui.available_width() * 0.46).clamp(145.0, 290.0);
+        let (base_lbl, flag_suffix) = split_flag_suffix(label);
         ui.allocate_ui_with_layout(
             egui::vec2(left_w, 22.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                let lbl = ui.label(RichText::new(label).size(12.0).color(pal.text_primary));
+                let lbl = ui.label(RichText::new(base_lbl).size(12.0).color(pal.text_primary));
                 if !tooltip.trim().is_empty() {
                     lbl.on_hover_text(tooltip);
+                }
+                if let Some(flg) = flag_suffix {
+                    let fl = ui.label(RichText::new(flg).size(10.5).monospace().color(pal.text_muted));
+                    if !tooltip.trim().is_empty() {
+                        fl.on_hover_text(tooltip);
+                    }
                 }
                 if !hint_tag.trim().is_empty() {
                     let col = hint_tag_color(pal, hint_tag);

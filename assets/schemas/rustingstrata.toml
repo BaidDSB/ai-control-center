@@ -1,8 +1,8 @@
-# Built-in engine schema: RustingStrata (rustingstrata)
+# Built-in engine schema: RustingStrata (v1.8.5)
 # Edit this file or the user copy in engine_schemas.toml.
 
 schema_id = "rustingstrata"
-display_name = "RustingStrata"
+display_name = "RustingStrata (v1.8.5)"
 supports_rpc = false
 uses_llama_cpp_inspector = false
 serve_subcommand = "serve"
@@ -17,7 +17,7 @@ default_check_endpoint = "/health"
 model_format = "gguf"
 
 [[sections]]
-title = "RustingStrata Hardware, Memory & Multi-GPU"
+title = "RustingStrata Hardware, Memory, Multi-GPU & RPC"
 default_open = true
 
 [[sections.options]]
@@ -37,12 +37,7 @@ tooltip = "Selects GPU compute backend (cuda, vulkan, or hip)."
 hint_tag = "[Speed]"
 cli_flag = "--backend"
 kind = "select"
-options = [
-    "auto",
-    "cuda",
-    "vulkan",
-    "hip",
-]
+options = ["auto", "cuda", "vulkan", "hip"]
 default = "auto"
 omit_default = true
 
@@ -58,26 +53,36 @@ placeholder = "0 or 0,1"
 omit_default = true
 
 [[sections.options]]
+key = "rpc"
+label = "RPC Worker(s) (--rpc)"
+tooltip = "Experimental v1.8.4+ RustingStrata rpc-worker address(es), e.g. 192.168.1.5:50052. Worker needs same GGUF & matching --kv; set STRATA_RPC_KEY on both machines. Refuses PLE models, images, --parallel > 1 & --chunk dynamic."
+hint_tag = "[VRAM]"
+cli_flag = "--rpc"
+kind = "text"
+default = ""
+placeholder = "e.g. 192.168.1.5:50052"
+omit_default = true
+
+[[sections.options]]
 key = "split"
-label = "Multi-GPU Split"
-tooltip = "Layer split percentages matching --device order (e.g. 30,70)."
+label = "Multi-GPU / RPC Split"
+tooltip = "Layer split percentages (workers first when --rpc is set, then local --device order, e.g. 40,60)."
 hint_tag = "[VRAM]"
 cli_flag = "--split"
 kind = "text"
 default = ""
-placeholder = "e.g. 30,70"
+placeholder = "e.g. 40,60"
 omit_default = true
 
 [[sections.options]]
 key = "vram_margin"
 label = "VRAM Margin (MB)"
-tooltip = "VRAM left free after placing expert layers (0 = default 512)."
+tooltip = "VRAM floor left free: single MB value (default 512, 0 skips check), per-device list (512,256), or indexed (0:512,1:256)."
 hint_tag = "[VRAM]"
 cli_flag = "--vram-margin"
-kind = "int"
-default = "0"
-min = 0.0
-max = 16384.0
+kind = "text"
+default = ""
+placeholder = "512, 0 (skip), or 512,256"
 omit_default = true
 
 [[sections.options]]
@@ -107,7 +112,7 @@ omit_default = true
 [[sections.options]]
 key = "cache_ram"
 label = "Conversation Cache RAM (MB)"
-tooltip = "Host RAM for cached conversation states (-1 = default 4096, 0 = none)."
+tooltip = "Host RAM for parked conversations (-1 = default 4096, 0 = none; forced 0 with --rpc)."
 hint_tag = "[RAM]"
 cli_flag = "--cache-ram"
 kind = "int"
@@ -119,19 +124,18 @@ omit_default = true
 [[sections.options]]
 key = "chunk"
 label = "Prefill Chunk"
-tooltip = "Prompt prefill chunk size in tokens (0 = calibrated / default 4096; try 1024-2048 on 8 GB)."
+tooltip = "Token count (e.g. 512, 1024, 2048, 4096) or 'dynamic' (shares one VRAM arena between expert slots & prompt buffer; blank = calibrated/default)."
 hint_tag = "[VRAM]"
 cli_flag = "--chunk"
-kind = "int"
-default = "0"
-min = 0.0
-max = 16384.0
+kind = "text"
+default = ""
+placeholder = "dynamic or 1024"
 omit_default = true
 
 [[sections.options]]
 key = "short"
 label = "Short Prompt Threshold"
-tooltip = "Prompts shorter than N tokens skip batched prefill (0 = calibrated / default 32)."
+tooltip = "Prompts shorter than N tokens go token-by-token (0 = calibrated / default 32)."
 hint_tag = "[Speed]"
 cli_flag = "--short"
 kind = "int"
@@ -143,7 +147,7 @@ omit_default = true
 [[sections.options]]
 key = "threads"
 label = "CPU Threads"
-tooltip = "CPU threads for offloaded expert work (0 = calibrated / auto)."
+tooltip = "CPU threads for offloaded expert work (0 = calibrated / physical cores)."
 hint_tag = "[Speed]"
 cli_flag = "--threads"
 aliases = ["-t"]
@@ -155,8 +159,8 @@ omit_default = true
 
 [[sections.options]]
 key = "fast_cpu"
-label = "Fast CPU (Q8_K Activations)"
-tooltip = "Accelerates CPU expert generation using Q8_K activations (may slightly alter logits)."
+label = "Fast CPU (CPU-Only Path)"
+tooltip = "Without --gpu: faster quantized CPU path for machines without a usable GPU."
 hint_tag = "[Speed]"
 cli_flag = "--fast-cpu"
 kind = "bool"
@@ -166,7 +170,7 @@ omit_default = true
 [[sections.options]]
 key = "arena"
 label = "Anonymous RAM Arena"
-tooltip = "Loads weights into anonymous RAM when fitting with 6 GiB spare and pins for CUDA transfers (--arena)."
+tooltip = "Reads model into anonymous RAM at load when fitting with 6 GiB spare (--arena)."
 hint_tag = "[RAM]"
 cli_flag = "--arena"
 kind = "bool"
@@ -176,7 +180,7 @@ omit_default = true
 [[sections.options]]
 key = "host_share"
 label = "Pinned Host CUDA Share"
-tooltip = "Lets CUDA compute 1 expert from pinned host RAM when >= N experts miss VRAM (requires --arena; 0 = off)."
+tooltip = "Lets CUDA compute 1 expert from pinned host RAM when >= N experts miss VRAM (needs --arena; 0 = off)."
 hint_tag = "[Speed]"
 cli_flag = "--host-share"
 kind = "int"
@@ -187,8 +191,8 @@ omit_default = true
 
 [[sections.options]]
 key = "pin"
-label = "Pin CPU Cores (Linux)"
-tooltip = "Pins CPU expert workers to physical cores and reserves core 0 for GPU driver thread (--pin)."
+label = "Pin CPU Cores"
+tooltip = "Pins CPU expert threads to physical cores (--pin)."
 hint_tag = "[Speed]"
 cli_flag = "--pin"
 kind = "bool"
@@ -198,7 +202,7 @@ omit_default = true
 [[sections.options]]
 key = "prefill_cpu"
 label = "CPU Prefill Offload"
-tooltip = "Computes some VRAM-missed experts on CPU during prompt prefill (--prefill-cpu)."
+tooltip = "Computes a share of VRAM-missed experts on CPU during prompt prefill (--prefill-cpu)."
 hint_tag = "[Speed]"
 cli_flag = "--prefill-cpu"
 kind = "bool"
@@ -208,14 +212,14 @@ omit_default = true
 [[sections.options]]
 key = "cpu_frac"
 label = "Prefill CPU Share"
-tooltip = "Fixed CPU share of missing prefill experts between 0.00 and 1.00 (-1.00 = adaptive auto)."
+tooltip = "Fixed CPU share of missing prefill experts 0.00..1.00 (-1.00 = adaptive auto)."
 hint_tag = "[Speed]"
 cli_flag = "--cpu-frac"
 kind = "float"
 default = "-1.00"
 min = -1.0
 max = 1.0
-step = 0.05000000074505806
+step = 0.05
 omit_default = true
 
 [[sections.options]]
@@ -266,7 +270,7 @@ requires_model_cap = "moe"
 [[sections.options]]
 key = "llama_numerics"
 label = "llama.cpp Numerics Parity"
-tooltip = "Matches llama.cpp CPU numerics on GPU (slower attention)."
+tooltip = "Matches llama.cpp CPU numerics on GPU (needs f16 KV; slower attention)."
 hint_tag = "[Quality]"
 cli_flag = "--llama-numerics"
 kind = "bool"
@@ -274,84 +278,72 @@ default = "false"
 omit_default = true
 
 [[sections]]
-title = "KV Cache, Thinking & Speculative Drafting"
+title = "KV Cache, Templates, Thinking & Speculative Drafting"
 default_open = true
 
 [[sections.options]]
 key = "kv_mode"
 label = "KV Cache Control Mode"
-tooltip = "Switch between Unified (--kv) and Separate (--k / --v). Only the active mode's controls and CLI flags are used."
+tooltip = "Switch between Unified (--kv) and Separate (--k / --v). Only the active mode's controls and CLI flags are emitted."
 hint_tag = "[VRAM]"
 cli_flag = ""
 kind = "select"
-options = [
-    "unified",
-    "separate",
-]
+options = ["unified", "separate"]
 default = "unified"
 omit_default = true
 
 [[sections.options]]
 key = "kv"
 label = "KV Precision (Unified)"
-tooltip = "Unified GPU KV cache format: f16, q8, q4, q2, or TurboQuant (turbo4, turbo4-3, turbo4-2, turbo3, turbo2, turbo3-2)."
+tooltip = "Unified GPU KV format (CUDA, HIP & Vulkan): f16, q8, q4, q2, or TurboQuant (turbo4, turbo4-3, turbo4-2, turbo3, turbo2, turbo3-2)."
 hint_tag = "[VRAM]"
 cli_flag = "--kv"
 kind = "select"
-options = [
-    "default",
-    "f16",
-    "q8",
-    "q4",
-    "q2",
-    "turbo4",
-    "turbo4-3",
-    "turbo4-2",
-    "turbo3",
-    "turbo2",
-    "turbo3-2",
-]
+options = ["default", "f16", "q8", "q4", "q2", "turbo4", "turbo4-3", "turbo4-2", "turbo3", "turbo2", "turbo3-2"]
 default = "default"
 omit_default = true
 
 [[sections.options]]
 key = "kv_k"
 label = "K Cache Precision (--k)"
-tooltip = "Independent Key cache type (f16, q8, q4, q2, turbo4, turbo3, turbo2)."
+tooltip = "Independent Key cache type (CUDA & Vulkan): f16, q8, q4, q2, turbo4, turbo3, turbo2."
 hint_tag = "[VRAM]"
 cli_flag = "--k"
 kind = "select"
-options = [
-    "default",
-    "f16",
-    "q8",
-    "q4",
-    "q2",
-    "turbo4",
-    "turbo3",
-    "turbo2",
-]
+options = ["default", "f16", "q8", "q4", "q2", "turbo4", "turbo3", "turbo2"]
 default = "default"
 omit_default = true
 
 [[sections.options]]
 key = "kv_v"
 label = "V Cache Precision (--v)"
-tooltip = "Independent Value cache type (f16, q8, q4, q2, turbo4, turbo3, turbo2)."
+tooltip = "Independent Value cache type (CUDA & Vulkan): f16, q8, q4, q2, turbo4, turbo3, turbo2."
 hint_tag = "[VRAM]"
 cli_flag = "--v"
 kind = "select"
-options = [
-    "default",
-    "f16",
-    "q8",
-    "q4",
-    "q2",
-    "turbo4",
-    "turbo3",
-    "turbo2",
-]
+options = ["default", "f16", "q8", "q4", "q2", "turbo4", "turbo3", "turbo2"]
 default = "default"
+omit_default = true
+
+[[sections.options]]
+key = "jinja"
+label = "Use GGUF Jinja Template (--jinja)"
+tooltip = "Renders prompts with the model's stored Jinja template instead of the built-in renderer (Qwen-family models)."
+hint_tag = "[Quality]"
+cli_flag = "--jinja"
+kind = "bool"
+default = "false"
+omit_default = true
+
+[[sections.options]]
+key = "chat_template"
+label = "Custom Chat Template File"
+tooltip = "Path to a custom Jinja chat template file (--chat-template, like llama.cpp's --chat-template-file; Qwen-family models)."
+hint_tag = "[Quality]"
+cli_flag = "--chat-template"
+kind = "text"
+default = ""
+placeholder = "optional template.jinja"
 omit_default = true
 
 [[sections.options]]
@@ -361,11 +353,7 @@ tooltip = "Allow model thinking by default (true or false; client can override).
 hint_tag = "[Quality]"
 cli_flag = "--think"
 kind = "select"
-options = [
-    "default",
-    "true",
-    "false",
-]
+options = ["default", "true", "false"]
 default = "default"
 omit_default = true
 requires_model_cap = "reasoning"
@@ -377,11 +365,7 @@ tooltip = "Keeps prior think blocks in prompt so long agent chats stay KV-cached
 hint_tag = "[Speed]"
 cli_flag = "--preserve-thinking"
 kind = "select"
-options = [
-    "default",
-    "true",
-    "false",
-]
+options = ["default", "true", "false"]
 default = "default"
 omit_default = true
 requires_model_cap = "reasoning"
@@ -402,27 +386,11 @@ requires_model_cap = "reasoning"
 [[sections.options]]
 key = "reasoning_effort"
 label = "Reasoning Effort"
-tooltip = "Default reasoning_effort for requests that omit one (none..max, or 0..0.99 for Inkling 2)."
+tooltip = "Default reasoning_effort for requests omitting one (none..max, or 0..0.99 for Inkling 2)."
 hint_tag = "[Quality]"
 cli_flag = "--reasoning-effort"
 kind = "select"
-options = [
-    "default",
-    "none",
-    "off",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "0.1",
-    "0.2",
-    "0.4",
-    "0.7",
-    "0.9",
-    "0.99",
-]
+options = ["default", "none", "off", "minimal", "low", "medium", "high", "xhigh", "max", "0.1", "0.2", "0.4", "0.7", "0.9", "0.99"]
 default = "default"
 omit_default = true
 requires_model_cap = "reasoning"
@@ -430,31 +398,24 @@ requires_model_cap = "reasoning"
 [[sections.options]]
 key = "mtp"
 label = "MTP Drafts / Step"
-tooltip = "Speculative MTP drafts per step (0 = off, 1..4 = drafts/step)."
+tooltip = "Speculative MTP drafts per step (0 = off, 1..4 = drafts/step; also caps --draft-model)."
 hint_tag = "[Speed]"
 cli_flag = "--mtp"
 kind = "select"
-options = [
-    "default",
-    "0",
-    "1",
-    "2",
-    "3",
-    "4",
-]
+options = ["default", "0", "1", "2", "3", "4"]
 default = "default"
 omit_default = true
 requires_model_cap = "mtp"
 
 [[sections.options]]
 key = "draft_model"
-label = "External Draft Model"
-tooltip = "External speculative draft GGUF socket (--draft-model)."
+label = "External Draft / DFlash2 / DSpark"
+tooltip = "Separate draft model, DFlash/DFlash2, or DSpark path (.gguf, .safetensors, or directory; needs --gpu)."
 hint_tag = "[Speed]"
 cli_flag = "--draft-model"
 kind = "text"
 default = ""
-placeholder = "optional draft.gguf"
+placeholder = "optional draft.gguf or DFlash2 folder"
 omit_default = true
 
 [[sections.options]]
@@ -464,16 +425,7 @@ tooltip = "Speculative lookup drafter (combines with MTP in hybrid cascade)."
 hint_tag = "[Speed]"
 cli_flag = "--spec-type"
 kind = "select"
-options = [
-    "default",
-    "none",
-    "suffix",
-    "ngram-simple",
-    "ngram-map-k",
-    "ngram-map-k4v",
-    "ngram-mod",
-    "ngram-cache",
-]
+options = ["default", "none", "suffix", "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod", "ngram-cache"]
 default = "default"
 omit_default = true
 
@@ -550,12 +502,12 @@ omit_default = true
 [[sections.options]]
 key = "prompt_cache"
 label = "Disk Warm-Start Cache"
-tooltip = "Persistent disk cache file for KV & recurrent prefix states (--prompt-cache)."
+tooltip = "Persistent file or directory (ending in /) storing per-model .stratapc prefix caches (--prompt-cache)."
 hint_tag = "[Speed]"
 cli_flag = "--prompt-cache"
 kind = "text"
 default = ""
-placeholder = "optional prefix.cache"
+placeholder = "prefix.cache or cache-dir/"
 omit_default = true
 
 [[sections.options]]
@@ -570,7 +522,7 @@ placeholder = "adapter.gguf:1.0"
 omit_default = true
 
 [[sections]]
-title = "Serving & Sampling Defaults"
+title = "Serving, Router & Sampling Defaults"
 default_open = false
 
 [[sections.options]]
@@ -587,12 +539,34 @@ omit_default = true
 [[sections.options]]
 key = "preset"
 label = "Preset File (--preset)"
-tooltip = "Read default flags from a key=value preset file; CLI flags override it."
+tooltip = "Read default flags from a TOML preset file; CLI flags override it."
 hint_tag = "[RAM]"
 cli_flag = "--preset"
 kind = "text"
 default = ""
-placeholder = "optional preset.txt"
+placeholder = "optional preset.toml"
+omit_default = true
+
+[[sections.options]]
+key = "router"
+label = "Router File (--router)"
+tooltip = "Multi-model router TOML served one model at a time (conflicts with --model / --alias / --preset)."
+hint_tag = "[RAM]"
+cli_flag = "--router"
+kind = "text"
+default = ""
+placeholder = "optional router.toml"
+omit_default = true
+
+[[sections.options]]
+key = "default_model"
+label = "Router Default Model"
+tooltip = "Section name or model file preloaded at startup with --router (--default-model)."
+hint_tag = "[RAM]"
+cli_flag = "--default-model"
+kind = "text"
+default = ""
+placeholder = "section name"
 omit_default = true
 
 [[sections.options]]
@@ -616,6 +590,18 @@ kind = "int"
 default = "0"
 min = 0.0
 max = 131072.0
+omit_default = true
+
+[[sections.options]]
+key = "max_body"
+label = "Max Request Body (MiB)"
+tooltip = "Largest HTTP request body in MiB (0 = default 8 MiB)."
+hint_tag = "[RAM]"
+cli_flag = "--max-body"
+kind = "int"
+default = "0"
+min = 0.0
+max = 1024.0
 omit_default = true
 
 [[sections.options]]
@@ -764,7 +750,7 @@ omit_default = true
 [[sections.options]]
 key = "status_interval"
 label = "Status Refresh Interval"
-tooltip = "Inline status refresh interval (100ms..=5s; blank = default 500ms)."
+tooltip = "Inline status refresh interval (100ms..5s; blank = default 500ms/2s)."
 hint_tag = "[RAM]"
 cli_flag = "--status-interval"
 kind = "text"
@@ -784,21 +770,21 @@ omit_default = true
 
 [[sections.options]]
 key = "temp"
-label = "Default Temp"
-tooltip = "Default sampling temperature (-1.00 = omit, 0.00 = greedy)."
+label = "Default Temp (--temp)"
+tooltip = "v1.8.5+ reads GGUF general.sampling.temp when omitted (-1.00 = GGUF default, 0.00 = force greedy)."
 hint_tag = "[Quality]"
 cli_flag = "--temp"
 kind = "float"
 default = "-1.00"
 min = -1.0
 max = 2.0
-step = 0.05000000074505806
+step = 0.05
 omit_default = true
 
 [[sections.options]]
 key = "top_k"
 label = "Default Top-K"
-tooltip = "Default top-K cutoff (-1 = omit, 0 = all)."
+tooltip = "Default top-K cutoff (-1 = GGUF default, 0 = all)."
 hint_tag = "[Quality]"
 cli_flag = "--top-k"
 kind = "int"
@@ -810,27 +796,27 @@ omit_default = true
 [[sections.options]]
 key = "top_p"
 label = "Default Top-P"
-tooltip = "Default top-P cutoff (-1.00 = omit)."
+tooltip = "Default top-P cutoff (-1.00 = GGUF default)."
 hint_tag = "[Quality]"
 cli_flag = "--top-p"
 kind = "float"
 default = "-1.00"
 min = -1.0
 max = 1.0
-step = 0.05000000074505806
+step = 0.05
 omit_default = true
 
 [[sections.options]]
 key = "min_p"
 label = "Default Min-P"
-tooltip = "Drops tokens below min_p * best probability (-1.00 = omit, 0.00 = off)."
+tooltip = "Drops tokens below min_p * best probability (-1.00 = GGUF default, 0.00 = off)."
 hint_tag = "[Quality]"
 cli_flag = "--min-p"
 kind = "float"
 default = "-1.00"
 min = -1.0
 max = 1.0
-step = 0.05000000074505806
+step = 0.05
 omit_default = true
 
 [[sections.options]]
@@ -843,7 +829,7 @@ kind = "float"
 default = "-1.00"
 min = -1.0
 max = 2.0
-step = 0.05000000074505806
+step = 0.05
 omit_default = true
 
 [[sections.options]]
@@ -856,26 +842,26 @@ kind = "float"
 default = "-1.00"
 min = -1.0
 max = 2.0
-step = 0.05000000074505806
+step = 0.05
 omit_default = true
 
 [[sections.options]]
 key = "repeat_penalty"
 label = "Repeat Penalty"
-tooltip = "Default repeat penalty (0.00 = omit, 1.00 = off; needs --temp > 0)."
+tooltip = "Default repeat penalty (0.00 = GGUF default, 1.00 = off; needs --temp > 0)."
 hint_tag = "[Quality]"
 cli_flag = "--repeat-penalty"
 kind = "float"
 default = "0.00"
 min = 0.0
 max = 2.0
-step = 0.05000000074505806
+step = 0.05
 omit_default = true
 
 [[sections.options]]
 key = "penalty_last_n"
 label = "Penalty Window (--penalty-last-n)"
-tooltip = "Reply tail tokens checked by penalties (blank = default 64, 0 = off, -1 = whole reply)."
+tooltip = "Reply tail tokens checked by penalties (blank = GGUF/64, 0 = off, -1 = whole reply)."
 hint_tag = "[Quality]"
 cli_flag = "--penalty-last-n"
 kind = "text"
@@ -893,7 +879,7 @@ kind = "float"
 default = "0.00"
 min = 0.0
 max = 2.0
-step = 0.05000000074505806
+step = 0.05
 omit_default = true
 
 [[sections.options]]
@@ -906,7 +892,7 @@ kind = "float"
 default = "0.00"
 min = 0.0
 max = 4.0
-step = 0.05000000074505806
+step = 0.05
 omit_default = true
 
 [[sections.options]]

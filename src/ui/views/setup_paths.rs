@@ -4,7 +4,7 @@
 //! INVARIANTS: Edits `state.cfg` directly; persistence happens only via `AppAction::SaveConfig`.
 //! TESTS: tests/arch_guards.rs
 
-use crate::app::{AppAction, AppState};
+use crate::app::{AppAction, AppPage, AppState};
 use crate::ui::kit::{
     Palette, elevated_card_frame, path_picker_row, pick_json_file, property_row,
     section_disclosure, strip_button,
@@ -24,13 +24,14 @@ pub fn draw_setup_paths(
     actions: &mut Vec<AppAction>,
 ) {
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Setup: Paths, Network & Frontend")
-                .size(16.0)
-                .strong()
-                .color(pal.text_primary),
-        );
+        if strip_button(ui, pal, "<- Back to Main", false).clicked() {
+            actions.push(AppAction::SetPage(AppPage::Dashboard));
+        }
+        ui.label(RichText::new("Setup: Paths, Network & Frontend").size(16.0).strong().color(pal.text_primary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if state.has_unsaved_changes() && strip_button(ui, pal, "\u{2022} Save Changes", true).clicked() {
+                actions.push(AppAction::SaveConfig);
+            }
             if strip_button(ui, pal, "Rescan Models", false).clicked() {
                 actions.push(AppAction::RescanModels);
             }

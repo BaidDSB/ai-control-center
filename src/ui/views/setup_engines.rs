@@ -4,7 +4,7 @@
 //! INVARIANTS: Preserves at least one EngineFamily and one EngineVersion per family; zero sync probing.
 //! TESTS: tests/arch_guards.rs
 
-use crate::app::{AppAction, AppState};
+use crate::app::{AppAction, AppPage, AppState};
 use crate::config::{
     ENGINE_COLOR_PALETTE, EngineFamily, EngineVersion, default_engine_rgb,
     detect_schema_id_for_exe, make_unique_id,
@@ -25,13 +25,14 @@ pub fn draw_setup_engines(
     actions: &mut Vec<AppAction>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new("Setup: Engines & Schemas")
-                .size(16.0)
-                .strong()
-                .color(pal.text_primary),
-        );
+        if strip_button(ui, pal, "<- Back to Main", false).clicked() {
+            actions.push(AppAction::SetPage(AppPage::Dashboard));
+        }
+        ui.label(RichText::new("Setup: Engines & Schemas").size(16.0).strong().color(pal.text_primary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if state.has_unsaved_changes() && strip_button(ui, pal, "\u{2022} Save Changes", true).clicked() {
+                actions.push(AppAction::SaveConfig);
+            }
             if strip_button(ui, pal, "Reset Schemas", false)
                 .on_hover_text("Back up and reset engine_schemas.toml to built-in defaults")
                 .clicked()

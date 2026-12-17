@@ -22,6 +22,9 @@ pub fn sync_simple_from_manual_flags(cfg: &AppConfig, prof: &mut ModelProfile) {
     prof.parallel_slots = 1;
     prof.reasoning_family = "none".to_string();
     prof.reasoning_mode = "off".to_string();
+    if schema.supports_rpc && cfg.secondary.rpc_endpoint().is_some() {
+        prof.use_rpc = false;
+    }
     prof.engine_opts.clear();
     let mut extras = Vec::<String>::new();
 
@@ -44,23 +47,25 @@ pub fn sync_simple_from_manual_flags(cfg: &AppConfig, prof: &mut ModelProfile) {
             continue;
         }
 
-        // Model path
-        if !schema.model_flag.is_empty()
-            && flag == schema.model_flag
-            && let Some((val, step)) = take_val(&tokens, i, eq_val)
-        {
-            prof.model_rel_path = strip_aux_prefix(val, dirs.models, dirs.models);
+        // Model path (skip literal {model} placeholder without overwriting saved path)
+        let is_model_flag = !schema.model_flag.is_empty()
+            && (flag == schema.model_flag || (schema.model_flag == "-m" && flag == "--model"));
+        if is_model_flag && let Some((val, step)) = take_val(&tokens, i, eq_val) {
+            if val != "{model}" {
+                prof.model_rel_path = strip_aux_prefix(val, dirs.models, dirs.models);
+            }
             i += step;
             continue;
         }
 
-        // Context size
-        if !schema.ctx_flag.is_empty()
-            && flag == schema.ctx_flag
-            && let Some((val, step)) = take_val(&tokens, i, eq_val)
-            && let Ok(n) = val.parse::<u32>()
-        {
-            prof.ctx_size = n;
+        // Context size (skip literal {ctx} placeholder without leaking into extra_args)
+        let is_ctx_flag = !schema.ctx_flag.is_empty()
+            && (flag == schema.ctx_flag
+                || (matches!(schema.ctx_flag.as_str(), "-c" | "--ctx") && flag == "--ctx-size"));
+        if is_ctx_flag && let Some((val, step)) = take_val(&tokens, i, eq_val) {
+            if let Ok(n) = val.parse::<u32>() {
+                prof.ctx_size = n;
+            }
             i += step;
             continue;
         }
@@ -71,7 +76,9 @@ pub fn sync_simple_from_manual_flags(cfg: &AppConfig, prof: &mut ModelProfile) {
             && let Some((val, step)) = take_val(&tokens, i, eq_val)
         {
             prof.use_mmproj = true;
-            prof.mmproj_rel_path = strip_aux_prefix(val, dirs.mmproj, dirs.models);
+            if val != "{mmproj}" {
+                prof.mmproj_rel_path = strip_aux_prefix(val, dirs.mmproj, dirs.models);
+            }
             i += step;
             continue;
         }
@@ -80,7 +87,9 @@ pub fn sync_simple_from_manual_flags(cfg: &AppConfig, prof: &mut ModelProfile) {
             && let Some((val, step)) = take_val(&tokens, i, eq_val)
         {
             prof.use_mtp_draft = true;
-            prof.mtp_draft_rel_path = strip_aux_prefix(val, dirs.mtp, dirs.models);
+            if val != "{mtp}" && val != "{draft}" {
+                prof.mtp_draft_rel_path = strip_aux_prefix(val, dirs.mtp, dirs.models);
+            }
             i += step;
             continue;
         }
@@ -97,16 +106,14 @@ pub fn sync_simple_from_manual_flags(cfg: &AppConfig, prof: &mut ModelProfile) {
         }
 
         // Host / Port / Addr / Alias
-        if matches!(flag, "--host" | "-H")
-            && let Some((val, step)) = take_val(&tokens, i, eq_val)
-        {
-            prof.host = val.to_string();
+        if matches!(flag, "--host" | "-H") && let Some((val, step)) = take_val(&tokens, i, eq_val) {
+            if val != "{host}" {
+                prof.host = val.to_string();
+            }
             i += step;
             continue;
         }
-        if matches!(flag, "--port" | "-p")
-            && let Some((val, step)) = take_val(&tokens, i, eq_val)
-        {
+        if matches!(flag, "--port" | "-p") && let Some((val, step)) = take_val(&tokens, i, eq_val) {
             if let Ok(p) = val.parse::<u16>() {
                 prof.port = p;
             }
@@ -117,7 +124,7 @@ pub fn sync_simple_from_manual_flags(cfg: &AppConfig, prof: &mut ModelProfile) {
             && let Some((val, step)) = take_val(&tokens, i, eq_val)
         {
             if let Some((h, p_s)) = val.rsplit_once(':') {
-                if !h.is_empty() {
+                if !h.is_empty() && h != "{host}" {
                     prof.host = h.to_string();
                 }
                 if let Ok(p) = p_s.parse::<u16>() {
@@ -127,9 +134,7 @@ pub fn sync_simple_from_manual_flags(cfg: &AppConfig, prof: &mut ModelProfile) {
             i += step;
             continue;
         }
-        if flag == "--alias"
-            && let Some((val, step)) = take_val(&tokens, i, eq_val)
-        {
+        if flag == "--alias" && let Some((val, step)) = take_val(&tokens, i, eq_val) {
             prof.alias = val.to_string();
             i += step;
             continue;
@@ -144,15 +149,9 @@ pub fn sync_simple_from_manual_flags(cfg: &AppConfig, prof: &mut ModelProfile) {
 
         // Native --reasoning-effort and --chat-template-kwargs on llama_cpp
         if schema.schema_id == "llama_cpp" {
-            if flag == "--reasoning-effort"
-                && let Some((val, step)) = take_val(&tokens, i, eq_val)
-            {
+            if flag == "--reasoning-effort" && let Some((val, step)) = take_val(&tokens, i, eq_val) {
                 prof.reasoning_family = "effort3".to_string();
-                prof.reasoning_mode = if val.eq_ignore_ascii_case("none") {
-                    "off".to_string()
-                } else {
-                    val.to_string()
-                };
+                prof.reasoning_mode = if val.eq_ignore_ascii_case("none") { "off".to_string() } else { val.to_string() };
                 i += step;
                 continue;
             }
@@ -191,10 +190,28 @@ pub fn sync_simple_from_manual_flags(cfg: &AppConfig, prof: &mut ModelProfile) {
         i += 1;
     }
 
+    // Explicitly mark omitted default-true booleans (e.g. RustingStrata --gpu) as false
+    for opt in schema.all_options() {
+        if matches!(opt.option_kind(), OptionKind::Bool)
+            && opt.default.trim().eq_ignore_ascii_case("true")
+            && !prof.engine_opts.contains_key(&opt.key)
+        {
+            prof.engine_opts.insert(opt.key.clone(), "false".to_string());
+        }
+    }
+
     if schema.schema_id == "rustingstrata" {
         if saw_kv_split {
             prof.engine_opts.insert("kv_mode".to_string(), "separate".to_string());
         } else if saw_kv_unified {
+            prof.engine_opts.insert("kv_mode".to_string(), "unified".to_string());
+        }
+    } else if matches!(schema.schema_id.as_str(), "llama_cpp" | "ik_llama") {
+        let k = prof.engine_opts.get("cache_type_k").map(String::as_str).unwrap_or("default");
+        let v = prof.engine_opts.get("cache_type_v").map(String::as_str).unwrap_or("default");
+        if !k.eq_ignore_ascii_case(v) {
+            prof.engine_opts.insert("kv_mode".to_string(), "separate".to_string());
+        } else if !k.eq_ignore_ascii_case("default") {
             prof.engine_opts.insert("kv_mode".to_string(), "unified".to_string());
         }
     }
@@ -203,19 +220,13 @@ pub fn sync_simple_from_manual_flags(cfg: &AppConfig, prof: &mut ModelProfile) {
 }
 
 fn split_eq_flag(tok: &str) -> (&str, Option<&str>) {
-    if tok.starts_with('-')
-        && let Some((k, v)) = tok.split_once('=')
-    {
+    if tok.starts_with('-') && let Some((k, v)) = tok.split_once('=') {
         return (k, Some(v));
     }
     (tok, None)
 }
 
-fn take_val<'a>(
-    tokens: &'a [String],
-    idx: usize,
-    eq_val: Option<&'a str>,
-) -> Option<(&'a str, usize)> {
+fn take_val<'a>(tokens: &'a [String], idx: usize, eq_val: Option<&'a str>) -> Option<(&'a str, usize)> {
     if let Some(v) = eq_val {
         Some((v, 1))
     } else if idx + 1 < tokens.len() {
@@ -229,11 +240,7 @@ fn parse_reasoning_kwargs(json_str: &str, prof: &mut ModelProfile) -> bool {
     let lower = json_str.to_ascii_lowercase();
     if lower.contains("enable_thinking") {
         prof.reasoning_family = "binary".to_string();
-        prof.reasoning_mode = if lower.contains("true") {
-            "on".to_string()
-        } else {
-            "off".to_string()
-        };
+        prof.reasoning_mode = if lower.contains("true") { "on".to_string() } else { "off".to_string() };
         return true;
     }
     if let Some(pos) = lower.find("reasoning_effort") {
@@ -241,11 +248,7 @@ fn parse_reasoning_kwargs(json_str: &str, prof: &mut ModelProfile) -> bool {
         for level in ["xhigh", "high", "medium", "low", "minimal", "none", "off"] {
             if rest.to_ascii_lowercase().contains(level) {
                 prof.reasoning_family = "effort3".to_string();
-                prof.reasoning_mode = if level == "none" {
-                    "off".to_string()
-                } else {
-                    level.to_string()
-                };
+                prof.reasoning_mode = if level == "none" { "off".to_string() } else { level.to_string() };
                 return true;
             }
         }
@@ -261,8 +264,7 @@ fn match_schema_option(
     eq_val: Option<&str>,
 ) -> Option<(String, String, usize)> {
     let opt = schema.all_options().find(|o| {
-        !o.cli_flag.is_empty()
-            && (o.cli_flag == flag || o.aliases.iter().any(|a| a == flag))
+        !o.cli_flag.is_empty() && (o.cli_flag == flag || o.aliases.iter().any(|a| a == flag))
     })?;
 
     if matches!(opt.option_kind(), OptionKind::Bool) {

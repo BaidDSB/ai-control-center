@@ -1,70 +1,59 @@
 //! MODULE: src/ui/kit/fonts.rs
-//! OWNS: Bundled Inter & JetBrains Mono font registration and desktop typography scale.
-//! DEPENDS_ON: eframe::egui, assets/fonts/*.ttf
-//! INVARIANTS: Registers bundled TTFs at index 0 so UI typography stays identical on Windows and Linux.
+//! OWNS: Bundled Inter Regular/SemiBold and JetBrains Mono Regular/Medium font registration.
+//! DEPENDS_ON: eframe::egui, std::sync::Arc
+//! INVARIANTS: Registers InterSemiBold and MonoMedium families identically to v1.9.0.
 //! TESTS: tests/ui_kit_tests.rs
 
-use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId, TextStyle};
+use eframe::egui;
 use std::sync::Arc;
 
-const INTER_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
-const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
-const JBMONO_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
-const JBMONO_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Medium.ttf");
+pub fn semibold_family() -> egui::FontFamily {
+    egui::FontFamily::Name("InterSemiBold".into())
+}
 
-/// Installs bundled Inter + JetBrains Mono fonts and sets balanced desktop text styles.
 pub fn install_bundled_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
+    let mut fonts = egui::FontDefinitions::default();
 
     fonts.font_data.insert(
         "inter_regular".to_owned(),
-        Arc::new(FontData::from_static(INTER_REGULAR)),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../../assets/fonts/Inter-Regular.ttf"
+        ))),
     );
     fonts.font_data.insert(
         "inter_semibold".to_owned(),
-        Arc::new(FontData::from_static(INTER_SEMIBOLD)),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../../assets/fonts/Inter-SemiBold.ttf"
+        ))),
     );
     fonts.font_data.insert(
         "jbmono_regular".to_owned(),
-        Arc::new(FontData::from_static(JBMONO_REGULAR)),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../../assets/fonts/JetBrainsMono-Regular.ttf"
+        ))),
     );
     fonts.font_data.insert(
         "jbmono_medium".to_owned(),
-        Arc::new(FontData::from_static(JBMONO_MEDIUM)),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../../assets/fonts/JetBrainsMono-Medium.ttf"
+        ))),
     );
 
-    let prop = fonts.families.entry(FontFamily::Proportional).or_default();
-    prop.insert(0, "inter_regular".to_owned());
-    prop.insert(1, "inter_semibold".to_owned());
+    if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+        prop.insert(0, "inter_regular".to_owned());
+    }
+    if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+        mono.insert(0, "jbmono_regular".to_owned());
+    }
 
-    let mono = fonts.families.entry(FontFamily::Monospace).or_default();
-    mono.insert(0, "jbmono_regular".to_owned());
-    mono.insert(1, "jbmono_medium".to_owned());
+    fonts.families.insert(
+        semibold_family(),
+        vec!["inter_semibold".to_owned(), "inter_regular".to_owned()],
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name("MonoMedium".into()),
+        vec!["jbmono_medium".to_owned(), "jbmono_regular".to_owned()],
+    );
 
     ctx.set_fonts(fonts);
-
-    ctx.all_styles_mut(|style| {
-        style.text_styles.insert(
-            TextStyle::Heading,
-            FontId::new(16.5, FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            TextStyle::Body,
-            FontId::new(13.0, FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            TextStyle::Button,
-            FontId::new(12.5, FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            TextStyle::Monospace,
-            FontId::new(12.0, FontFamily::Monospace),
-        );
-        style.text_styles.insert(
-            TextStyle::Small,
-            FontId::new(11.0, FontFamily::Proportional),
-        );
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    });
 }
